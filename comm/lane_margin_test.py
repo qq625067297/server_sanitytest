@@ -95,6 +95,12 @@ PROJECT_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 REBOOT_COMM = ROOT  # serial_check.py / resolve_uart_map.py live here
+
+# Lane margin 解析/判定逻辑（DUT 单文件拷贝时退回同目录顶层模块）。
+try:
+    from comm.lane_margin_parse import *  # noqa: F401,F403
+except ImportError:
+    from lane_margin_parse import *  # noqa: F401,F403
 DEFAULT_HOST = "192.168.10.175"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "1"
@@ -103,24 +109,7 @@ DEFAULT_PASSWORD = "1"
 DEFAULT_SERIAL_TIMEOUT = 70
 LM_REC_CHOICES = (1, 6)
 MIN_GEN = 4
-# 判定：0 轴上下 (below=|neg|, above=pos) 任一侧 < 阈值 → fail。
-# 默认按实测 lane 眼图量级选取（固件头 timing_threshold:0.30 更像 opening=两侧之和）。
-DEFAULT_TIMING_THRESHOLD = 0.10
-DEFAULT_VOLTAGE_THRESHOLD = 30.0
-
-LANE_RE = re.compile(
-    r"lane\s+(\d+)\s*:\s*timing\s*\[([^\]]+)\]\s*--(pass|fail)\s*,\s*"
-    r"voltage\s*\[([^\]]+)\]\s*--(pass|fail)",
-    re.I,
-)
-SID_HDR_RE = re.compile(
-    r"sid\s*:\s*(\d+)\s*,\s*pid\s*:\s*(\d+)\s*,\s*rec_num\s*:\s*(\d+)"
-    r"(?:\s*,\s*timing_threshold\s*:\s*([0-9.]+))?"
-    r"(?:\s*,\s*vol_threshold\s*:\s*([0-9.]+))?",
-    re.I,
-)
 GEN_RE = re.compile(r"Gen\s*(\d+)", re.I)
-PAIR_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*$")
 
 
 def now_stamp() -> str:
@@ -906,255 +895,6 @@ def run_rxm_inband(
             logger.warning("rxm 无 lane 表 rc=%s，2s 后重试", rc)
             time.sleep(2)
     return last_rc, text
-
-
-def parse_rxm_rows(text: str) -> List[Tuple[int, float, float, float, float]]:
-    """解析 rxm 表：index timing_p timing_n margin_t voltage_p voltage_n margin_v。"""
-    rows = []
-    for line in (text or "").splitlines():
-        parts = line.split()
-        if len(parts) < 7 or not parts[0].isdigit():
-            continue
-        lane = int(parts[0])
-        if lane < 0 or lane > 15:
-            continue
-        try:
-            timing_p = float(parts[1])
-            timing_n = float(parts[2])
-            voltage_p = float(parts[4])
-            voltage_n = float(parts[5])
-        except ValueError:
-            continue
-        rows.append((lane, timing_p, timing_n, voltage_p, voltage_n))
-    return rows
-
-
-_RXM_KV_RE = re.compile(
-    r"^\s*(timing_p|timing_n|voltage_p|voltage_n)\s*:\s*([-+0-9.eE]+)\s*$",
-    re.IGNORECASE,
-)
-
-
-def parse_rxm_summary_kv(
-    text: str,
-) -> List[Tuple[int, float, float, float, float]]:
-    """部分 diagnostics/固件对 ``-l 0xff`` 只吐 key:value 摘要，无 per-lane 表。
-
-    例::
-        timing_p: 0.28
-        timing_n: -0.37
-        voltage_p: 162.8
-        voltage_n: -153.5
-
-    收成一条 synthetic lane=0，便于与串口 lm 同一套判定。
-    """
-    vals: Dict[str, float] = {}
-    for line in (text or "").splitlines():
-        m = _RXM_KV_RE.match(line.replace("\x00", ""))
-        if not m:
-            continue
-        try:
-            vals[m.group(1).lower()] = float(m.group(2))
-        except ValueError:
-            continue
-    need = ("timing_p", "timing_n", "voltage_p", "voltage_n")
-    if not all(k in vals for k in need):
-        return []
-    return [(0, vals["timing_p"], vals["timing_n"], vals["voltage_p"], vals["voltage_n"])]
-
-
-def parse_rxm_output(
-    text: str,
-    timing_thr: Optional[float] = None,
-    voltage_thr: Optional[float] = None,
-) -> Dict[str, Any]:
-    """把带内 rxm 表（或 key:value 摘要）收成与串口 lm 相同的 lane 判定结构。"""
-    thr_t = DEFAULT_TIMING_THRESHOLD if timing_thr is None else float(timing_thr)
-    thr_v = DEFAULT_VOLTAGE_THRESHOLD if voltage_thr is None else float(voltage_thr)
-    rows = parse_rxm_rows(text)
-    if not rows:
-        rows = parse_rxm_summary_kv(text)
-    lanes = []
-    for lane, timing_p, timing_n, voltage_p, voltage_n in rows:
-        judged = judge_lane(
-            "%s, %s" % (timing_n, timing_p),
-            "%s, %s" % (voltage_n, voltage_p),
-            thr_t,
-            thr_v,
-        )
-        judged["lane"] = lane
-        lanes.append(judged)
-    clean = (text or "").replace("\x00", "")
-    low = clean.lower()
-    unsupported = "input cmd not support" in low or (
-        "not support" in low and not lanes
-    )
-    # MEP/固件环境失败：有 ERROR 且无 lane，不算 unsupported 命令，留给上层 NO_DATA/FAIL
-    return {
-        "header": None,
-        "timing_threshold": thr_t,
-        "voltage_threshold": thr_v,
-        "lanes": lanes,
-        "unsupported": unsupported,
-        "pass_count": sum(1 for L in lanes if L.get("result") == "pass"),
-        "fail_count": sum(1 for L in lanes if L.get("result") != "pass"),
-        "raw_tail": clean[-2000:],
-        "env_error": (
-            ("[error]" in low or "not in link state" in low or "at least 256 bytes" in low)
-            and not lanes
-        ),
-    }
-
-
-def parse_pair(text: str) -> Optional[Tuple[float, float]]:
-    """解析 ``[-0.23, 0.14]`` → (neg, pos)。"""
-    m = PAIR_RE.match((text or "").strip())
-    if not m:
-        return None
-    return float(m.group(1)), float(m.group(2))
-
-
-def margin_sides_ok(lo: float, hi: float, threshold: float) -> Tuple[bool, float, float]:
-    """0 轴上下裕量：below=|lo|、above=hi；任一侧 < threshold → fail。"""
-    below = abs(float(lo))
-    above = abs(float(hi))
-    # 约定区间为 [负侧, 正侧]；正侧取绝对值以防符号异常
-    if float(hi) < 0:
-        above = abs(float(hi))
-    ok = (below >= float(threshold)) and (above >= float(threshold))
-    return ok, below, above
-
-
-def judge_lane(
-    timing_text: str,
-    voltage_text: str,
-    timing_thr: float,
-    voltage_thr: float,
-    fw_timing: str = "",
-    fw_voltage: str = "",
-) -> Dict[str, Any]:
-    """按阈值判定；同时保留固件自带 --pass/--fail 供对照。"""
-    t_pair = parse_pair(timing_text)
-    v_pair = parse_pair(voltage_text)
-    out: Dict[str, Any] = {
-        "timing": timing_text,
-        "voltage": voltage_text,
-        "fw_timing_result": (fw_timing or "").lower(),
-        "fw_voltage_result": (fw_voltage or "").lower(),
-        "timing_threshold": float(timing_thr),
-        "voltage_threshold": float(voltage_thr),
-    }
-    if t_pair is None:
-        out.update({
-            "timing_result": "fail",
-            "timing_below": None,
-            "timing_above": None,
-            "timing_reason": "parse_error",
-        })
-    else:
-        ok, below, above = margin_sides_ok(t_pair[0], t_pair[1], timing_thr)
-        out.update({
-            "timing_neg": t_pair[0],
-            "timing_pos": t_pair[1],
-            "timing_below": below,
-            "timing_above": above,
-            "timing_result": "pass" if ok else "fail",
-            "timing_reason": (
-                "ok" if ok else "below<%s or above<%s" % (timing_thr, timing_thr)
-            ),
-        })
-    if v_pair is None:
-        out.update({
-            "voltage_result": "fail",
-            "voltage_below": None,
-            "voltage_above": None,
-            "voltage_reason": "parse_error",
-        })
-    else:
-        ok, below, above = margin_sides_ok(v_pair[0], v_pair[1], voltage_thr)
-        out.update({
-            "voltage_neg": v_pair[0],
-            "voltage_pos": v_pair[1],
-            "voltage_below": below,
-            "voltage_above": above,
-            "voltage_result": "pass" if ok else "fail",
-            "voltage_reason": (
-                "ok" if ok else "below<%s or above<%s" % (voltage_thr, voltage_thr)
-            ),
-        })
-    out["result"] = (
-        "pass"
-        if out.get("timing_result") == "pass" and out.get("voltage_result") == "pass"
-        else "fail"
-    )
-    return out
-
-
-def parse_lm_output(
-    text: str,
-    timing_thr: Optional[float] = None,
-    voltage_thr: Optional[float] = None,
-) -> Dict[str, Any]:
-    """解析串口 lm 回显，并用 0 轴上下阈值判定 pass/fail。
-
-    判定：timing/voltage 区间 [neg, pos]，若 abs(neg)<thr 或 pos<thr → fail。
-    默认 thr 取 CLI / 头里的 timing_threshold、vol_threshold（0.30 / 30）。
-    """
-    clean = (text or "").replace("\x00", "")
-    hdr = SID_HDR_RE.search(clean)
-    header = None
-    # 固件头 timing_threshold:0.30 更像 opening（两侧之和），不做单侧默认。
-    thr_t = DEFAULT_TIMING_THRESHOLD if timing_thr is None else float(timing_thr)
-    thr_v = DEFAULT_VOLTAGE_THRESHOLD if voltage_thr is None else float(voltage_thr)
-    if hdr:
-        header = {
-            "sid": int(hdr.group(1)),
-            "pid": int(hdr.group(2)),
-            "rec_num": int(hdr.group(3)),
-        }
-        if hdr.group(4) is not None:
-            header["fw_timing_threshold"] = float(hdr.group(4))
-        if hdr.group(5) is not None:
-            header["fw_vol_threshold"] = float(hdr.group(5))
-
-    lanes = []
-    for m in LANE_RE.finditer(clean):
-        judged = judge_lane(
-            m.group(2).strip(),
-            m.group(4).strip(),
-            thr_t,
-            thr_v,
-            fw_timing=m.group(3),
-            fw_voltage=m.group(5),
-        )
-        judged["lane"] = int(m.group(1))
-        # 兼容旧字段名
-        judged["timing_result"] = judged["timing_result"]
-        judged["voltage_result"] = judged["voltage_result"]
-        lanes.append(judged)
-
-    unsupported = "input cmd not support" in clean.lower() or (
-        "not support" in clean.lower() and "lane" not in clean.lower()
-    )
-    return {
-        "header": header,
-        "timing_threshold": thr_t,
-        "voltage_threshold": thr_v,
-        "lanes": lanes,
-        "unsupported": unsupported,
-        "pass_count": sum(1 for L in lanes if L.get("result") == "pass"),
-        "fail_count": sum(1 for L in lanes if L.get("result") != "pass"),
-        "raw_tail": clean[-2000:],
-    }
-
-
-def recs_for_port(ptype: str, args: argparse.Namespace) -> List[int]:
-    """USP 默认 rec=6，DSP/Fab 默认 rec=1；``--rec`` 显式指定时对所有类型生效。"""
-    if args.rec:
-        return [int(x) for x in args.rec]
-    if str(ptype).upper() == "USP":
-        return [int(args.rec_usp)]
-    return [int(args.rec_dsp)]
 
 
 def format_lane_line(lane: Dict[str, Any]) -> str:
@@ -2105,7 +1845,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         ],
         check=False,
     )
-    for name in ("serial_check.py", "resolve_uart_map.py", "lane_margin_test.py"):
+    for name in ("serial_check.py", "resolve_uart_map.py", "lane_margin_test.py", "lane_margin_parse.py"):
         src = find_support_script(name) if name != "lane_margin_test.py" else os.path.abspath(__file__)
         if name == "lane_margin_test.py":
             _scp_to(args, src, "%s/lane_margin_test.py" % remote_dir)
