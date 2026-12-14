@@ -38,6 +38,12 @@ try:
 except ImportError:
     from tool_discovery import *  # noqa: F401,F403
 
+# 控制台/日志辅助（已抽出；此处再导出，调用点不变）。
+try:
+    from gpu_perf.gpu_log import *  # noqa: F401,F403
+except ImportError:
+    from gpu_log import *  # noqa: F401,F403
+
 
 # 不默认改通道数。NCCL_P2P_LEVEL=SYS 只在 fabric 场景加上，否则跨 Switch 不走 fabric。
 NCCL_ENV_DEFAULTS = {}
@@ -47,80 +53,6 @@ SCENARIOS = [
     ("nofabric", "双switch 8GPU (no fabric)"),
     ("fabric", "双switch 8GPU (fabric)"),
 ]
-
-
-class Log(object):
-    def __init__(self, path):
-        self.path = path
-        self.fh = open(path, "w", encoding="utf-8", newline="\n")
-
-    def write(self, text):
-        if text and not text.endswith("\n"):
-            text += "\n"
-        self.fh.write(text)
-        self.fh.flush()
-
-    def close(self):
-        self.fh.close()
-
-
-START_LINES = []
-
-
-def announce(text=""):
-    START_LINES.append(text)
-    sys.stdout.write(text + "\n")
-    try:
-        sys.stdout.flush()
-    except Exception:
-        pass
-
-
-def host_name():
-    if hasattr(os, "uname"):
-        try:
-            return os.uname().nodename or "unknown"
-        except OSError:
-            pass
-    return "unknown"
-
-
-def banner(title, rows, mark="="):
-    bar = mark * 64
-    announce(bar)
-    announce("  %s" % title)
-    for label, value in rows:
-        announce("  %s    %s" % (label, value))
-    announce(bar)
-    announce("")
-
-
-def save_start_lines(logger):
-    for text in START_LINES:
-        record = logger.makeRecord(logger.name, logging.INFO, __file__, 0, text, (), None)
-        for handler in logger.handlers:
-            if isinstance(handler, logging.FileHandler):
-                handler.handle(record)
-
-
-def setup_logger(log_path):
-    # 与 reboot comm/logger.py 统一格式，避免入口日志跳变。
-    logger = logging.getLogger("gpu_perf")
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    for handler in list(logger.handlers):
-        logger.removeHandler(handler)
-        handler.close()
-    formatter = logging.Formatter(
-        "%(asctime)s - %(name)s - %(levelname)s - %(lineno)d - %(message)s"
-    )
-    file_handler = logging.FileHandler(log_path, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    stream_handler = logging.StreamHandler(sys.stdout)
-    stream_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
-    logger.addHandler(stream_handler)
-    return logger
 
 
 def clean_output(text):

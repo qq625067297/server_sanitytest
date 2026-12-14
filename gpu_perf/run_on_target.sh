@@ -21,6 +21,7 @@ sshpass -p "$PASS" scp "${SSH_OPTS[@]}" \
   "$ROOT/run_gpu_perf.py" \
   "$ROOT/perf_parse.py" \
   "$ROOT/tool_discovery.py" \
+  "$ROOT/gpu_log.py" \
   "$ROOT/run_gpu_perf.sh" \
   "$ROOT/enflame.py" \
   "$ROOT/platform_info.py" \

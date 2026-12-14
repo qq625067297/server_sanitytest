@@ -27,6 +27,7 @@ UPLOAD_NAMES = (
     "run_gpu_perf.py",
     "perf_parse.py",
     "tool_discovery.py",
+    "gpu_log.py",
     "run_gpu_perf.sh",
     "enflame.py",
     "platform_info.py",
