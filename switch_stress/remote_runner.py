@@ -19,6 +19,7 @@ from comm.remote_run import scp as _scp, ssh_base as _ssh_base
 UPLOAD_NAMES = (
     "run_suite.py",
     "suite_parse.py",
+    "tool_paths.py",
     "run_suite.sh",
     "build_pattern.sh",
     "pcie_pattern.cu",
