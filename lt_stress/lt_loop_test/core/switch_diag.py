@@ -35,6 +35,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from .ltssm_parse import *  # noqa: F401,F403
 # diagnostics 定位/解压（已抽出；此处再导出，调用点不变）。
 from .diag_locate import *  # noqa: F401,F403
+# 端口/总线文本解析（已抽出；此处再导出，调用点不变）。
+from .port_parse import *  # noqa: F401,F403
 
 _DIAG_LOCK = threading.Lock()
 
@@ -61,22 +63,6 @@ def _run(cmd: List[str], cwd: Optional[Path] = None, timeout: float = 120.0, ser
         with _DIAG_LOCK:
             return _do()
     return _do()
-
-
-def _norm_bus_hex(v: str) -> str:
-    v = (v or "").strip().lower().replace("0x", "")
-    if not v or v == "-":
-        return ""
-    return "%02x" % int(v, 16)
-
-
-def normalize_bdf(bdf: str) -> str:
-    s = (bdf or "").strip().lower()
-    if not s:
-        return ""
-    if s.count(":") == 1:
-        s = "0000:" + s
-    return s
 
 
 def list_switches(diag: Path) -> List[Dict[str, str]]:
@@ -194,76 +180,6 @@ def log_switch_info(
     return switches
 
 
-def parse_port_all(text: str) -> List[Dict[str, str]]:
-    """Parse ``diagnostics -i N port all`` table rows.
-
-    Stop at the trailing ``Host Ports`` / ``Ports`` section. Separator lines
-    like ``-----`` must be *skipped*, not treated as end-of-table — otherwise
-    a dashed underline under the header yields zero ports and LTSSM 未映射.
-    """
-    ports: List[Dict[str, str]] = []
-    for line in text.splitlines():
-        s = line.strip()
-        if not s or s.startswith("Stn") or s.startswith("Type:"):
-            continue
-        # footer sections (not dashed underlines)
-        if s.startswith("Host Ports") or s == "Ports" or s.startswith("Ports "):
-            break
-        # table rules / pure dash lines
-        if set(s) <= {"-", "=", " "} or s.startswith("---"):
-            continue
-        parts = s.split()
-        if len(parts) < 8 or not parts[0].isdigit() or not parts[1].isdigit():
-            continue
-        ports.append(
-            {
-                "stn": parts[0],
-                "port": parts[1],
-                "type": parts[2],
-                "pbus": parts[-2].lower(),
-                "state": parts[-1],
-            }
-        )
-    return ports
-
-
-def parse_port_detail(text: str) -> Dict[str, str]:
-    info: Dict[str, str] = {}
-    for line in text.splitlines():
-        if ":" not in line:
-            continue
-        key, _, val = line.partition(":")
-        key, val = key.strip(), val.strip()
-        if key == "Port Number":
-            info["port"] = val
-        elif key == "Station Number":
-            info["stn"] = val
-        elif key == "Port Type":
-            info["type"] = val
-        elif key == "Link Status":
-            info["state"] = val
-        elif key == "Link Speed":
-            info["speed"] = val
-        elif key == "Link Width":
-            info["width"] = val
-        elif key == "Primary Bus Number":
-            info["primary_bus"] = val.lower().replace("0x", "")
-        elif key == "Bus Configuration":
-            m = re.search(
-                r"Secondary Bus\s+(0x)?([0-9a-fA-F]+)\s+to\s+Subordinate Bus\s+(0x)?([0-9a-fA-F]+)",
-                val,
-                re.I,
-            )
-            if m:
-                info["secondary_bus"] = m.group(2).lower()
-                info["subordinate_bus"] = m.group(4).lower()
-        elif key == "Phys Slot Number":
-            info["phys_slot"] = val.split()[0]
-        elif key == "USP Port Number":
-            info["usp_port"] = val.split()[0]
-    return info
-
-
 def list_pci_bridges(workers: int = 16) -> List[Dict[str, str]]:
     out = _run(["bash", "-lc", "lspci -D -nn | awk '/PCI bridge|Bridge:/{print $1}'"])
     bdfs = [normalize_bdf(line.strip()) for line in out.splitlines() if line.strip()]
@@ -354,22 +270,6 @@ def describe_bdf(bdf: str, pci: Optional[PciSnapshot] = None) -> str:
         return re.sub(r"^0000:[0-9a-fA-F:.]+\s+", "", line).strip() or line
     except Exception:
         return ""
-
-
-def match_bridge(
-    bridges: List[Dict[str, str]], primary: str, secondary: str
-) -> Optional[Dict[str, str]]:
-    prim = _norm_bus_hex(primary)
-    sec = _norm_bus_hex(secondary)
-    if not prim or not sec:
-        return None
-    hits = [b for b in bridges if b["primary_bus"] == prim and b["secondary_bus"] == sec]
-    if not hits:
-        return None
-    for b in hits:
-        if b["bdf"].split(":")[1] == prim:
-            return b
-    return hits[0]
 
 
 def ltssm_cmd(diag: Path, switch_index: int, port: int,
