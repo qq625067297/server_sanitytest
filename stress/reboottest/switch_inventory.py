@@ -161,3 +161,6 @@ def log_port_bdf_map(logger, payload):
                 f"{p.get('primary_bus') or '-':>4} {p.get('secondary_bus') or '-':>4} "
                 f"{(p.get('bdf') or 'UNMATCHED'):<14} {ds}"
             )
+        unmatched = [p.get("port") for p in (m.get("ports") or []) if not p.get("match_ok")]
+        if unmatched:
+            logger.warning(f"  unmatched ports: {unmatched}")
