@@ -2,7 +2,6 @@ import os
 import logging
 import time
 import sys
-import re
 from collections import namedtuple
 import json
 import shutil
@@ -28,6 +27,13 @@ try:
     from .switchinfo_links import *  # noqa: F401,F403
 except ImportError:
     from switchinfo_links import *  # noqa: F401,F403
+
+# 记录解析/归一化（已抽出；此处再导出，调用点不变）。
+# DUT 单文件部署时退回同目录顶层模块 switchinfo_records.py。
+try:
+    from .switchinfo_records import *  # noqa: F401,F403
+except ImportError:
+    from switchinfo_records import *  # noqa: F401,F403
 
 switch_vendorid = '205e'
 mep_vd = '205e:0030'
@@ -101,18 +107,6 @@ def error_info_list_to_dict(error_info):
         else:
             out[name] = []
     return out
-
-
-def normalize_remote_rc(ret):
-    """ssh_client.execute_command may return False on connect failure; False==0 is True in Python."""
-    if ret is False or ret is None:
-        return 1
-    if ret is True:
-        return 0
-    try:
-        return int(ret)
-    except (TypeError, ValueError):
-        return 1
 
 
 COMPARE_KEYS = (
@@ -761,92 +755,6 @@ class PCIEUtils:
             self.logger.info("switchinfo check -------------------------------------------------- [Passed]")
             return 0, error_info
 
-def parse_cesta(cesta_hex):
-    if not cesta_hex or not re.match(r'^[0-9A-Fa-f]+$', cesta_hex):
-        return ''
-
-    v = int(cesta_hex, 16)
-    flags = [
-        ("RxErr", 0),
-        ("BadTLP", 6),
-        ("BadDLLP", 7),
-        ("Rollover", 8),
-        ("Timeout", 12),
-        ("AdvNonFatalErr", 13),
-    ]
-    parts = []
-    for name, bit in flags:
-        parts.append(f"{name}{['-', '+'][ (v >> bit) & 1 ]}")
-    return " ".join(parts)
-
-def parse_devsta(devsta_hex):
-    if not devsta_hex or not re.match(r'^[0-9A-Fa-f]+$', devsta_hex):
-        return ''
-    v = int(devsta_hex, 16)
-    flags = [
-        ("CorrErr", 0),
-        ("NonFatalErr", 1),
-        ("FatalErr", 2),
-        ("UnsupReq", 3),
-        ("AuxPwr", 4),
-        ("TransPend", 5),
-    ]
-    parts = []
-    for name, bit in flags:
-        parts.append(f"{name}{['-', '+'][ (v >> bit) & 1 ]}")
-    return " ".join(parts)
-
-def parse_uesta(uesta_hex):
-    if not uesta_hex or not re.match(r'^[0-9A-Fa-f]+$', uesta_hex):
-        return ''
-    v = int(uesta_hex, 16)
-    flags = [
-        ("DLP", 0),
-        ("SDES", 1),
-        ("TLP", 2),
-        ("FCP", 3),
-        ("CmpltTO", 4),
-        ("CmpltAbrt", 5),
-        ("UnxCmplt", 6),
-        ("RxOF", 7),
-        ("MalfTLP", 8),
-        ("ECRC", 9),
-        ("UnsupReq", 10),
-        ("ACSViol", 13),
-    ]
-    parts = []
-    for name, bit in flags:
-        parts.append(f"{name}{['-', '+'][ (v >> bit) & 1 ]}")
-    return " ".join(parts)
-
-
-def normalize_switchinfo_record(record):
-    if hasattr(record, "_asdict"):
-        record = record._asdict()
-    else:
-        record = dict(record)
-    if isinstance(record.get("children"), list):
-        record["children"] = sorted(record["children"])
-    return record
-
-
-def sort_switchinfo_records(records):
-    normalized_records = [normalize_switchinfo_record(record) for record in records]
-
-    def sort_key(record):
-        switchid = record.get("switchid")
-        try:
-            switchid = int(switchid)
-        except (TypeError, ValueError):
-            switchid = sys.maxsize
-        return (
-            switchid,
-            record.get("device_bdf") or "",
-            record.get("type") or "",
-            record.get("device_id") or "",
-        )
-
-    return sorted(normalized_records, key=sort_key)
 
 def remote_get_check_switchinfo(logger, host, username, password, vendor="205e", save_file="switchinfo.json", retry_times=1, devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=0, download_local_path=None):
     client = ssh_client(logger, host, username, password)
@@ -854,6 +762,7 @@ def remote_get_check_switchinfo(logger, host, username, password, vendor="205e",
     payload = [
         ("switchinfo.py", "/home/switchinfo.py"),
         ("switchinfo_links.py", "/home/switchinfo_links.py"),
+        ("switchinfo_records.py", "/home/switchinfo_records.py"),
         ("ssh.py", "/home/ssh.py"),
         ("ssh_ops.py", "/home/ssh_ops.py"),
         # Compat shims (older remote scripts / flat imports).
