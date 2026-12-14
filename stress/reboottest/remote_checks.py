@@ -479,7 +479,7 @@ def resolve_uart_map(
         return uart1, uart2, uart3, uart4, detail
 
     by_id = (payload or {}).get("by_switch_id") or {}
-    # 透传完整 payload（含 by_sn / by_mep / inventory），供选口 SID→SN→MEP
+    # 透传完整 payload（含 by_sn / by_mep / inventory），供选口 SID→SN→MEP→FW
     detail["payload"] = {
         "by_switch_id": by_id,
         "by_switch_id_all": (payload or {}).get("by_switch_id_all") or {},

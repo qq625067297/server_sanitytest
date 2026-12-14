@@ -439,7 +439,7 @@ def collect_diag_inventory(diag, timeout=60):
 
 
 def active_uart_boards(payload, inventory_rows=None):
-    """[(uart, board_label), ...]；选口 SID→SN→MEP；板名同 sid 用 ``sw-0-b0a`` / Index。"""
+    """[(uart, board_label), ...]；选口 SID→SN→MEP→FW；板名同 sid 用 ``sw-{index}-b{bus}``。"""
     from collections import Counter
 
     payload = payload or {}

@@ -125,7 +125,7 @@ def _fallback_board_name(p: Dict[str, Any]) -> str:
 
 
 def group_ports_by_switch(port_rows: List[Dict[str, Any]]) -> List[Tuple[str, str, List[Dict[str, Any]]]]:
-    """按采集时 ``board`` 分组（同 sid 多片保留 sw-0-b0a / sw-0-b90，勿合并成 sw-0）。"""
+    """按采集时 ``board`` 分组（同 sid 多片保留 sw-0-b0a / sw-1-b90，勿合并成 sw-0）。"""
     buckets: Dict[str, List[Dict[str, Any]]] = {}
     sid_of: Dict[str, str] = {}
     for p in port_rows:

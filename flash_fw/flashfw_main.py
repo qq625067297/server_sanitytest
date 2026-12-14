@@ -72,11 +72,12 @@ def _compile_remotecmd(cmd, logger):
 
 def _make_fw_run_id():
     """Unique id for compile/extract isolation (timestamp + pid + short uuid)."""
-    return "%s_%s_%s" % (
-        datetime.datetime.now().strftime("%Y%m%d_%H%M%S"),
-        os.getpid(),
-        uuid.uuid4().hex[:8],
-    )
+    try:
+        from comm.logger import run_stamp
+        ts = run_stamp()
+    except Exception:
+        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    return "%s_%s_%s" % (ts, os.getpid(), uuid.uuid4().hex[:8])
 
 
 def _fw_local_run_dir(run_id=None):
@@ -652,7 +653,7 @@ def _image_switch_index(image_path):
 def _build_auto_uart_pairs(
     logger, images, mapped_uarts, map_detail, switch_count, inventory_rows=None,
 ):
-    """Pair images to UARTs；与 lane_margin 同源：选口 SID→SN→MEP。
+    """Pair images to UARTs；与 lane_margin 同源：选口 SID→SN→MEP→FW。
 
     mapped_uarts / map_detail come from reboottest.resolve_uart_map.
     inventory_rows: diagnostics --list 行（含 fw_version / pci_addr / index）。
