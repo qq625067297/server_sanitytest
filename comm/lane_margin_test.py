@@ -33,7 +33,6 @@ import argparse
 import datetime
 import json
 import logging
-import math
 import os
 import re
 import shlex
@@ -107,6 +106,12 @@ try:
     from comm.lane_margin_report import *  # noqa: F401,F403
 except ImportError:
     from lane_margin_report import *  # noqa: F401,F403
+
+# Lane margin 端口/链路分类（已抽出；此处再导出，调用点不变）。
+try:
+    from comm.lane_margin_ports import *  # noqa: F401,F403
+except ImportError:
+    from lane_margin_ports import *  # noqa: F401,F403
 DEFAULT_HOST = "192.168.10.175"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "1"
@@ -114,8 +119,6 @@ DEFAULT_PASSWORD = "1"
 # 40s 边界上偶发只收到 wait 行 → NO_DATA（端口本身 Gen4/5+UP 已满足准入）。
 DEFAULT_SERIAL_TIMEOUT = 70
 LM_REC_CHOICES = (1, 6)
-MIN_GEN = 4
-GEN_RE = re.compile(r"Gen\s*(\d+)", re.I)
 
 
 def now_stamp() -> str:
@@ -210,65 +213,6 @@ def log_banner(logger: logging.Logger, title: str) -> None:
     logger.info("---- %s ----", title)
 
 
-# ---------------------------------------------------------------------------
-# modulus / portid（与 lt_loop lt_his 一致：port%mod+1）
-# ---------------------------------------------------------------------------
-
-def infer_modulus(stn_ports: List[Tuple[int, int]]) -> int:
-    if not stn_ports:
-        return 4
-    by_stn: Dict[int, List[int]] = {}
-    for stn, port in stn_ports:
-        by_stn.setdefault(int(stn), []).append(int(port))
-    if not by_stn:
-        return 4
-    max_per = max(len(v) for v in by_stn.values())
-    if max_per > 4:
-        return 8
-    if max_per >= 2:
-        return 4
-    ordered = sorted((s, min(ports)) for s, ports in by_stn.items())
-    if len(ordered) < 2:
-        return 4
-    gaps = [ordered[i + 1][1] - ordered[i][1] for i in range(len(ordered) - 1)]
-    gaps = [g for g in gaps if g > 0]
-    if not gaps:
-        return 4
-    g = gaps[0]
-    for x in gaps[1:]:
-        g = math.gcd(g, x)
-    if g <= 0:
-        return 4
-    return 8 if (g % 8 == 0) else 4
-
-
-def resolve_portid(port: int, modulus: int) -> int:
-    """串口 lm 的 portid：port % {4|8} + 1（与截图 lm 2 1 6 / lt_his 一致）。"""
-    mod = 8 if int(modulus) == 8 else 4
-    return (int(port) % mod) + 1
-
-
-def modulus_for_ports(ports: List[Dict[str, Any]], pairs: List[Tuple[int, int]]) -> int:
-    """Prefer the modulus stamped when the snapshot was built.
-
-    That value comes from the full station/port list (4 ports per station, or
-    8). Re-inferring from only the links that are UP right now can turn an
-    8-port station into 4.
-    """
-    mods = []
-    for row in ports or []:
-        try:
-            mod = int(row.get("lt_his_modulus"))
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if mod in (4, 8):
-            mods.append(mod)
-    uniq = set(mods)
-    if len(uniq) == 1:
-        return uniq.pop()
-    return infer_modulus(pairs)
-
-
 def _read_port_bdf(path: str) -> Optional[dict]:
     if not path or not os.path.isfile(path):
         return None
@@ -324,60 +268,6 @@ def _overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> Li
             item["lt_his_modulus"] = mod
         out.append(item)
     return out
-
-
-def parse_gen(speed: str) -> Optional[int]:
-    m = GEN_RE.search(speed or "")
-    return int(m.group(1)) if m else None
-
-
-_SPEED_SIDES_RE = re.compile(
-    r"^\s*(Gen\s*(\d+)|-)\s*/\s*(Gen\s*(\d+)|-)\s*$",
-    re.I,
-)
-
-
-def negotiated_gen(speed: str) -> Optional[int]:
-    """取协商速率（``GenX / GenY`` 左侧）。``- / Gen5`` → None，不能做 lane margin。"""
-    text = (speed or "").strip()
-    if not text:
-        return None
-    m = _SPEED_SIDES_RE.match(text)
-    if m:
-        return int(m.group(2)) if m.group(2) else None
-    # 兼容只有单个 GenN 的写法
-    return parse_gen(text)
-
-
-def link_is_up(state: Any) -> bool:
-    """仅 ``UP`` 可测；Down / linkdown / 空状态一律不可获取 lane margin。"""
-    s = str(state or "").strip().lower()
-    if not s:
-        return False
-    if s == "up":
-        return True
-    return False
-
-
-def port_skip_reason(
-    port: Dict[str, Any],
-    min_gen: int = MIN_GEN,
-    max_gen: int = 5,
-    include_types: Optional[set] = None,
-) -> Optional[str]:
-    """不可测原因；返回 None 表示可采集。"""
-    include_types = include_types or {"DSP", "USP", "Fab"}
-    ptype = port.get("type")
-    if ptype not in include_types:
-        return "type=%s" % ptype
-    if not link_is_up(port.get("state")):
-        return "linkdown/state=%s" % (port.get("state") or "")
-    nego = negotiated_gen(port.get("speed") or "")
-    if nego is None:
-        return "no negotiated gen (%s)" % (port.get("speed") or "-")
-    if nego < int(min_gen) or nego > int(max_gen):
-        return "gen%s not in Gen%s-Gen%s" % (nego, min_gen, max_gen)
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1507,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         check=False,
     )
     for name in ("serial_check.py", "resolve_uart_map.py", "lane_margin_test.py",
-                 "lane_margin_parse.py", "lane_margin_report.py"):
+                 "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py"):
         src = find_support_script(name) if name != "lane_margin_test.py" else os.path.abspath(__file__)
         if name == "lane_margin_test.py":
             _scp_to(args, src, "%s/lane_margin_test.py" % remote_dir)
