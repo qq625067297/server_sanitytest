@@ -19,6 +19,8 @@ REMOTE="/home/gpu_perf"
 sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" "mkdir -p ${REMOTE}" || exit 1
 sshpass -p "$PASS" scp "${SSH_OPTS[@]}" \
   "$ROOT/run_gpu_perf.py" \
+  "$ROOT/perf_parse.py" \
+  "$ROOT/tool_discovery.py" \
   "$ROOT/run_gpu_perf.sh" \
   "$ROOT/enflame.py" \
   "$ROOT/platform_info.py" \

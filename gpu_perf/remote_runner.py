@@ -26,6 +26,7 @@ from comm.remote_run import (
 UPLOAD_NAMES = (
     "run_gpu_perf.py",
     "perf_parse.py",
+    "tool_discovery.py",
     "run_gpu_perf.sh",
     "enflame.py",
     "platform_info.py",
