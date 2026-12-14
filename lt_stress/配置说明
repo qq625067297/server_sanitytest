@@ -1,0 +1,105 @@
+lt_loop_test配置及执行说明:
+硬件配置：
+    1,按照配置要求安装8张5090 GPU卡 + 1张或2张CX6网卡(CX6网卡安装S6对应槽位,优先SW0安装)
+    2,如果1张CX6网卡,需要将双网口通过光纤线连接。如果2张CX6网卡,需要将两张网卡通过光纤线连接。用于打流测试。
+软件配置：
+    1,安装python3.9及以上环境。
+    2,安装nvidia驱动。
+    3,安装iperf3工具,用于打流测试。
+    4,配置config.json文件：
+    ’‘’
+    {
+    "mode": "1,4,5,6",
+    "_comment": "可选设备文件：@/opt/stress_for_verification/lt_loop_test/devices.txt",
+    "device": [
+        "0000:05:00.0",
+        "0000:05:01.0",
+        "0000:05:02.0",
+        "0000:05:03.0",
+        "0000:05:04.0",
+        "0000:89:00.0",
+        "0000:89:01.0",
+        "0000:89:02.0",
+        "0000:89:03.0"
+    ],
+    "iperf_local_bdf": "0a:00.0",
+    "iperf_peer_bdf": "0a:00.1",
+    "count": 100,
+    "port_type": "DSP",
+    "log_dir": "./pcie_lt_logs"
+    }
+    ‘’‘
+    需要修改项：
+    1,需修改device中的DSP BDF(连接有外设的DSP), 可手工修改或使用--auto-devices自动获取。
+    2,需修改iperf_local_bdf和iperf_peer_bdf为网卡网口对应的BDF,用于打流测试。
+    3,需修改count为需要测试的次数,默认值为100,不需要修改。
+
+执行：
+    1,进入lt_loop_test目录。
+    2,手动配置dsp bdf模式:执行python3 pcie_lt_test_dsp.py --config config.json。
+    3,自动配置dsp bdf模式:执行python3 pcie_lt_test_dsp.py --config config.json --auto-devices。
+结果：
+    1,测试结果会保存在pcie_lt_logs目录下。
+    2,返回值为0表示测试通过,非0表示测试失败。
+
+===============================
+mixed_stress配置及执行说明:
+硬件配置：
+    1,按照配置要求安装8张5090 GPU卡 + 1张或2张CX6网卡(CX6网卡安装S6对应槽位,优先SW0安装)
+    2,如果1张CX6网卡,需要将双网口通过光纤线连接。如果2张CX6网卡,需要将两张网卡通过光纤线连接。用于打流测试。
+软件配置：
+    1,安装python3.9及以上环境。
+    2,安装nvidia驱动及cuda环境。
+    3，安装p2pBandwidthLatencyTest,all_reduce_perf和gpu_burn工具。
+    4,安装iperf3工具,用于打流测试。
+    5,配置mixed_stress/config_kill.json文件：
+    ’‘’
+    {
+    "plan": "scenario",
+    "kill_in_scenario": true,
+    "p2p_cmd": "/home/node1/cuda-samples-13.0/Samples/5_Domain_Specific/p2pBandwidthLatencyTest/p2pBandwidthLatencyTest",
+    "nccl_cmd": "/home/node1/nccl-tests-master/build/all_reduce_perf -b 8 -e 4G -f 2 -g 8",
+    "burn_cmd": "/opt/stress_for_verification/mixed_stress/gpu-burn/gpu_burn 200",
+    "diag_profile": 2,
+    "diag_zip": "./diagnostics_debug_ubuntu_x86_64_20260306.zip",
+    "iperf_bdf1": "0a:00.0",
+    "iperf_bdf2": "0a:00.1",
+    "iperf_base_ip": "10.0.0",
+    "phase_duration": 7200,
+    "phase_p2p_nccl_repeats": 2,
+    "phase_burn_repeats": 2,
+    "no_burn": true
+    }
+    ‘’‘
+    -   配置p2p_cmd为p2pBandwidthLatencyTest工具的绝对路径。
+    -   配置nccl_cmd为all_reduce_perf工具的绝对路径。
+    -   配置burn_cmd为gpu_burn工具的绝对路径。
+    -   需修改iperf_bdf1和iperf_bdf2为网卡网口对应的BDF,用于打流测试。
+    6,配置mixed_stress/config.json文件：
+    ’‘’
+    {
+    "plan": "scenario",
+    "p2p_cmd": "/home/node1/cuda-samples-13.0/Samples/5_Domain_Specific/p2pBandwidthLatencyTest/p2pBandwidthLatencyTest",
+    "nccl_cmd": "/home/node1/nccl-tests-master/build/all_reduce_perf -b 8 -e 4G -f 2 -g 8",
+    "burn_cmd": "/opt/stress_for_verification/mixed_stress/gpu-burn/gpu_burn 200",
+    "diag_profile": 2,
+    "diag_zip": "./diagnostics_debug_ubuntu_x86_64_20260306.zip",
+    "iperf_bdf1": "0a:00.0",
+    "iperf_bdf2": "0a:00.1",
+    "iperf_base_ip": "10.0.0",
+    "phase_duration": 3600,
+    "phase_p2p_nccl_repeats": 2,
+    "phase_burn_repeats": 2
+    }
+    ‘’‘
+    -   配置p2p_cmd为p2pBandwidthLatencyTest工具的绝对路径。
+    -   配置nccl_cmd为all_reduce_perf工具的绝对路径。
+    -   配置burn_cmd为gpu_burn工具的绝对路径。
+    -   需修改iperf_bdf1和iperf_bdf2为网卡网口对应的BDF,用于打流测试。
+执行：
+    1,进入mixed_stress目录。
+    2,混合压测：执行python3 gpu_mixed_stress_auto.py --config config.json。
+    3,杀nvidia进程压测：执行python3 gpu_mixed_stress_auto.py --config config_kill.json。
+结果：
+    1,测试结果会保存在logs_<时间戳>目录下。
+    2,返回值为0表示测试通过,非0表示测试失败。

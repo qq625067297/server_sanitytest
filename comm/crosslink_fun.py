@@ -1,0 +1,671 @@
+# -*- coding: utf-8 -*-
+"""SERVER_SYS_FUN_023: Crosslink set / clear (diagnostics ``cs``).
+
+Flow per cycle:
+  cs get → cs set → cs get (ports gone) → port all (F-USP) → cs clear → cs get (ports back)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+# stress.* 仅 FUN_023 远端路径需要；lazy import，便于 gpu_perf DUT 单独挂载本模块。
+
+_CS_PORT_RE = re.compile(r"Port(\d+)\(s(\d+)p(\d+)\)")
+_CS_ROW_RE = re.compile(r"^(\d+)\)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(.*)$")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text or "")
+
+
+def parse_cs_get(text: str) -> List[Dict[str, Any]]:
+    """Parse ``diagnostics -i 0 cs get`` rows into switch + available ports."""
+    rows: List[Dict[str, Any]] = []
+    for line in strip_ansi(text).splitlines():
+        raw = line.strip()
+        match = _CS_ROW_RE.match(raw)
+        if not match:
+            continue
+        ports = []
+        for port in _CS_PORT_RE.finditer(match.group(4)):
+            ports.append(
+                {
+                    "port": int(port.group(1)),
+                    "station": int(port.group(2)),
+                    "sub": int(port.group(3)),
+                    "label": port.group(0),
+                }
+            )
+        rows.append(
+            {
+                "index": int(match.group(1)),
+                "nvme": match.group(2),
+                "pci": match.group(3).lower(),
+                "ports": ports,
+                "raw": raw,
+            }
+        )
+    return rows
+
+
+def available_port_keys(rows: Sequence[Dict[str, Any]]) -> Set[Tuple[int, int]]:
+    """``(switch_index, port)`` currently listed as available by ``cs get``."""
+    out: Set[Tuple[int, int]] = set()
+    for row in rows or []:
+        try:
+            sw = int(row.get("index"))
+        except (TypeError, ValueError):
+            continue
+        for p in row.get("ports") or []:
+            try:
+                out.add((sw, int(p.get("port"))))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+_LINK_SPEED_RE = re.compile(r"(Gen\d+|-)\s*/\s*(Gen\d+)", re.I)
+_LINK_WIDTH_RE = re.compile(r"(x\d+|-)\s*/\s*(x\d+)", re.I)
+
+
+def parse_fabric_ports(text: str) -> List[Dict[str, Any]]:
+    """F-USP / F-DSP lines from ``port all`` (speed/width/state).
+
+    Example::
+      5  20  F-USP  ...  Gen5 / Gen5  x16 / x16  ...  UP
+    """
+    found: List[Dict[str, Any]] = []
+    for line in strip_ansi(text).splitlines():
+        match = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\b(.*)$", line)
+        if not match:
+            continue
+        kind = match.group(3).upper()
+        if kind not in ("F-USP", "F-DSP"):
+            continue
+        rest = match.group(4)
+        tokens = rest.split()
+        if not tokens or tokens[-1].upper() not in ("UP", "DOWN"):
+            continue
+        speed_m = _LINK_SPEED_RE.search(rest)
+        width_m = _LINK_WIDTH_RE.search(rest)
+        cur_speed = (speed_m.group(1) if speed_m else "").upper()
+        cap_speed = (speed_m.group(2) if speed_m else "").upper()
+        cur_width = (width_m.group(1) if width_m else "").lower()
+        cap_width = (width_m.group(2) if width_m else "").lower()
+        if cur_speed == "-":
+            cur_speed = ""
+        if cur_width == "-":
+            cur_width = ""
+        found.append(
+            {
+                "stn": int(match.group(1)),
+                "port": int(match.group(2)),
+                "type": kind,
+                "state": "UP" if tokens[-1].upper() == "UP" else "Down",
+                "cur_speed": cur_speed,
+                "cap_speed": cap_speed,
+                "cur_width": cur_width,
+                "cap_width": cap_width,
+            }
+        )
+    return found
+
+
+# --crosslink 统一三种写法：auto / crosslink.json / "0 20 0 1 4 0"
+CROSSLINK_NONE = "none"
+CROSSLINK_AUTO = "auto"
+CROSSLINK_SIX = "six"
+CROSSLINK_JSON = "json"
+
+_CROSSLINK_HELP = (
+    'fabric：auto（cs get 自动选口）、crosslink.json、'
+    '或六个整数如 "0 20 0 1 4 0"'
+)
+
+
+def crosslink_help(extra: str = "") -> str:
+    """Shared ``--crosslink`` help text for CLI modules."""
+    base = _CROSSLINK_HELP
+    extra = str(extra or "").strip()
+    return ("%s。%s" % (base, extra)) if extra else base
+
+
+def classify_crosslink(spec, *, empty_means: str = CROSSLINK_NONE) -> str:
+    """Classify ``--crosslink`` value into none|auto|six|json.
+
+    ``empty_means``：空串语义。多数入口为 ``none``（不配 fabric）；
+    FUN_023 用 ``auto``（空等同自动选口）。
+    """
+    allowed_empty = (CROSSLINK_NONE, CROSSLINK_AUTO)
+    empty_kind = empty_means if empty_means in allowed_empty else CROSSLINK_NONE
+    if spec is None:
+        return empty_kind
+    if isinstance(spec, (list, tuple)):
+        if len(spec) == 0:
+            return empty_kind
+        parts = [str(x).strip() for x in spec]
+        if len(parts) == 6 and all(re.fullmatch(r"\d+", p) for p in parts):
+            return CROSSLINK_SIX
+        raise ValueError("crosslink list must be 6 integers, got %r" % (spec,))
+    text = str(spec).strip()
+    if not text:
+        return empty_kind
+    if text.lower() == "auto":
+        return CROSSLINK_AUTO
+    parts = text.replace(",", " ").split()
+    if len(parts) == 6 and all(re.fullmatch(r"\d+", p) for p in parts):
+        return CROSSLINK_SIX
+    return CROSSLINK_JSON
+
+
+def is_crosslink_auto(spec, *, empty_means: str = CROSSLINK_AUTO) -> bool:
+    """True when caller asked for cs-get auto pick.
+
+    Default ``empty_means=auto`` keeps FUN_023 empty→auto.
+    Pass ``empty_means=none`` when empty must mean skip fabric.
+    """
+    return classify_crosslink(spec, empty_means=empty_means) == CROSSLINK_AUTO
+
+
+def parse_crosslink_spec(
+    spec, *, empty_means: str = CROSSLINK_AUTO,
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Return ``(six_tokens, json_path)``.
+
+    ``auto`` / empty(when empty_means=auto) → ``(None, None)``（由调用方再 auto 解析）。
+    Six ints → tokens. Else json path (local or DUT).
+    """
+    kind = classify_crosslink(spec, empty_means=empty_means)
+    if kind in (CROSSLINK_NONE, CROSSLINK_AUTO):
+        return None, None
+    if isinstance(spec, (list, tuple)):
+        parts = [str(x).strip() for x in spec]
+        return parts, None
+    text = str(spec).strip()
+    parts = text.replace(",", " ").split()
+    if kind == CROSSLINK_SIX:
+        return parts, None
+    path = os.path.abspath(text)
+    if os.path.isfile(path):
+        return None, path
+    # Leave as remote path hint (DUT-side file).
+    return None, text
+
+
+def resolve_crosslink_set_target(
+    spec,
+    *,
+    empty_means: str = CROSSLINK_NONE,
+    diag_bin: str = "",
+    diag_index: int = 0,
+    workdir: str = "",
+    logger=None,
+    host=None,
+    username=None,
+    password=None,
+    timeout: int = 120,
+) -> Dict[str, Any]:
+    """Unify ``--crosslink`` → fabric set payload for all modules.
+
+    Returns dict::
+      kind: none|auto|six|json
+      skip: True → do not run cs/crosslink set
+      six: Optional[List[str]]
+      json_path: Optional[str]
+      argv_tail: tokens after ``cs set`` / ``crosslink set``
+    """
+    kind = classify_crosslink(spec, empty_means=empty_means)
+    if kind == CROSSLINK_NONE:
+        return {
+            "kind": kind, "skip": True,
+            "six": None, "json_path": None, "argv_tail": [],
+        }
+
+    if kind == CROSSLINK_SIX:
+        six, _ = parse_crosslink_spec(spec, empty_means=empty_means)
+        assert six is not None
+        if logger:
+            logger.info("[crosslink] six -> cs set %s", " ".join(six))
+        return {
+            "kind": kind, "skip": False,
+            "six": six, "json_path": None, "argv_tail": list(six),
+        }
+
+    if kind == CROSSLINK_JSON:
+        _, json_path = parse_crosslink_spec(spec, empty_means=empty_means)
+        text = str(spec).strip()
+        if workdir and json_path and not os.path.isabs(text) and not os.path.isfile(json_path):
+            cand = os.path.join(str(workdir), text)
+            if os.path.isfile(cand):
+                json_path = os.path.abspath(cand)
+        if logger:
+            logger.info("[crosslink] json -> cs set %s", json_path)
+        return {
+            "kind": kind, "skip": False,
+            "six": None, "json_path": json_path, "argv_tail": [str(json_path)],
+        }
+
+    # auto
+    diag = str(diag_bin or "").strip()
+    six: Optional[List[str]] = None
+    if host and username is not None:
+        if logger:
+            logger.info("[crosslink] auto: remote cs get via %s", diag or "(unset)")
+        six = resolve_auto_cs_set_six_remote(
+            logger, host, username, password, diag, timeout=timeout,
+        )
+    else:
+        if logger:
+            logger.info("[crosslink] auto: local cs get via %s", diag or "diagnostics")
+        six = resolve_auto_cs_set_six_local(
+            diag or "diagnostics", diag_index=int(diag_index or 0), timeout=timeout,
+        )
+    if not six:
+        raise RuntimeError(
+            "crosslink=auto failed: need >=2 switches with free ports in cs get"
+        )
+    if logger:
+        logger.info("[crosslink] auto resolved -> cs set %s", " ".join(six))
+    return {
+        "kind": CROSSLINK_AUTO, "skip": False,
+        "six": six, "json_path": None, "argv_tail": list(six),
+    }
+
+
+def resolve_auto_cs_set_six_local(
+    diag_bin: str, diag_index: int = 0, timeout: int = 120,
+) -> Optional[List[str]]:
+    """Run local ``diagnostics -i N cs get`` and pick six ints for ``cs set``."""
+    import subprocess
+
+    diag = str(diag_bin or "").strip() or "diagnostics"
+    idx = int(diag_index or 0)
+    diag_dir = os.path.dirname(os.path.abspath(diag)) if os.path.sep in diag else "."
+    cmd = [diag, "-i", str(idx), "cs", "get"]
+    try:
+        p = subprocess.run(
+            cmd, cwd=diag_dir or ".", capture_output=True, text=True,
+            timeout=max(30, int(timeout or 120)), check=False,
+        )
+    except Exception:
+        return None
+    text = "%s\n%s" % (p.stdout or "", p.stderr or "")
+    if int(p.returncode or 0) != 0 and not parse_cs_get(text):
+        return None
+    return auto_cs_set_six(text)
+
+
+def resolve_auto_cs_set_six_remote(
+    logger, host, username, password, diag_bin: str, timeout: int = 120,
+) -> Optional[List[str]]:
+    """Remote ``cs get`` → ``auto_cs_set_six`` for reboot / fabric setup."""
+    diag = str(diag_bin or "").strip()
+    if not diag:
+        return None
+    rows, text = _cs_get(logger, host, username, password, diag, timeout)
+    return auto_cs_set_six(rows=rows) or auto_cs_set_six(text)
+
+
+def auto_cs_set_six(cs_get_text: str = "", rows: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[List[str]]:
+    """Pick first available port on two switches → six ints for ``cs set``.
+
+    Same rule as mixed_stress: skip port 25; clock fixed to 0.
+    """
+    parsed = list(rows) if rows is not None else parse_cs_get(cs_get_text)
+    pairs: List[Tuple[int, int]] = []
+    seen_sw = set()
+    for row in parsed:
+        try:
+            sw = int(row.get("index"))
+        except (TypeError, ValueError):
+            continue
+        if sw in seen_sw:
+            continue
+        ports = []
+        for p in row.get("ports") or []:
+            try:
+                n = int(p.get("port"))
+            except (TypeError, ValueError):
+                continue
+            if n == 25:
+                continue
+            ports.append(n)
+        if not ports:
+            continue
+        pairs.append((sw, ports[0]))
+        seen_sw.add(sw)
+        if len(pairs) >= 2:
+            break
+    if len(pairs) < 2:
+        return None
+    (sw0, p0), (sw1, p1) = pairs[0], pairs[1]
+    return [str(sw0), str(p0), "0", str(sw1), str(p1), "0"]
+
+
+def endpoints_from_spec(
+    six: Optional[Sequence[str]],
+    json_path: Optional[str] = None,
+    json_text: str = "",
+) -> List[Tuple[int, int]]:
+    """``(switch, port)`` pairs used by the crosslink config."""
+    if six and len(six) == 6:
+        return [(int(six[0]), int(six[1])), (int(six[3]), int(six[4]))]
+    text = json_text
+    if not text and json_path and os.path.isfile(json_path):
+        with open(json_path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    ends: List[Tuple[int, int]] = []
+    for item in data.get("configs") or []:
+        for side in ("usp", "dsp"):
+            node = item.get(side) or {}
+            if node.get("switch") is None or node.get("port") is None:
+                continue
+            ends.append((int(node["switch"]), int(node["port"])))
+    return ends
+
+
+def _pass(logger, msg: str) -> None:
+    logger.info("%s --------------------------------------- [Pass]", msg)
+
+
+def _diag_capture(
+    logger, host, username, password, diag_bin: str, args: Sequence[str], timeout: int,
+) -> Tuple[int, str]:
+    from stress.reboottest.utils import remote_capture_output
+
+    diag_dir = os.path.dirname(diag_bin) or "."
+    cmd = "cd %s && %s %s" % (
+        shlex.quote(diag_dir),
+        shlex.quote(diag_bin),
+        " ".join(shlex.quote(str(a)) for a in args),
+    )
+    rc, out, err = remote_capture_output(
+        logger, host, username, password, cmd,
+        timeout=max(60, int(timeout or 120)),
+    )
+    text = "%s\n%s" % (out or "", err or "")
+    for line in strip_ansi(text).splitlines():
+        if line.strip():
+            logger.info("[diag] %s", line.rstrip())
+    return int(rc or 0), text
+
+
+def _cs_get(logger, host, username, password, diag_bin, timeout) -> Tuple[List[Dict[str, Any]], str]:
+    rc, text = _diag_capture(
+        logger, host, username, password, diag_bin, ["-i", "0", "cs", "get"], timeout,
+    )
+    if rc != 0:
+        raise RuntimeError("cs get failed rc=%s" % rc)
+    rows = parse_cs_get(text)
+    if not rows:
+        logger.warning("[crosslink] cs get parsed 0 switch rows")
+    return rows, text
+
+
+def _collect_fabric(logger, host, username, password, diag_bin, timeout, switches=None):
+    switches = list(switches) if switches else [0, 1]
+    found = []
+    for sw in switches:
+        rc, text = _diag_capture(
+            logger, host, username, password, diag_bin,
+            ["-i", str(sw), "port", "all"], timeout,
+        )
+        ports = parse_fabric_ports(text)
+        if rc != 0 and not ports:
+            raise RuntimeError("port all failed switch=%s rc=%s" % (sw, rc))
+        for item in ports:
+            item["switch"] = sw
+            found.append(item)
+    return found
+
+
+def _norm_expect_speed(text: str) -> str:
+    m = re.match(r"(?i)^\s*gen\s*(\d+)\s*$", str(text or "Gen5"))
+    if m:
+        return "Gen%s" % m.group(1)
+    m = re.match(r"(?i)^\s*(\d+)\s*$", str(text or ""))
+    if m:
+        return "Gen%s" % m.group(1)
+    return "Gen5"
+
+
+def _norm_expect_width(text: str) -> str:
+    raw = str(text or "x16").strip().lower()
+    m = re.match(r"^x?\s*(\d+)\s*$", raw)
+    if m:
+        return "x%s" % m.group(1)
+    return "x16"
+
+
+def _ensure_fabric_link(
+    found: Sequence[Dict[str, Any]],
+    *,
+    expect_speed: str = "Gen5",
+    expect_width: str = "x16",
+) -> None:
+    """Require F-USP + F-DSP, State UP, negotiated speed/width (e.g. Gen5 x16)."""
+    expect_speed = _norm_expect_speed(expect_speed)
+    expect_width = _norm_expect_width(expect_width)
+
+    kinds = {item.get("type") for item in found}
+    for need in ("F-USP", "F-DSP"):
+        if need not in kinds:
+            raise RuntimeError(
+                "port all missing %s after cs set (seen=%s)" % (need, sorted(kinds))
+            )
+
+    problems = []
+    for item in found:
+        tag = "sw%s %s p%s" % (item.get("switch"), item.get("type"), item.get("port"))
+        if item.get("state") != "UP":
+            problems.append("%s State=%s" % (tag, item.get("state")))
+            continue
+        cur_s = str(item.get("cur_speed") or "")
+        cur_w = str(item.get("cur_width") or "").lower()
+        if cur_s.upper() != expect_speed.upper():
+            problems.append(
+                "%s LinkSpeed=%s/%s (expect %s)"
+                % (tag, cur_s or "-", item.get("cap_speed") or "-", expect_speed)
+            )
+        if cur_w != expect_width:
+            problems.append(
+                "%s LinkWidth=%s/%s (expect %s)"
+                % (tag, cur_w or "-", item.get("cap_width") or "-", expect_width)
+            )
+    if problems:
+        raise RuntimeError("fabric link check failed: %s" % "; ".join(problems))
+
+
+def crosslink_set_clear_main(
+    logger, host, username, password,
+    *,
+    tool: str,
+    diag_zip=None,
+    crosslink: Optional[str] = None,
+    cycles: int = 2,
+    expect_speed: str = "Gen5",
+    expect_width: str = "x16",
+    ssh_timeout: int = 120,
+    cmd_timeout: int = 120,
+) -> bool:
+    """SERVER_SYS_FUN_023. Returns True on success."""
+    from stress.reboottest.remote_checks import resolve_diag_bin
+    from stress.reboottest.runner import prepare_host_support_files
+
+    cycles = max(1, int(cycles or 2))
+    _ = ssh_timeout  # reserved; remote_capture uses cmd_timeout budget
+    six, json_path = parse_crosslink_spec(crosslink)
+    auto_mode = six is None and json_path is None
+
+    logger.info(
+        "[crosslink] FUN_023 set/clear cycles=%s mode=%s",
+        cycles, "auto" if auto_mode else ("six" if six else "json"),
+    )
+    if (
+        str(tool).startswith("/")
+        and str(tool).rstrip("/").endswith("diagnostics")
+    ):
+        diag_bin = tool
+        logger.info("[crosslink] use DUT diagnostics=%s", diag_bin)
+    else:
+        pkg = prepare_host_support_files(
+            logger, host, username, password, tool, diag_zip=diag_zip,
+        )
+        diag_bin = resolve_diag_bin(pkg)
+        logger.info("[crosslink] prepared tool=%s -> %s", tool, diag_bin)
+
+    remote_set_arg: Optional[str] = None
+    local_json_text = ""
+    set_argv: Optional[List[str]] = None
+    ends: List[Tuple[int, int]] = []
+    if six:
+        set_argv = ["-i", "0", "cs", "set"] + list(six)
+        ends = endpoints_from_spec(six)
+        logger.info("[crosslink] set args=%s endpoints=%s", " ".join(six), ends)
+    elif json_path:
+        if os.path.isfile(json_path):
+            with open(json_path, "r", encoding="utf-8", errors="replace") as fh:
+                local_json_text = fh.read()
+            remote_set_arg = "/tmp/crosslink_fun023.json"
+            from comm.ssh_ops import remotecp
+            rc = remotecp(
+                json_path, remote_set_arg, logger, action="put",
+                ip=host, username=username, password=password,
+            )
+            if rc != 0:
+                raise RuntimeError("upload crosslink.json failed rc=%s" % rc)
+            logger.info("[crosslink] uploaded %s -> %s", json_path, remote_set_arg)
+        else:
+            remote_set_arg = json_path
+            logger.info("[crosslink] use DUT-side json %s", remote_set_arg)
+        set_argv = ["-i", "0", "cs", "set", remote_set_arg]
+        ends = endpoints_from_spec(
+            None,
+            json_path=json_path if os.path.isfile(json_path) else None,
+            json_text=local_json_text,
+        )
+        if not ends:
+            logger.warning("[crosslink] could not parse endpoints from json; skip port-gone check detail")
+    else:
+        logger.info("[crosslink] no --crosslink; will auto-pick from cs get (2 switches × 1st free port)")
+
+    # Start from a clean fabric so first cs get reflects free ports.
+    logger.info("[crosslink] initial cs clear (best-effort)")
+    _diag_capture(
+        logger, host, username, password, diag_bin, ["-i", "0", "cs", "clear"], cmd_timeout,
+    )
+
+    for i in range(cycles):
+        tag = "cycle%s" % (i + 1)
+        logger.info("==== crosslink %s ====", tag)
+
+        before_rows, before_text = _cs_get(logger, host, username, password, diag_bin, cmd_timeout)
+        before_keys = available_port_keys(before_rows)
+        logger.info("[crosslink] available before set: %s", sorted(before_keys))
+
+        cycle_argv = set_argv
+        cycle_ends = list(ends)
+        if cycle_argv is None:
+            auto_six = auto_cs_set_six(rows=before_rows) or auto_cs_set_six(before_text)
+            if not auto_six:
+                raise RuntimeError(
+                    "%s: auto crosslink failed; need >=2 switches with free ports in cs get"
+                    % tag
+                )
+            cycle_argv = ["-i", "0", "cs", "set"] + auto_six
+            cycle_ends = endpoints_from_spec(auto_six)
+            set_argv = list(cycle_argv)
+            ends = list(cycle_ends)
+            logger.info(
+                "[crosslink] %s auto set args=%s endpoints=%s",
+                tag, " ".join(auto_six), cycle_ends,
+            )
+
+        if cycle_ends and not set(cycle_ends).issubset(before_keys):
+            missing = sorted(set(cycle_ends) - before_keys)
+            raise RuntimeError(
+                "%s: endpoints not in cs get available before set: %s" % (tag, missing)
+            )
+        _pass(logger, "crosslink %s cs get (before set)" % tag)
+
+        rc, _ = _diag_capture(
+            logger, host, username, password, diag_bin, cycle_argv, cmd_timeout,
+        )
+        if rc != 0:
+            raise RuntimeError("%s: cs set failed rc=%s" % (tag, rc))
+        _pass(logger, "crosslink %s cs set" % tag)
+
+        after_set_rows, _ = _cs_get(logger, host, username, password, diag_bin, cmd_timeout)
+        after_set_keys = available_port_keys(after_set_rows)
+        if cycle_ends:
+            still = sorted(set(cycle_ends) & after_set_keys)
+            if still:
+                raise RuntimeError(
+                    "%s: endpoints still available after cs set: %s" % (tag, still)
+                )
+        _pass(logger, "crosslink %s cs get (ports reserved)" % tag)
+
+        found = _collect_fabric(
+            logger, host, username, password, diag_bin, cmd_timeout,
+        )
+        _ensure_fabric_link(
+            found, expect_speed=expect_speed, expect_width=expect_width,
+        )
+        logger.info(
+            "[crosslink] fabric ports: %s",
+            ", ".join(
+                "sw%s %s p%s %s/%s %s/%s %s"
+                % (
+                    f.get("switch"), f.get("type"), f.get("port"),
+                    f.get("cur_speed") or "-", f.get("cap_speed") or "-",
+                    f.get("cur_width") or "-", f.get("cap_width") or "-",
+                    f.get("state"),
+                )
+                for f in found
+            ),
+        )
+        _pass(
+            logger,
+            "crosslink %s port all F-USP/F-DSP %s %s UP"
+            % (tag, expect_speed, expect_width),
+        )
+
+        rc, _ = _diag_capture(
+            logger, host, username, password, diag_bin, ["-i", "0", "cs", "clear"], cmd_timeout,
+        )
+        if rc != 0:
+            raise RuntimeError("%s: cs clear failed rc=%s" % (tag, rc))
+        _pass(logger, "crosslink %s cs clear" % tag)
+
+        after_clear_rows, _ = _cs_get(logger, host, username, password, diag_bin, cmd_timeout)
+        after_clear_keys = available_port_keys(after_clear_rows)
+        if cycle_ends:
+            missing = sorted(set(cycle_ends) - after_clear_keys)
+            if missing:
+                raise RuntimeError(
+                    "%s: endpoints not restored after cs clear: %s" % (tag, missing)
+                )
+        # F-USP should be gone after clear (best-effort warn if still present).
+        found_clear = _collect_fabric(
+            logger, host, username, password, diag_bin, cmd_timeout,
+        )
+        if any(f.get("type") == "F-USP" for f in found_clear):
+            logger.warning(
+                "[crosslink] %s F-USP still visible after clear: %s", tag, found_clear,
+            )
+        _pass(logger, "crosslink %s cs get (ports restored)" % tag)
+        _pass(logger, "crosslink round %s" % tag)
+
+    logger.info("[crosslink] FUN_023 done")
+    return True

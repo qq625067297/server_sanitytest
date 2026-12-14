@@ -1,0 +1,508 @@
+{
+  "_comment": "A微基准 / B混合 / C框架 对齐 8×L20 双SW 无Fabric。基线参考203：同SW P2P≈26.4 跨SW≈22.8 4卡AR≈25.6 8卡AR≈18.5",
+  "baseline_ref": {
+    "same_sw_p2p_gbs": 26.4,
+    "cross_sw_p2p_gbs": 22.8,
+    "ar4_busbw_gbs": 25.6,
+    "ar8_busbw_gbs": 18.5,
+    "note": "门限取约 70% 历史基线，避免抖动误杀；nop2p 应明显低于 ar8"
+  },
+  "profiles": {
+    "micro_p2p": {
+      "title": "A：P2P 链路矩阵",
+      "layer": "micro",
+      "goal": "口/链路矩阵存档",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "p2p",
+          "kind": "p2p",
+          "gpus": "all8",
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["p2p"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "micro_nvbw_d2d": {
+      "title": "A：nvbandwidth D2D write CE",
+      "layer": "micro",
+      "goal": "设备间 CE 写带宽",
+      "duration_s": 300,
+      "lanes": [
+        {
+          "name": "nvbw_d2d_w",
+          "kind": "nvbandwidth",
+          "args": ["-t", "device_to_device_memcpy_write_ce", "-b", "512", "-i", "3"],
+          "gpus": "all8",
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["nvbandwidth"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_nvbw_d2d_read": {
+      "title": "A：nvbandwidth D2D read CE",
+      "layer": "micro",
+      "goal": "设备间 CE 读带宽",
+      "duration_s": 300,
+      "lanes": [
+        {
+          "name": "nvbw_d2d_r",
+          "kind": "nvbandwidth",
+          "args": ["-t", "device_to_device_memcpy_read_ce", "-b", "512", "-i", "3"],
+          "gpus": "all8",
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["nvbandwidth"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_nvbw_h2d": {
+      "title": "A：nvbandwidth H2D",
+      "layer": "micro",
+      "goal": "上联 Host→Device 标定",
+      "duration_s": 300,
+      "lanes": [
+        {
+          "name": "nvbw_h2d",
+          "kind": "nvbandwidth",
+          "args": ["-t", "host_to_device_memcpy_ce", "-b", "512", "-i", "3"],
+          "gpus": "all8",
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["nvbandwidth"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_nvbw_incast": {
+      "title": "A：nvbandwidth all_to_one incast",
+      "layer": "micro",
+      "goal": "单口汇聚压力",
+      "duration_s": 300,
+      "lanes": [
+        {
+          "name": "nvbw_incast",
+          "kind": "nvbandwidth",
+          "args": ["-t", "all_to_one_write_ce", "-b", "512", "-i", "3"],
+          "gpus": "all8",
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["nvbandwidth"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_same_sw_a": {
+      "title": "A：同 SW_A 4 卡 allreduce（TP 域）",
+      "layer": "micro",
+      "goal": "同 Switch 集合通信上限",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "ar4_sw_a",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "8", "-e", "1G", "-f", "2", "-n", "20"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "busbw_min_gbs": 18.0,
+        "note": "203 历史≈25.6；门限≈70%"
+      }
+    },
+    "micro_same_sw_b": {
+      "title": "A：同 SW_B 4 卡 allreduce（TP 域）",
+      "layer": "micro",
+      "goal": "另一 Switch 对称标定",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "ar4_sw_b",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_b",
+          "extra": ["-b", "8", "-e", "1G", "-f", "2", "-n", "20"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "busbw_min_gbs": 18.0
+      }
+    },
+    "micro_same_sw_a2a4": {
+      "title": "A：同 SW_A 4 卡 alltoall",
+      "layer": "micro",
+      "goal": "同域交叉基线",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "a2a4_sw_a",
+          "kind": "nccl",
+          "binary": "alltoall_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "8", "-e", "1G", "-f", "2", "-n", "20"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["alltoall"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_same_sw_tp": {
+      "title": "A：同 SW 中小 allreduce（TP 高频）",
+      "layer": "micro",
+      "goal": "张量并行中小消息",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "all_reduce_sw_a",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "1M", "-e", "64M", "-f", "2", "-n", "100"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_cross_sw_pp": {
+      "title": "A：跨 SW 2 卡 allreduce（PP）",
+      "layer": "micro",
+      "goal": "跨 Switch 突发",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "all_reduce_cross",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "cross_sw_pair",
+          "extra": ["-b", "8M", "-e", "512M", "-f", "2", "-n", "50"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true
+      }
+    },
+    "micro_allreduce_8": {
+      "title": "A：8 卡 allreduce（全机 DP）",
+      "layer": "micro",
+      "goal": "无 Fabric 8 卡 AR 基线≈18.5",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "all_reduce",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "all8",
+          "extra": ["-b", "8M", "-e", "512M", "-f", "2", "-n", "20"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true,
+        "busbw_min_gbs": 13.0,
+        "note": "203 历史≈18.5；门限≈70%"
+      }
+    },
+    "micro_alltoall_moe": {
+      "title": "A：8 卡 alltoall（MoE）",
+      "layer": "micro",
+      "goal": "全机交叉基线",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "alltoall",
+          "kind": "nccl",
+          "binary": "alltoall_perf",
+          "gpus": "all8",
+          "extra": ["-b", "8M", "-e", "512M", "-f", "2", "-n", "20"],
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["alltoall"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "micro_allreduce_8_nop2p": {
+      "title": "A：8 卡 allreduce 关 P2P 对照",
+      "layer": "micro",
+      "goal": "NCCL_P2P_DISABLE=1 应明显差于有 P2P",
+      "duration_s": 600,
+      "lanes": [
+        {
+          "name": "ar8_nop2p",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "all8",
+          "extra": ["-b", "8M", "-e", "512M", "-f", "2", "-n", "20"],
+          "env": {
+            "NCCL_P2P_DISABLE": "1"
+          },
+          "continuous": false
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "busbw_max_gbs": 12.0,
+        "note": "关 P2P 后 busbw 应明显低于有 P2P 的≈18.5；上限门限防“假过”"
+      }
+    },
+    "mixed_dp": {
+      "title": "B1：训练型（AR + burn + H2D）",
+      "layer": "mixed",
+      "goal": "算力+大 allreduce+数据加载同时抢",
+      "duration_s": 1800,
+      "lanes": [
+        {
+          "name": "all_reduce",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "all8",
+          "extra": ["-b", "64M", "-e", "512M", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "burn",
+          "kind": "burn",
+          "gpus": "all8",
+          "extra": ["-m", "20%", "-tc"],
+          "continuous": true
+        },
+        {
+          "name": "nvbw_h2d",
+          "kind": "nvbandwidth",
+          "args": ["-t", "host_to_device_memcpy_ce", "-b", "512", "-i", "1"],
+          "gpus": "all8",
+          "continuous": true
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce", "burn"],
+        "optional_tools": ["nvbandwidth"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "mixed_switch_pressure": {
+      "title": "B2：MoE/Switch（A2A + 同SW AR + H2D）",
+      "layer": "mixed",
+      "goal": "口级交叉 + 本域 TP + 上联抢占",
+      "duration_s": 1800,
+      "lanes": [
+        {
+          "name": "alltoall",
+          "kind": "nccl",
+          "binary": "alltoall_perf",
+          "gpus": "all8",
+          "extra": ["-b", "32M", "-e", "256M", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "ar_same_sw",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "16M", "-e", "64M", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "nvbw_h2d",
+          "kind": "nvbandwidth",
+          "args": ["-t", "host_to_device_memcpy_ce", "-b", "512", "-i", "1"],
+          "gpus": "all8",
+          "continuous": true
+        }
+      ],
+      "pass": {
+        "require_tools": ["alltoall", "all_reduce"],
+        "optional_tools": ["nvbandwidth"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "mixed_tp_pp": {
+      "title": "B：同 SW TP + 跨 SW PP",
+      "layer": "mixed",
+      "goal": "同域中小消息 + 跨域突发",
+      "duration_s": 1800,
+      "lanes": [
+        {
+          "name": "tp_same_sw",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "1M", "-e", "64M", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "pp_cross_sw",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "cross_sw_pair",
+          "extra": ["-b", "8M", "-e", "256M", "-f", "2", "-n", "0"],
+          "continuous": true
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "mixed_decode_like": {
+      "title": "B3：推理 decode（小包高频 LL）",
+      "layer": "mixed",
+      "goal": "高 PPS、低带宽",
+      "duration_s": 1800,
+      "lanes": [
+        {
+          "name": "ar_ll_small",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "same_sw_a",
+          "extra": ["-b", "8", "-e", "256K", "-f", "2", "-n", "0"],
+          "env": {
+            "NCCL_PROTO": "LL"
+          },
+          "continuous": true
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "aging_72h": {
+      "title": "B4：稳定性长稳老化",
+      "layer": "mixed",
+      "goal": "功耗墙/掉卡/Xid，建议 8～72h",
+      "duration_s": 259200,
+      "lanes": [
+        {
+          "name": "all_reduce",
+          "kind": "nccl",
+          "binary": "all_reduce_perf",
+          "gpus": "all8",
+          "extra": ["-b", "64M", "-e", "1G", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "alltoall",
+          "kind": "nccl",
+          "binary": "alltoall_perf",
+          "gpus": "all8",
+          "extra": ["-b", "8", "-e", "512M", "-f", "2", "-n", "0"],
+          "continuous": true
+        },
+        {
+          "name": "burn",
+          "kind": "burn",
+          "gpus": "all8",
+          "extra": ["-m", "20%", "-tc"],
+          "continuous": true
+        }
+      ],
+      "pass": {
+        "require_tools": ["all_reduce", "alltoall", "burn"],
+        "no_gpu_drop": true,
+        "dmesg_clean": true
+      }
+    },
+    "suite_baseline": {
+      "title": "A 全套基线存档（一天上午）",
+      "layer": "suite",
+      "goal": "同SW/跨SW/4卡/8卡/A2A/nop2p 存档对照",
+      "sequence": [
+        "micro_p2p",
+        "micro_nvbw_d2d",
+        "micro_nvbw_d2d_read",
+        "micro_nvbw_h2d",
+        "micro_nvbw_incast",
+        "micro_same_sw_a",
+        "micro_same_sw_b",
+        "micro_same_sw_a2a4",
+        "micro_cross_sw_pp",
+        "micro_allreduce_8",
+        "micro_alltoall_moe",
+        "micro_allreduce_8_nop2p"
+      ],
+      "override_duration_s": 900
+    },
+    "suite_quick": {
+      "title": "A 快速标定（缩短版）",
+      "layer": "suite",
+      "goal": "冒烟用",
+      "sequence": [
+        "micro_p2p",
+        "micro_same_sw_a",
+        "micro_allreduce_8",
+        "micro_alltoall_moe",
+        "micro_allreduce_8_nop2p"
+      ],
+      "override_duration_s": 300
+    },
+    "suite_mixed": {
+      "title": "B 混合半天（B1+B2+B3）",
+      "layer": "suite",
+      "goal": "相对 A 掉速可控、无掉卡",
+      "sequence": [
+        "mixed_dp",
+        "mixed_switch_pressure",
+        "mixed_decode_like"
+      ],
+      "override_duration_s": 1800
+    },
+    "suite_acceptance": {
+      "title": "验收：A 关键基线 + B1/B2",
+      "layer": "suite",
+      "goal": "无 Fabric 8 卡验收",
+      "sequence": [
+        "micro_same_sw_a",
+        "micro_allreduce_8",
+        "micro_alltoall_moe",
+        "micro_allreduce_8_nop2p",
+        "mixed_switch_pressure",
+        "mixed_dp"
+      ],
+      "override_duration_s": 900
+    },
+    "suite_day": {
+      "title": "推荐一日流程：A全套→B混合",
+      "layer": "suite",
+      "goal": "上午基线下午混合；C 框架见 framework/",
+      "sequence": [
+        "suite_baseline",
+        "suite_mixed"
+      ]
+    }
+  }
+}

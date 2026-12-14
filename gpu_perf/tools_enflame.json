@@ -1,0 +1,30 @@
+{
+  "_comment": "燧原 S60。bandwidth、simpleP2P、ECCL 在 TopsRider 容器里执行，因为主机 glibc 太旧。diagnostics 在主机上切换 crosslink。crosslink_json 对应 --crosslink，可以是文件路径，或一行六个整数，如 0 12 0 1 0 0。",
+  "vendor": "enflame",
+  "nccl_home": "/usr/local/bin",
+  "nvbandwidth": "/home/enflame/test/bandwidth_benchmark/bin/gcu300/bandwidthTest",
+  "p2p_test": "/home/enflame/test/p2p/simpleP2P",
+  "diag_home": "/home/diagnostics_release_ubuntu_x86_64_20261030",
+  "crosslink_json": "",
+  "commands": {
+    "repeats": "3",
+    "nccl_tests": "all_reduce_perf alltoall_perf"
+  },
+  "enflame": {
+    "docker_image": "registry-egc.enflame-tech.com/enflame/topsrider3.6_image_s60:v1.0",
+    "library_path": "/opt/tops/lib",
+    "bandwidth_test": "/home/enflame/test/bandwidth_benchmark/bin/gcu300/bandwidthTest",
+    "simple_p2p": "/home/enflame/test/p2p/simpleP2P",
+    "simple_p2p_src": "/opt/tops/samples/Samples/0_Introduction/simpleP2P",
+    "mpirun": "mpirun",
+    "all_reduce": "eccl_all_reduce_perf",
+    "alltoall": "eccl_alltoall_perf",
+    "bw_script": "/home/enflame/test/bandwidth_benchmark/run_gcu300_bw_test.sh",
+    "p2p_script": "/home/enflame/test/p2p/test_p2p.sh",
+    "eccl_script": "/home/enflame/test/eccl/test_eccl.sh",
+    "bw_args": "--mode=quick --memory=pinned",
+    "all_reduce_args": "-b 1K -e 256M -f 2",
+    "alltoall_args": "-b 1K -e 128M -f 2",
+    "mounts": "/dev:/dev /home/enflame:/home/enflame /autotest:/autotest"
+  }
+}

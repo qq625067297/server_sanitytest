@@ -1,0 +1,104 @@
+# Firmware product catalog — svn paths + git build commands.
+#
+# Git clone / work_dir 全平台共用（defaults.git）。
+# 编译脚本两条：
+#   1) 默认: ./build-platform.sh <platform> <project> all <release|debug>
+#   2) platform==asic: ./build-firmware.sh all <project> <platform> pack all <release|debug>
+#
+# CLI: --platform <平台> --projectname <项目> --release <debug|release>
+#
+# Placeholders: {git_url} {repo} {work_dir} {platform} {projectname}
+#               {release_type} {release} {svn_url} {svn_path}
+#
+# Lab credentials: lab_config.yaml (compile_ip / git_* / svn_url).
+
+defaults:
+  git:
+    # 保持既有 Gerrit 拉取路径（勿改成 Model_Yundu-V 等新名）
+    repo: yundu
+    # Base name only; runtime appends __{run_id} so concurrent jobs never share a tree.
+    work_dir: yundu
+    # Clone into isolated {work_dir} (not bare {repo}) for multi-user safety.
+    clone_cmd: 'bash -c "rm -rf {work_dir} ; git clone {git_url}{repo} {work_dir}"'
+    # pack: asic 产物在 work_dir/output；其余打整个 platform/output
+    pack_cmd:
+      asic: "cd {work_dir}; tar czf output.tar.gz output"
+      default: "cd {work_dir}/platform; tar czf ../output.tar.gz output"
+    remote_tar: "{work_dir}/output.tar.gz"
+    build_cmd:
+      asic: 'bash -c "cd {work_dir} ; ./build-firmware.sh all {projectname} {platform} pack all {release_type}"'
+      default: 'bash -c "cd {work_dir} ; ./build-platform.sh {platform} {projectname} all {release_type}"'
+  svn:
+    log_limit: 3
+    path: "fw_versions/{platform}/{projectname}/{release}"
+    path_filter: "/{projectname}/"
+
+# ---------------------------------------------------------------------------
+# 常用平台 / 项目（svn 路径；git 编译命令用上面 defaults，asic 自动选 build-firmware.sh）
+# ---------------------------------------------------------------------------
+platforms:
+  yunxi:
+    description: "yunxi / yunduv"
+    aliases: []
+    projects:
+      yunduv:
+        svn:
+          path: "fw_versions/yunxi/yunduv/{release}"
+          path_filter: "/yunduv/"
+      yundu:
+        svn:
+          path: "fw_versions/yunxi/yundu/{release}"
+          path_filter: "/yundu/"
+
+  huazhi:
+    description: "华智 / yunduv"
+    aliases: ["华智"]
+    projects:
+      yunduv:
+        svn:
+          path: "fw_versions/huazhi/yunduv/{release}"
+          path_filter: "/yunduv/"
+
+  lenovo:
+    description: "联想 / yunduv"
+    aliases: ["联想"]
+    projects:
+      yunduv:
+        svn:
+          path: "fw_versions/lenovo/yunduv/{release}"
+          path_filter: "/yunduv/"
+
+  yunduh:
+    description: "yunduh (h144 / h104)"
+    aliases: []
+    projects:
+      h144:
+        svn:
+          path: "fw_versions/yunduh/h144/{release}"
+          path_filter: "/h144/"
+      h104:
+        svn:
+          path: "fw_versions/yunduh/h104/{release}"
+          path_filter: "/h104/"
+
+  swb02:
+    description: "SWB02 / yunduv"
+    aliases: ["SWB02", "Swb02"]
+    projects:
+      yunduv:
+        svn:
+          path: "fw_versions/SWB02/yunduv/{release}"
+          path_filter: "/yunduv/"
+
+  asic:
+    description: "ASIC（build-firmware.sh）"
+    aliases: []
+    projects:
+      yunduv:
+        svn:
+          path: "fw_versions/yunduv/{release}"
+          path_filter: "/yunduv/"
+      yundu:
+        svn:
+          path: "fw_versions/yundu/{release}"
+          path_filter: "/yundu/"

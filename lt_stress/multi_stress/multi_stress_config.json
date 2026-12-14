@@ -1,0 +1,37 @@
+{
+  "_comment": "工具写短名（comm.tool_resolve 补全路径）；串行轮替，每项 30min，总时长 72h",
+  "mode": "serial",
+  "duration": "72h",
+  "item_duration": "30m",
+  "temp_interval": "1h",
+  "gpu_count": 8,
+  "stop_on_fail": true,
+  "stop_on_drop": true,
+  "dmesg_pattern": "GPU has fallen off the bus|Xid|RmInitAdapter failed|rm_init_adapter|CmpltTo",
+  "diag_zip": "",
+  "enable_switch_temp": true,
+  "fabric": "off",
+  "log_dir": "./logs",
+  "jobs": [
+    {
+      "name": "p2p",
+      "cmd": "p2pBandwidthLatencyTest",
+      "duration": "30m"
+    },
+    {
+      "name": "all_reduce",
+      "cmd": "NCCL_P2P_LEVEL=SYS all_reduce_perf -b 8 -e 4G -f 2 -g 8",
+      "duration": "30m"
+    },
+    {
+      "name": "alltoall",
+      "cmd": "NCCL_P2P_LEVEL=SYS alltoall_perf -b 8 -e 4G -f 2 -g 8",
+      "duration": "30m"
+    },
+    {
+      "name": "gpu_burn",
+      "cmd": "gpu_burn 1800",
+      "duration": "30m"
+    }
+  ]
+}

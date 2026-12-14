@@ -1,0 +1,41 @@
+# Stable item_id catalog for writing case_map *before* a run.
+# case_map 方向：平台 case_id → 本表 item_id（见 docs/PLATFORM_CONTRACT.md §3.4）
+#
+#   case_map:
+#     TC-GPU-SW4-D2H: gpu.sw4.d2h
+#
+# 脚本只产出 item_id + status；平台编号只改 YAML，不改脚本。
+
+gpu_perf:
+  # 细项：gpu.<场景>.<metric>  （来自 summary.scenarios.<场景>.items[].metric）
+  metrics: &gpu_metrics
+    - d2h
+    - h2d
+    - d2d_write
+    - d2d_read
+    - p2p_uni
+    - p2p_bi
+    - all_reduce_perf
+    - all_gather_perf
+    - alltoall_perf
+    - reduce_scatter_perf
+  scenarios:
+    - sw4
+    - nofabric
+    - fabric
+  # 例：gpu.sw4.d2h / gpu.fabric.p2p_uni / gpu.scenario.sw4
+  item_id_patterns:
+    - "gpu.<scenario>.<metric>"
+    - "gpu.scenario.<scenario>"   # 整场景汇总
+    - "gpu.check.<slug>"          # 跨场景 checks（少用，优先 metric）
+
+net_perf:
+  item_id_patterns:
+    - "net.<kind>.<name>[_<direction>]"
+    - "ib.<kind>.<name>[_<direction>]"
+  notes: >
+    具体 item_id 随拓扑/用例名变化；可先跑一遍看 result.json 里未映射项，
+    再把需要入库的写进 case_map。已入库的 id 尽量不改。
+
+shared:
+  - shared.run   # reboot 等多 case_id 共用同一次结果

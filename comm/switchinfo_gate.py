@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Workflow switchinfo baseline + pre/post gates (reuse reboot check rules).
+
+- Baseline: collect once into the current run log dir / WORKFLOW_RUN_DIR.
+- Gate: compare live topology to that std. A dropped switch/EP aborts later
+  workflow steps. Width, driver, CE and speed fail that step only.
+  Speed-only soft-retries stay inside ``run_switchinfo_check``.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from typing import Any, Dict, Optional, Tuple
+
+from comm.workflow import (
+    WORKFLOW_RUN_DIR_ENV,
+    WORKFLOW_STD_NAME,
+    publish_switchinfo_std_to_workflow,
+    workflow_std_path,
+)
+
+# Entries that already collect/compare (or produce the baseline).
+DEFAULT_SKIP_GATE_ENTRIES = frozenset({
+    "flashfw_main",
+    "flashfw_inband_main",
+    "reboot_main",
+    "switchinfo_baseline_main",
+    "crosslink_fun_main",  # 主动改 fabric，不做拓扑前后对比
+    # net_perf / gpu_perf / lt_stress：走 workflow pre/post gate，不在此跳过
+})
+
+
+def gate_config(workflow: Optional[dict]) -> Dict[str, Any]:
+    raw = (workflow or {}).get("switchinfo_gate")
+    if raw is False:
+        return {"enabled": False, "pre": False, "post": False, "skip_entries": set()}
+    if not isinstance(raw, dict):
+        raw = {}
+    skip = set(DEFAULT_SKIP_GATE_ENTRIES)
+    for item in raw.get("skip_entries") or []:
+        skip.add(str(item).strip().replace("-", "_"))
+    return {
+        "enabled": _as_bool(raw.get("enabled", True), True),
+        "pre": _as_bool(raw.get("pre", True), True),
+        "post": _as_bool(raw.get("post", True), True),
+        "skip_entries": skip,
+    }
+
+
+def _as_bool(val, default=True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("0", "false", "no", "off", "n"):
+        return False
+    if s in ("1", "true", "yes", "on", "y"):
+        return True
+    return default
+
+
+def should_gate_step(
+    entry: str,
+    *,
+    workflow: Optional[dict] = None,
+    step_flat: Optional[dict] = None,
+) -> bool:
+    cfg = gate_config(workflow)
+    if not cfg["enabled"]:
+        return False
+    key = str(entry or "").strip().replace("-", "_")
+    if key in cfg["skip_entries"]:
+        return False
+    flat = step_flat or {}
+    if "switchinfo_gate" in flat and not _as_bool(flat.get("switchinfo_gate"), True):
+        return False
+    return True
+
+
+def workflow_std_from_env() -> Tuple[Optional[str], Optional[str]]:
+    wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
+    if not wf_dir:
+        return None, None
+    path = workflow_std_path(wf_dir)
+    if path and os.path.isfile(path):
+        return wf_dir, path
+    return wf_dir, None
+
+
+def collect_and_publish_baseline(
+    logger,
+    host: str,
+    username: str,
+    password: str,
+    *,
+    tool: Optional[str] = None,
+    diag_zip: Optional[str] = None,
+    switch_vendor: Optional[str] = None,
+    ignore_mep_driver=None,
+    ssh_timeout: int = 120,
+    cmd_timeout: int = 180,
+) -> str:
+    """Upload support files, collect std into logger dir, publish to WORKFLOW_RUN_DIR."""
+    from stress.reboottest.host_inventory import collect_host_inventory
+    from stress.reboottest.runner import (
+        collect_switchinfo_baseline,
+        prepare_host_support_files,
+    )
+    from comm.logger import get_log_dir
+
+    try:
+        collect_host_inventory(
+            logger, host, username, password,
+            ssh_timeout=ssh_timeout, cmd_timeout=max(180, int(cmd_timeout or 120)),
+        )
+    except Exception as e:
+        if logger:
+            logger.warning("[host-inv] skipped: %s", e)
+
+    pkg = None
+    if tool:
+        pkg = prepare_host_support_files(
+            logger, host, username, password, tool, diag_zip=diag_zip,
+        )
+    collect_switchinfo_baseline(
+        logger, host, username, password,
+        swvendor=switch_vendor, ignore_mep_driver=ignore_mep_driver,
+    )
+    log_dir = get_log_dir(logger) or ""
+    local_std = os.path.join(log_dir, WORKFLOW_STD_NAME) if log_dir else ""
+    if not local_std or not os.path.isfile(local_std):
+        raise RuntimeError("switchinfo baseline missing after collect: %s" % local_std)
+
+    wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
+    published = publish_switchinfo_std_to_workflow(log_dir, wf_dir, logger=logger)
+    if logger:
+        logger.info(
+            "[switchinfo-gate] baseline ready local=%s published=%s",
+            local_std, published or "(no WORKFLOW_RUN_DIR)",
+        )
+    if pkg:
+        try:
+            from stress.reboottest.runner import (
+                collect_switch_inventory, ensure_port_bdf_map,
+            )
+            inv_rows = collect_switch_inventory(
+                logger, host, username, password, pkg,
+                cmd_timeout=max(180, int(cmd_timeout or 120)),
+            )
+            inv_indices = None
+            if inv_rows:
+                try:
+                    inv_indices = [
+                        int(r.get("index")) for r in inv_rows if r.get("index") is not None
+                    ]
+                except (TypeError, ValueError):
+                    inv_indices = None
+            port_map = ensure_port_bdf_map(
+                logger, host, username, password, pkg,
+                cmd_timeout=max(600, int(cmd_timeout or 120)),
+                switch_indices=inv_indices,
+            )
+            if not port_map and logger:
+                logger.warning("[switchinfo-gate] port↔bdf snapshot missing; later steps may collect it")
+        except Exception as e:
+            if logger:
+                logger.warning("[switchinfo-gate] port↔bdf snapshot skipped: %s", e)
+    elif logger:
+        logger.warning("[switchinfo-gate] no diagnostics package; skip port↔bdf snapshot")
+    return published or local_std
+
+
+# Remote check_switchinfo fail_status bits (comm/switchinfo.py).
+_BIT_LOST = 1
+_SOFT_DIFF_FIELDS = frozenset({
+    "current_speed", "cap_speed", "current_width", "cap_width",
+    "driver", "cesta", "uesta", "devsta",
+})
+# Present when one side of the compare is missing a whole endpoint.
+_LOST_DIFF_MARKERS = frozenset({
+    "device_id", "vendor_id", "type", "class_code", "device_bdf",
+})
+_SOFT_ERROR_KEYS = (
+    "current_speed_not_match_cap_speed",
+    "current_width_not_match_cap_width",
+    "driver_lost_or_mismatch",
+    "ce_error",
+    "other_error",
+    "aer_cmpltto",
+    "devsta_error",
+)
+
+
+def gate_failure_is_forced_stop(ret, diff_keys=None, error_info=None) -> bool:
+    """Whether a failed switchinfo gate must abort later workflow steps.
+
+    Same class as reboot's forced stop for switchinfo: ``switch_or_ep_lost``.
+    Width, speed, driver, CE, CmpltTO and other slots fail the step only
+    (``continue_ok`` / non-stop codes). A bare failure with no topology
+    detail is fail-closed: the check did not run, so later steps stop.
+    """
+    if isinstance(error_info, dict) and error_info.get("switch_or_ep_lost"):
+        return True
+    try:
+        code = int(ret)
+    except (TypeError, ValueError):
+        return True
+    if code == 0:
+        return False
+    # Bit 0 together with any other bit is the remote lost flag. A lone 1 is
+    # also what local baseline DIFF uses when the remote check itself passed.
+    if (code & _BIT_LOST) and (code & ~_BIT_LOST):
+        return True
+    if code != 1:
+        return False
+    fields = {
+        str(k) for k in (diff_keys or [])
+        if k is not None and not str(k).startswith("bdf:")
+    }
+    # Bare rc=1 with no field diff: baseline/compare did not produce a result,
+    # or lost-only and error_info could not be read. Do not continue.
+    if not fields:
+        return True
+    if fields <= _SOFT_DIFF_FIELDS:
+        return False
+    if isinstance(error_info, dict) and any(error_info.get(k) for k in _SOFT_ERROR_KEYS):
+        return False
+    if fields & _LOST_DIFF_MARKERS:
+        return True
+    return False
+
+
+def run_topology_gate(
+    logger,
+    host: str,
+    username: str,
+    password: str,
+    *,
+    phase: str,
+    step_id: str,
+    workflow_dir: Optional[str] = None,
+    switch_vendor: Optional[str] = None,
+    ignore_mep_driver=None,
+    ignore_link_speed=None,
+    ignore_gpu_link_speed=None,
+) -> Tuple[int, bool]:
+    """Compare live switchinfo to the current-run std.
+
+    Return ``(rc, forced_stop)``. ``rc == 0`` is pass. Non-zero fails the
+    step. ``forced_stop`` is true for a dropped switch/EP, or when the check
+    itself could not run (no baseline / copy / push). Width, driver, CE and
+    speed mismatches fail the step only.
+    """
+    import shutil
+    from stress.reboottest.runner import (
+        ensure_local_switchinfo_baseline,
+        run_switchinfo_check,
+        _push_local_switchinfo_baseline,
+    )
+    from comm.logger import get_log_dir
+
+    wf_dir = (workflow_dir or "").strip() or None
+    if not wf_dir:
+        wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
+    wf_std = workflow_std_path(wf_dir) if wf_dir else None
+    if not wf_std or not os.path.isfile(wf_std):
+        if logger:
+            logger.error(
+                "[switchinfo-gate] %s [%s]: 当次目录无 %s，拒绝继续（fail-closed）",
+                phase, step_id, WORKFLOW_STD_NAME,
+            )
+        return 1, True
+
+    log_dir = get_log_dir(logger) or ""
+    if not log_dir:
+        if logger:
+            logger.error("[switchinfo-gate] no log dir for %s [%s]", phase, step_id)
+        return 1, True
+    local_std = os.path.join(log_dir, WORKFLOW_STD_NAME)
+    try:
+        if os.path.abspath(wf_std) != os.path.abspath(local_std):
+            shutil.copy2(wf_std, local_std)
+    except OSError as e:
+        if logger:
+            logger.error("[switchinfo-gate] copy std failed: %s", e)
+        return 1, True
+
+    # Ensure DUT has the same authoritative baseline before compare.
+    if not _push_local_switchinfo_baseline(logger, host, username, password, local_std):
+        if logger:
+            logger.error("[switchinfo-gate] push std to DUT failed")
+        return 1, True
+
+    ensure_local_switchinfo_baseline(logger, log_dir)
+    save_name = "switchinfo_gate_%s.json" % phase
+    download = os.path.join(log_dir, save_name)
+    display = "workflow switchinfo %s-check [%s]" % (phase, step_id)
+    if logger:
+        logger.info(
+            "[switchinfo-gate] %s vs %s", display, wf_std,
+        )
+    ret, _saved, diff_keys = run_switchinfo_check(
+        logger, host, username, password, save_name, 1,
+        vendor=switch_vendor,
+        download_local_path=download,
+        display_name=display,
+        baseline_compare=True,
+        ignore_mep_driver=ignore_mep_driver,
+        ignore_link_speed=ignore_link_speed,
+        ignore_gpu_link_speed=ignore_gpu_link_speed,
+    )
+    if ret != 0:
+        error_info = None
+        try:
+            from stress.reboottest.remote_checks import fetch_remote_error_info
+            error_info = fetch_remote_error_info(logger, host, username, password)
+        except Exception as e:
+            if logger:
+                logger.warning("[switchinfo-gate] error_info unavailable: %s", e)
+        forced = gate_failure_is_forced_stop(ret, diff_keys, error_info)
+        rc = int(ret) if isinstance(ret, int) and ret else 1
+        if logger:
+            if forced:
+                logger.error(
+                    "[switchinfo-gate] FORCED STOP %s [%s] rc=%s diff=%s "
+                    "(掉 SW/EP 或检查未能完成 → 停止后续 step)",
+                    phase, step_id, rc, diff_keys or [],
+                )
+            else:
+                logger.error(
+                    "[switchinfo-gate] FAIL %s [%s] rc=%s diff=%s "
+                    "(width/driver/CE/速率等非强制项，不单独中断后续)",
+                    phase, step_id, rc, diff_keys or [],
+                )
+        return rc, forced
+    if logger:
+        logger.info("[switchinfo-gate] %s [%s] OK", phase, step_id)
+    return 0, False

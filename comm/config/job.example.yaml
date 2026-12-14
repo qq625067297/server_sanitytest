@@ -1,0 +1,55 @@
+# 共用运行参数（一份配置，多入口复用）
+# 入口由 CLI 显式指定，不要在 YAML 里写 entry：
+#
+#   python3 sanitytest.py run --job comm/config/job.example.yaml --entry flashfw_main
+#   python3 sanitytest.py run --job comm/config/job.example.yaml --entry reboot_main
+#   python3 sanitytest.py --job comm/config/job.example.yaml reboot_main
+#
+# 工程级串行（烧录/重启/perf/stress …）见 workflow.example.yaml：
+#   python3 sanitytest.py run --job comm/config/workflow.example.yaml
+#
+# 未用到的段会被对应入口忽略（如 reboot_main 忽略 flash）。
+
+dut:
+  host: 192.168.10.175
+  username: root
+  password: "1"
+
+bmc:
+  ip: 192.168.10.176
+  user: admin
+  pass: admin
+
+pdu:
+  ip: 192.168.10.200
+  ports: "1,2"
+
+timings:
+  ssh_timeout: 30
+  cmd_timeout: 120
+  wait_os_timeout: 1800
+  post_wait: 15
+
+# tool 省略时用 lab_config.yaml 的 diagnostics_tools（包只放 comm/tools/）。
+# tool: diagnostics_release_ubuntu_x86_64_YYYYMMDD
+# config: comm/config/lab_config.yaml
+
+# flashfw_main 使用；整段可删或留空跳过烧录
+flash:
+  fw_tar: /tmp/huazhi_yunduv_release_20261014.tar.gz
+  # git_or_svn: git
+  # fw_branch: master   # git 短名 → remotes/origin/<name>；不存在则编译前失败
+  platform: huazhi
+  projectname: yunduv
+  cfg: cfg1
+  release: release
+  flash_timeout: 1800
+  compile_timeout: 1800
+
+# reboot_main 用 mode；多种模式在 workflow 里拆成多个 step
+reboot:
+  mode: warm
+  count: 5
+  fail_policy: continue
+  uart_cmd: null
+  # lane_margin: false   # true 时每轮 reboot 后收集 PCIe lane margin

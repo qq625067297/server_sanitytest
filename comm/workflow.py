@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""Project-wide serial workflow over sanitytest entries.
+
+Job YAML may include a ``workflow`` section that chains flash / reboot /
+gpu_perf / lt_stress / … with shared DUT credentials and per-step overrides.
+
+Example::
+
+    dut: {host: 192.168.10.175, username: root, password: "1"}
+    # tool 省略时用 lab_config.yaml 的 diagnostics_tools（包在 comm/tools/）
+
+    workflow:
+      name: acceptance
+      stop_on_fail: false
+      steps:
+        - id: flash
+          entry: flashfw_main
+        - id: reboot
+          entry: reboot_main
+          reboot: {mode: warm, count: 3}
+        - id: gpu_perf
+          entry: gpu_perf_main
+        - id: stress
+          entry: lt_stress_main
+          suite: multi_stress
+          extra: "--duration 3600 --item-duration 600"
+
+Run::
+
+    python3 sanitytest.py run --job comm/config/workflow.example.yaml
+    python3 sanitytest.py run --job FILE --entry workflow
+"""
+from __future__ import annotations
+
+import os
+from copy import deepcopy
+from typing import Any, Dict, List, Optional, Tuple
+
+from comm.entry_registry import logger_for, logger_map
+from comm.job_config import (
+    KNOWN_ENTRIES,
+    flatten_job,
+    resolve_entry,
+)
+from comm.logger import WORKFLOW_RUN_DIR_ENV, WORKFLOW_STEP_ID_ENV
+
+_STEP_META = {
+    "id", "entry", "command", "cmd", "enabled", "extra",
+    "on_fail", "timeout_s", "comment", "notes", "description",
+    # Platform test-case binding (see docs/PLATFORM_CONTRACT.md)
+    "case_id", "case_ids", "case_map",
+}
+
+
+def extract_workflow(job_data: Optional[dict]) -> Optional[Dict[str, Any]]:
+    if not isinstance(job_data, dict):
+        return None
+    wf = job_data.get("workflow")
+    if not isinstance(wf, dict):
+        return None
+    steps = wf.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return None
+    return wf
+
+
+def _as_bool(val, default=True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("0", "false", "no", "off", "n"):
+        return False
+    if s in ("1", "true", "yes", "on", "y"):
+        return True
+    return default
+
+
+def _step_enabled(raw: dict) -> bool:
+    return _as_bool(raw.get("enabled", True), True)
+
+
+def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
+    """Return enabled steps: id, entry, flat overrides, extra."""
+    out: List[Dict[str, Any]] = []
+    for i, raw in enumerate(workflow.get("steps") or []):
+        if not isinstance(raw, dict):
+            raise ValueError("workflow step[%s] must be a mapping" % i)
+        if not _step_enabled(raw):
+            continue
+        entry_raw = raw.get("entry") or raw.get("command") or raw.get("cmd")
+        if not entry_raw:
+            raise ValueError("workflow step[%s]: missing entry" % i)
+        # Temporary flat for resolve_entry suite hints
+        tip: Dict[str, Any] = {}
+        try:
+            entry = resolve_entry(tip, entry_raw)
+        except ValueError as e:
+            raise ValueError("workflow step[%s]: %s" % (i, e)) from e
+
+        # Per-step overrides: nested sections + scalar params (exclude meta)
+        overlay: Dict[str, Any] = {}
+        for k, v in raw.items():
+            if k in _STEP_META or k in ("entry", "command", "cmd"):
+                continue
+            overlay[k] = v
+        step_flat = flatten_job(overlay)
+        if tip.get("suite") and "suite" not in step_flat:
+            step_flat["suite"] = tip["suite"]
+
+        extra = raw.get("extra")
+        step_id = str(raw.get("id") or entry).strip() or entry
+        from comm.result_contract import parse_case_ids, parse_case_map
+
+        case_ids = parse_case_ids(raw.get("case_id"), raw.get("case_ids"))
+        case_map = parse_case_map(raw.get("case_map"))
+
+        out.append(
+            {
+                "id": step_id,
+                "entry": entry,
+                "flat": step_flat,
+                "extra": (str(extra).strip() if extra else "") or None,
+                "on_fail": str(
+                    raw.get("on_fail") or workflow.get("on_fail") or "abort"
+                ).strip().lower(),
+                "case_ids": case_ids,
+                "case_map": case_map,
+            }
+        )
+    if not out:
+        raise ValueError("workflow has no enabled steps")
+    return out
+
+
+def merge_step_flat(base_flat: dict, step_flat: dict) -> dict:
+    merged = deepcopy(base_flat or {})
+    for k, v in (step_flat or {}).items():
+        if v is None:
+            continue
+        merged[k] = deepcopy(v)
+    # Drop workflow-only noise if any leaked into base
+    for k in ("workflow", "steps", "stop_on_fail", "on_fail"):
+        merged.pop(k, None)
+    return merged
+
+
+def describe_workflow(workflow: dict, steps: List[dict]) -> str:
+    lines = [
+        "workflow=%s  stop_on_fail=%s"
+        % (workflow.get("name") or "(unnamed)", _as_bool(workflow.get("stop_on_fail", False))),
+    ]
+    desc = (workflow.get("description") or "").strip()
+    if desc:
+        lines.append("  %s" % desc)
+    for i, s in enumerate(steps, 1):
+        extra = s.get("extra") or ""
+        ov = ",".join(sorted((s.get("flat") or {}).keys())) or "-"
+        lines.append(
+            "  %s. [%s] entry=%s  overrides=%s  extra=%s"
+            % (i, s["id"], s["entry"], ov, extra or "(none)")
+        )
+    return "\n".join(lines)
+
+
+# entry → logging.getLogger name used by sanitytest setup_logger
+_ENTRY_LOGGER_NAME = logger_map()
+
+
+def _safe_step_dirname(step_id: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in str(step_id)) or "step"
+
+
+def resolve_entry_log_dir(entry: str) -> Optional[str]:
+    """Best-effort: current FileHandler dir for that entry's logger."""
+    import logging
+
+    from comm.logger import get_log_dir
+
+    name = logger_for(entry) or _ENTRY_LOGGER_NAME.get(entry)
+    if not name:
+        return None
+    d = get_log_dir(logging.getLogger(name))
+    if d and os.path.isdir(d):
+        return d
+    return None
+
+
+def attach_step_log_dir(
+    workflow_dir: str,
+    step_id: str,
+    entry: str,
+    *,
+    logger=None,
+) -> Optional[str]:
+    """Symlink (or pointer-file) the step's artifact dir under workflow_dir/steps/<id>."""
+    if not workflow_dir:
+        return None
+    src = resolve_entry_log_dir(entry)
+    steps_root = os.path.join(workflow_dir, "steps")
+    os.makedirs(steps_root, exist_ok=True)
+    dest = os.path.join(steps_root, _safe_step_dirname(step_id))
+    index_path = os.path.join(workflow_dir, "steps_index.txt")
+
+    def _append_index(line: str) -> None:
+        try:
+            with open(index_path, "a", encoding="utf-8") as f:
+                f.write(line.rstrip() + "\n")
+        except OSError:
+            pass
+
+    if not src:
+        _append_index("%s\t%s\t(missing)" % (step_id, entry))
+        if logger:
+            logger.warning("step [%s] log dir not found (entry=%s)", step_id, entry)
+        return None
+
+    src_abs = os.path.abspath(src)
+    dest_abs = os.path.abspath(dest)
+    # Already writing under workflow/steps/<id>/ — no symlink needed
+    if src_abs == dest_abs or (
+        os.path.isdir(src_abs)
+        and os.path.commonpath([src_abs, os.path.abspath(steps_root)])
+        == os.path.abspath(steps_root)
+        and os.path.basename(src_abs) == _safe_step_dirname(step_id)
+    ):
+        _append_index("%s\t%s\t%s" % (step_id, entry, src_abs))
+        if logger:
+            logger.info("step [%s] logs → %s (in-tree)", step_id, src_abs)
+        return src_abs
+
+    if os.path.lexists(dest):
+        try:
+            if os.path.islink(dest) or os.path.isdir(dest):
+                _append_index("%s\t%s\t%s" % (step_id, entry, src_abs))
+                return src_abs
+        except OSError:
+            pass
+
+    try:
+        os.symlink(src_abs, dest)
+        if logger:
+            logger.info("step [%s] logs → %s (symlink %s)", step_id, dest, src_abs)
+    except OSError as e:
+        ptr = dest + ".path.txt"
+        try:
+            with open(ptr, "w", encoding="utf-8") as f:
+                f.write(src_abs + "\n")
+            if logger:
+                logger.info(
+                    "step [%s] logs at %s (symlink failed: %s; wrote %s)",
+                    step_id, src_abs, e, ptr,
+                )
+        except OSError as e2:
+            if logger:
+                logger.warning("step [%s] cannot record log path: %s", step_id, e2)
+    _append_index("%s\t%s\t%s" % (step_id, entry, src_abs))
+    return src_abs
+
+
+def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional[str]:
+    """Why this step must abort the rest of the workflow.
+
+    ``stop_on_fail: false`` still continues after an ordinary step FAIL
+    (reboot finished its count with non-fatal errors, gpu/net fail, …).
+    These always stop later steps:
+      - flash failure
+      - reboot forced-stop (exit 2: fatal stage/code, preflight, or baseline not collected)
+      - switchinfo baseline step failed (no snapshot to compare)
+      - switchinfo pre/post gate forced stop (掉 SW/EP，或基线/检查没做成)
+    """
+    if gate_failed:
+        return "switchinfo gate"
+    try:
+        code = int(rc)
+    except (TypeError, ValueError):
+        code = 1
+    if code == 0:
+        return None
+    if entry in ("flashfw_main", "flashfw_inband_main"):
+        return "flash failed"
+    if entry == "reboot_main" and code == 2:
+        return "reboot forced stop"
+    if entry == "switchinfo_baseline_main":
+        return "switchinfo baseline missing"
+    return None
+
+
+def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None) -> int:
+    """Invoke a sanitytest Click command; return process-style rc (0=ok)."""
+    import click
+
+    cli = ctx.find_root().command
+    cmd = cli.get_command(ctx, entry)
+    if cmd is None:
+        raise click.UsageError("unknown entry: %s" % entry)
+    if entry not in KNOWN_ENTRIES:
+        raise click.UsageError("entry not allowed: %s" % entry)
+
+    param_names = {p.name for p in cmd.params if p.name}
+    kwargs = {k: v for k, v in (flat or {}).items() if k in param_names and v is not None}
+
+    # lt_stress_main: passthrough via --extra when provided by workflow step
+    if extra and "extra" in param_names:
+        prev = str(kwargs.get("extra") or "").strip()
+        kwargs["extra"] = (prev + " " + extra).strip() if prev else extra
+
+    try:
+        ctx.invoke(cmd, **kwargs)
+        return 0
+    except SystemExit as e:
+        code = e.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return int(code)
+        return 1
+
+
+WORKFLOW_STD_NAME = "switchinfo_std.json"
+
+
+def workflow_std_path(run_dir: Optional[str]) -> Optional[str]:
+    if not run_dir:
+        return None
+    return os.path.join(run_dir, WORKFLOW_STD_NAME)
+
+
+def publish_switchinfo_std_to_workflow(
+    step_log_dir: Optional[str],
+    workflow_dir: Optional[str],
+    *,
+    logger=None,
+) -> Optional[str]:
+    """Copy step's switchinfo_std.json up to workflow 一级目录（仅当次 run）。"""
+    import shutil
+
+    if not step_log_dir or not workflow_dir:
+        return None
+    src = os.path.join(step_log_dir, WORKFLOW_STD_NAME)
+    if not os.path.isfile(src):
+        return None
+    os.makedirs(workflow_dir, exist_ok=True)
+    dst = os.path.join(workflow_dir, WORKFLOW_STD_NAME)
+    try:
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copy2(src, dst)
+        if logger:
+            logger.info("published %s → %s", src, dst)
+        return dst
+    except OSError as e:
+        if logger:
+            logger.warning("publish switchinfo_std failed: %s", e)
+        return None
+
+
+def run_workflow(
+    ctx,
+    *,
+    job_data: dict,
+    base_flat: dict,
+    logger=None,
+    collect_dir: Optional[str] = None,
+) -> List[Tuple[str, str, int]]:
+    """Execute workflow steps. Returns list of (id, entry, rc).
+
+    If ``collect_dir`` (or logger's log dir) is set:
+      - each step's artifact dir is symlinked under ``collect_dir/steps/<id>/``
+      - sets env ``WORKFLOW_RUN_DIR`` so reboot_main 可在当次一级目录发现
+        ``switchinfo_std.json`` 后自动跳过完整 initialize_host
+    """
+    from comm.logger import get_log_dir, setup_logger
+    from comm.result_contract import (
+        TEST_CASE_ID_ENV, TEST_CASE_IDS_ENV,
+        normalize_status, utc_now_iso, write_workflow_result,
+    )
+    import json as _json
+    from comm.switchinfo_gate import gate_config, run_topology_gate, should_gate_step
+
+    wf = extract_workflow(job_data)
+    if not wf:
+        raise ValueError("job has no workflow.steps")
+    steps = normalize_workflow_steps(wf)
+    stop_on_fail = _as_bool(wf.get("stop_on_fail", False), False)
+    if logger:
+        logger.info("%s", describe_workflow(wf, steps))
+    else:
+        import click
+        click.echo(describe_workflow(wf, steps), err=True)
+
+    out_dir = collect_dir or (get_log_dir(logger) if logger else None)
+    prev_env = os.environ.get(WORKFLOW_RUN_DIR_ENV)
+    if out_dir:
+        os.environ[WORKFLOW_RUN_DIR_ENV] = os.path.abspath(out_dir)
+        if logger:
+            logger.info(
+                "%s=%s （当次一级目录；有 %s 则后续 reboot 可跳过 init）",
+                WORKFLOW_RUN_DIR_ENV,
+                os.environ[WORKFLOW_RUN_DIR_ENV],
+                WORKFLOW_STD_NAME,
+            )
+
+    gcfg = gate_config(wf)
+    if logger:
+        logger.info(
+            "switchinfo_gate enabled=%s pre=%s post=%s skip=%s",
+            gcfg["enabled"], gcfg["pre"], gcfg["post"],
+            ",".join(sorted(gcfg["skip_entries"])),
+        )
+
+    results: List[Tuple[str, str, int]] = []
+    step_records: List[Dict[str, Any]] = []
+    wf_started = utc_now_iso()
+    prev_step = os.environ.get(WORKFLOW_STEP_ID_ENV)
+    prev_case = os.environ.get(TEST_CASE_ID_ENV)
+    prev_cases = os.environ.get(TEST_CASE_IDS_ENV)
+    prev_cmap = os.environ.get("CASE_MAP_JSON")
+    try:
+        for step in steps:
+            label, entry = step["id"], step["entry"]
+            os.environ[WORKFLOW_STEP_ID_ENV] = str(label)
+            cids = list(step.get("case_ids") or [])
+            cmap = dict(step.get("case_map") or {})
+            if cids:
+                os.environ[TEST_CASE_ID_ENV] = cids[0]
+                os.environ[TEST_CASE_IDS_ENV] = ",".join(cids)
+            else:
+                os.environ.pop(TEST_CASE_ID_ENV, None)
+                os.environ.pop(TEST_CASE_IDS_ENV, None)
+            if cmap:
+                os.environ["CASE_MAP_JSON"] = _json.dumps(cmap, ensure_ascii=False)
+            else:
+                os.environ.pop("CASE_MAP_JSON", None)
+            merged = merge_step_flat(base_flat, step.get("flat") or {})
+            msg = "==== workflow step [%s] entry=%s ====" % (label, entry)
+            if logger:
+                logger.info("%s", msg)
+            else:
+                import click
+                click.echo(msg, err=True)
+
+            do_gate = bool(out_dir) and should_gate_step(
+                entry, workflow=wf, step_flat=merged,
+            )
+            host = merged.get("host")
+            username = merged.get("username")
+            password = merged.get("password")
+            gate_kwargs = dict(
+                switch_vendor=merged.get("switch_vendor"),
+                ignore_mep_driver=merged.get("ignore_mep_driver"),
+                ignore_link_speed=merged.get("ignore_link_speed"),
+                ignore_gpu_link_speed=merged.get("ignore_gpu_link_speed"),
+                workflow_dir=out_dir,
+            )
+            # gates 也落在当次 workflow 树内
+            gates_root = os.path.join(out_dir, "gates") if out_dir else None
+
+            rc = 0
+            gate_failed = False
+            if do_gate and gcfg["pre"]:
+                if not (host and username and password is not None):
+                    if logger:
+                        logger.error("pre-gate [%s]: missing host credentials", label)
+                    rc = 1
+                    gate_failed = True
+                else:
+                    gate_logger = setup_logger(
+                        log_name="wf_gate",
+                        sub_dir="%s_pre" % _safe_step_dirname(label),
+                        log_dir=gates_root,
+                    )
+                    rc, forced = run_topology_gate(
+                        gate_logger, host, username, password,
+                        phase="pre", step_id=label, **gate_kwargs,
+                    )
+                    if rc != 0:
+                        gate_failed = bool(forced)
+                        if logger:
+                            if forced:
+                                logger.error(
+                                    "pre-gate FAILED [%s]; skip entry and abort workflow",
+                                    label,
+                                )
+                            else:
+                                logger.error(
+                                    "pre-gate FAILED [%s]; skip entry "
+                                    "(non-fatal switchinfo)",
+                                    label,
+                                )
+
+            if rc == 0:
+                rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
+
+            step_dir = None
+            if out_dir:
+                step_dir = attach_step_log_dir(out_dir, label, entry, logger=logger)
+                if rc == 0:
+                    publish_switchinfo_std_to_workflow(
+                        step_dir or resolve_entry_log_dir(entry),
+                        out_dir,
+                        logger=logger,
+                    )
+
+            if rc == 0 and do_gate and gcfg["post"]:
+                if not (host and username and password is not None):
+                    if logger:
+                        logger.error("post-gate [%s]: missing host credentials", label)
+                    rc = 1
+                    gate_failed = True
+                else:
+                    gate_logger = setup_logger(
+                        log_name="wf_gate",
+                        sub_dir="%s_post" % _safe_step_dirname(label),
+                        log_dir=gates_root,
+                    )
+                    post_rc, forced = run_topology_gate(
+                        gate_logger, host, username, password,
+                        phase="post", step_id=label, **gate_kwargs,
+                    )
+                    if post_rc != 0:
+                        rc = post_rc
+                        gate_failed = bool(forced)
+                        if logger:
+                            if forced:
+                                logger.error(
+                                    "post-gate FAILED [%s] after entry ok → abort workflow",
+                                    label,
+                                )
+                            else:
+                                logger.error(
+                                    "post-gate FAILED [%s] after entry ok "
+                                    "(non-fatal switchinfo)",
+                                    label,
+                                )
+
+            results.append((label, entry, rc))
+            step_records.append({
+                "step_id": label,
+                "entry": entry,
+                "status": normalize_status(exit_code=rc),
+                "exit_code": int(rc),
+                "case_id": (cids[0] if len(cids) == 1 else None),
+                "case_ids": cids,
+                "log_dir": step_dir or resolve_entry_log_dir(entry),
+            })
+            if logger:
+                logger.info("step [%s] finished rc=%s", label, rc)
+            on_fail = step.get("on_fail") or "abort"
+            hard = hard_stop_reason(entry, rc, gate_failed=gate_failed)
+            if hard or (rc != 0 and stop_on_fail and on_fail in ("abort", "stop", "fail")):
+                if logger:
+                    if hard:
+                        logger.error(
+                            "hard stop: abort workflow after [%s] (%s, rc=%s)",
+                            label, hard, rc,
+                        )
+                    else:
+                        logger.error("stop_on_fail: abort workflow after [%s] rc=%s", label, rc)
+                break
+    finally:
+        try:
+            wr = write_workflow_result(
+                out_dir,
+                name=str(wf.get("name") or "workflow"),
+                steps=step_records,
+                stop_on_fail=stop_on_fail,
+                started_at=wf_started,
+            )
+            if wr and logger:
+                logger.info("workflow_result.json → %s", wr)
+        except Exception as e:
+            if logger:
+                logger.warning("write workflow_result.json failed: %s", e)
+        if prev_step is None:
+            os.environ.pop(WORKFLOW_STEP_ID_ENV, None)
+        else:
+            os.environ[WORKFLOW_STEP_ID_ENV] = prev_step
+        if prev_case is None:
+            os.environ.pop(TEST_CASE_ID_ENV, None)
+        else:
+            os.environ[TEST_CASE_ID_ENV] = prev_case
+        if prev_cases is None:
+            os.environ.pop(TEST_CASE_IDS_ENV, None)
+        else:
+            os.environ[TEST_CASE_IDS_ENV] = prev_cases
+        if prev_cmap is None:
+            os.environ.pop("CASE_MAP_JSON", None)
+        else:
+            os.environ["CASE_MAP_JSON"] = prev_cmap
+        if prev_env is None:
+            os.environ.pop(WORKFLOW_RUN_DIR_ENV, None)
+        else:
+            os.environ[WORKFLOW_RUN_DIR_ENV] = prev_env
+    return results

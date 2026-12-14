@@ -1,0 +1,36 @@
+---
+description: 测试运行命名、结果 JSON、用例 case_id 契约（平台可解析）
+alwaysApply: true
+---
+
+# 测试运行契约（强制）
+
+完整说明见 `docs/PLATFORM_CONTRACT.md`、`docs/IMPORT_FEATURE.md`。
+
+## 命名
+
+- 时间戳只用 `YYYYMMDDHHMMSS`（`comm.logger.run_stamp()`）。禁止 `%Y%m%d_%H%M%S`。
+- workflow 内日志必须 `resolve_run_log_dirs`，落在 `WORKFLOW_RUN_DIR/steps/<step_id>/`，禁止再写到 `artifacts/logs/<其它分类>/`。
+- 远端子目录：`<feature>_<stamp>` 或 `<feature>_<mode>_<stamp>`。
+
+## 结果
+
+- 入口结束使用 `_emit_final_verdict`（会写当次目录 `result.json`）。
+- workflow 结束写一级目录 `workflow_result.json`。
+- 机器字段 `status`：`PASS|FAIL|ERROR|SKIP`；人眼可用 FINAL RESULT 的 PASSED/FAILED。
+- 禁止用扫历史日志目录的「最新 mtime」作为本轮判定依据。
+
+## 用例关联
+
+- 平台用例 ID 写入 step 的 `case_id` / `case_ids`，或环境变量 `TEST_CASE_ID` / `TEST_CASE_IDS`。
+- 不要用目录名或脚本路径当用例主键。
+
+## 自查（导入 / 新入口完成前必须做，勿等用户提醒）
+
+接入外置功能、新 `*_main`、或改远端拉日志时，交付前自行核对并改掉违规点：
+
+1. 入口是否 `resolve_run_log_dirs` + `setup_logger`（workflow 进 `steps/<id>/`）。
+2. 套件/脚本内时间戳是否已无 `%Y%m%d_%H%M%S`；默认用 `run_stamp()` 或显式 `--log-dir` 指向当次目录。
+3. 远端产物是否拉回**当次**目录；判定是否只认本次 `RESULT.txt` / `summary` / `result.json`，禁止 `ls -1dt` / 全局 mtime 选「最新」。
+4. 是否 `_emit_final_verdict`（含 `result.json`）；需要平台回写则 `case_id` / `case_map` 已挂。
+5. 与已有入口重复的能力（如 FUN_023 crosslink 往返）不另起一套，文档里写清边界。

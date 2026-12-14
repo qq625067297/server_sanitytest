@@ -1,0 +1,99 @@
+# 工程级串行流水线：一份配置串起 flash / reboot / gpu_perf / lt_stress …
+#
+#   python3 sanitytest.py run --job comm/config/workflow.example.yaml
+#   # 等价：--entry workflow
+#
+# 单步调试仍可用：
+#   python3 sanitytest.py run --job FILE --entry reboot_main
+#
+# 顶层 dut/bmc/pdu/tool/timings 为各步共用；steps 内可覆盖或写 extra 透传。
+
+dut:
+  host: 192.168.10.175
+  username: root
+  password: "1"
+
+bmc:
+  ip: 192.168.10.176
+  user: admin
+  pass: admin
+
+pdu:
+  ip: 192.168.10.200
+  ports: "1,2"
+
+timings:
+  ssh_timeout: 30
+  cmd_timeout: 120
+  wait_os_timeout: 1800
+  post_wait: 15
+
+# tool 省略时用 lab_config.yaml 的 diagnostics_tools（包只放 comm/tools/）。
+# tool: diagnostics_release_ubuntu_x86_64_YYYYMMDD
+
+# 烧录固件来源三选一（互斥优先：fw_tar / fw_image_path* > git_or_svn）
+flash:
+  # --- 方式 A：本地包 ---
+  # fw_tar: /tmp/huazhi_yunduv_release_20261014.tar.gz
+
+  # --- 方式 B：git / svn 拉代码编译（需 lab_config.yaml 编译机账号）---
+  git_or_svn: git          # git 或 svn
+  fw_branch: master        # 仅 git：短名 → remotes/origin/<name>
+  # compile_timeout: 1800
+  # config: comm/config/lab_config.yaml
+
+  # --- 方式 C：直接指定 bin/包路径（执行机或 DUT 绝对路径）---
+  # fw_image_path1: /path/to/sw0.bin
+  # fw_image_path2: /path/to/sw1.bin
+  # fw_image_path3: /path/to/sw2.bin
+  # fw_image_path4: /path/to/sw3.bin
+
+  platform: huazhi
+  projectname: yunduv
+  cfg: cfg1
+  release: release
+  flash_timeout: 1800
+
+reboot:
+  mode: warm
+  count: 3
+  fail_policy: continue
+
+workflow:
+  name: acceptance
+  description: "烧录 → 重启压测 → GPU perf → multi_stress（按需改 enabled / args）"
+  stop_on_fail: false
+  steps:
+    # 不需要烧录时改 enabled: false
+    - id: flash
+      entry: flashfw_main
+      # 带内刷写另有 flashfw_inband_main（mode=once|cycle，用 fw_image*.bin）
+      enabled: false
+
+    - id: reboot_warm
+      entry: reboot_main
+      enabled: true
+      reboot:
+        mode: warm
+        count: 2
+
+    - id: lt_loop
+      entry: lt_loop
+      enabled: true
+
+    - id: gpu_perf
+      entry: gpu_perf_main
+      enabled: true
+
+    # lt_stress：suite 是 Click 参数；也可 entry: mixed_stress / multi_stress
+    - id: mixed
+      entry: lt_stress_main
+      enabled: true
+      suite: mixed_stress
+      extra: "--duration 300"
+
+    - id: multi
+      entry: lt_stress_main
+      enabled: true
+      suite: multi_stress
+      extra: "--duration 3600 --item-duration 600"

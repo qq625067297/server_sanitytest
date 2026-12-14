@@ -1,0 +1,23 @@
+# 工具名约定（由 comm/tool_resolve.py 统一搜索 / 校验 / 补全路径）
+# 用户侧只写短名或 diagnostics 包名；不要写执行机私有绝对路径（除非明确指向 DUT）。
+#
+# 解析顺序：显式路径 → 环境变量 → PATH/which → 按 basename 有限 walk → catalog glob（备选）
+# 校验：存在且可执行（可选 --help/--list smoke）；多候选同分 → 报错列出
+# 配置文件保持短名；运行时再展开为绝对路径（gpu_perf/tools.json 同口径）
+#
+# 环境变量（可选覆盖）：
+#   DIAG_HOME / DIAGNOSTICS_BIN
+#   NCCL_HOME
+#   NVBANDWIDTH
+#   P2P_TEST
+#   GPU_BURN
+#   IPERF3
+
+tools:
+  diagnostics: diagnostics   # 短名；默认包名见 lab_config.yaml diagnostics_tools，zip 在 comm/tools/
+  nccl_home: nccl_home       # → 含 all_reduce_perf 的目录（find，不限定 build/）
+  all_reduce_perf: all_reduce_perf
+  nvbandwidth: nvbandwidth
+  p2p: p2pBandwidthLatencyTest
+  gpu_burn: gpu_burn
+  iperf3: iperf3

@@ -1,0 +1,236 @@
+# 工程级串行流水线（workflow.name = server_test）
+#
+# 整条流水线：
+#   python3 sanitytest.py run --job comm/config/workflow.yaml
+#
+# 单独跑某入口（同一份配置，dut/reboot/… 共用）：
+#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry reboot_main
+#   python3 sanitytest.py --job comm/config/workflow.yaml reboot_main
+#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry flashfw_main
+#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry gpu_perf_main
+#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry lt_loop
+#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry lt_stress_main
+#
+# 顶层 dut/bmc/pdu/tool/timings/reboot 为各步共用；steps 内可覆盖。
+# reboot 参数写在 reboot: 下（勿用 extra）；step 里 reboot: 覆盖同名字段。
+
+dut:
+  host: 192.168.10.175
+  username: root
+  password: "1"
+
+bmc:
+  ip: 192.168.10.184
+  user: admin
+  pass: Password@_
+
+pdu:
+  ip: 192.168.10.200
+  ports: "1,2"
+
+# 全局超时 / 上下电（各 entry 共用；step 可再盖）
+timings:
+  ssh_timeout: 120
+  cmd_timeout: 1800
+  wait_os_timeout: 1800
+  post_wait: 15
+  # 软关机 / IPMI / AC
+  shutdown_grace: 480
+  ipmi_status_timeout: 900
+  ac_settle_timeout: 600
+  bmc_recover_timeout: 300
+  pdu_off_wait: 15
+  pdu_on_min_stable: 15
+  min_wait_off: 15
+  consecutive_dead: 3
+  boot_id_settle: 20
+  # switchinfo 仅 speed 不一致时重试
+  switchinfo_speed_retries: 3
+  switchinfo_speed_retry_delay: 30
+
+# diagnostics 包只在 comm/config/lab_config.yaml 的 diagnostics_tools 和 comm/tools/ 维护。
+# 这里不写 tool 即用那一处。要给本次任务单独换包时再写 tool: <包名或 zip 路径>。
+
+# 烧录固件来源三选一（互斥优先：fw_tar / fw_image_path* > git_or_svn）
+flash:
+  # --- 方式 A：本地包 ---
+  # fw_tar: /tmp/huazhi_yunduv_release_20261014.tar.gz
+
+  # --- 方式 B：git / svn 拉代码编译（需 lab_config.yaml 编译机账号）---
+  git_or_svn: svn          # git 或 svn
+  fw_branch: master        # 仅 git：短名 → remotes/origin/<name>
+  # compile_timeout: 1800
+  # config: comm/config/lab_config.yaml
+
+  # --- 方式 C：直接指定 bin/包路径（执行机或 DUT 绝对路径）---
+  # fw_image_path1: /path/to/sw0.bin
+  # fw_image_path2: /path/to/sw1.bin
+  # fw_image_path3: /path/to/sw2.bin
+  # fw_image_path4: /path/to/sw3.bin
+
+  platform: huazhi
+  projectname: yunduv
+  cfg: cfg1
+  release: release
+  flash_timeout: 1800
+
+# Crosslink（全局，step 可覆盖）：各入口共用 --crosslink 三种写法
+#   auto | crosslink.json | "0 20 0 1 4 0"
+# 不写或留空 → FUN_023 / mixed_stress 等同 auto；reboot / switch_stress / gpu_perf / multi_stress 不配 fabric
+# crosslink: auto
+# crosslink: /path/crosslink.json
+# crosslink: "0 20 0 1 4 0"
+# crosslink: [0, 20, 0, 1, 4, 0]
+# expect_speed: Gen5          # F-USP/F-DSP 协商速率
+# expect_width: x16           # F-USP/F-DSP 协商宽度
+
+# reboot_main 共用默认（各 reboot_* step 可覆盖 mode/count 等）
+reboot:
+  mode: warm               # 各 reboot_* step 用自己的 mode 覆盖
+  count: 5
+  fail_policy: continue    # stop | continue
+  # uart_cmd: "aer all 5"  # 多个用逗号分隔；末尾数字为超时
+  # script: null
+  # 不在这里再写一份；用顶层 crosslink，step 需要时再覆盖 crosslink
+  lane_margin: false       # 每轮起来后采 PCIe lane margin（失败只告警）
+  ignore_mep_driver: false
+  ignore_gpu_link_speed: true   # 默认忽略 GPU 组 current_speed
+  ignore_link_speed: false      # true=忽略所有设备 current_speed（width 仍查）
+  # skip_init: 一般不写；workflow 当次有 switchinfo_std.json 则自动跳过完整 init
+  # skip_init: false
+
+workflow:
+  name: server_test
+  description: "烧录 → 采 std → warm/DC/AC → GPU/stress（非 reboot 步前后拓扑门禁）"
+  stop_on_fail: false      # 普通 FAIL 仍继续；烧录失败、reboot 强制停测、switchinfo 掉卡/门禁未完成始终中断后续
+  # 非 reboot/flash/baseline：测前+测后对比当次 switchinfo_std；掉卡或检查未完成才中断后续
+  switchinfo_gate:
+    enabled: true
+    pre: true
+    post: true
+    # skip_entries 默认含 flashfw_main / reboot_main / switchinfo_baseline_main
+  steps:
+    # case_id：与测试平台用例库 ID 对齐（写入 result.json / workflow_result.json）
+    - id: flash
+      entry: flashfw_main
+      enabled: true
+      case_id: TC-FLASH-001
+
+    # 带内刷写：fw_image*.bin + dl fw / toggle fw（与带外 all_image 分开）
+    - id: flash_inband
+      entry: flashfw_inband_main
+      enabled: false
+      case_id: SERVER_SYS_FUN_010
+      flash:
+        mode: once
+        # 新版本优先用顶层 flash.fw_tar；这里和顶层都不写 → SVN 最新
+
+    - id: flash_inband_cycle
+      entry: flashfw_inband_main
+      enabled: false
+      case_id: SERVER_SYS_FUN_011
+      flash:
+        mode: cycle
+        cycles: 5
+        # 新版本同上（继承顶层 fw_tar）；旧版本默认 SVN 更旧一档
+        # old_fw_tar: /path/older_release.tar.gz
+
+    # 烧录后采基线 → WORKFLOW_RUN_DIR/switchinfo_std.json 与 port_bdf.json（后续只复用，不重算身份）
+    - id: switchinfo_baseline
+      entry: switchinfo_baseline_main
+      enabled: true
+
+    # Crosslink 设置与清除（cs get/set/clear + port all F-USP）；继承顶层 crosslink，可本步覆盖
+    - id: crosslink_fun
+      entry: crosslink_fun_main
+      enabled: false
+      case_id: SERVER_SYS_FUN_023
+      # cycles: 2
+      # crosslink: "0 20 0 1 4 0"   # 覆盖全局；都不写则自动选口
+
+    # 三个独立 reboot_main（内部已每轮 switchinfo；不再套 pre/post gate）
+    # 压测次数已覆盖功能时：两个 case_id 逗号分隔，同一次结果回写两条用例
+    - id: reboot_warm
+      entry: reboot_main
+      enabled: true
+      case_id: TC-RB-WARM-FUNC,TC-RB-WARM-STRESS
+      reboot:
+        mode: warm
+        count: 5
+        fail_policy: continue
+        lane_margin: false
+        # uart_cmd: "aer all 5"
+
+    - id: reboot_dc
+      entry: reboot_main
+      enabled: true
+      case_id: TC-RB-DC-FUNC,TC-RB-DC-STRESS
+      reboot:
+        mode: cold   # DC
+        count: 5
+        fail_policy: continue
+        lane_margin: false
+
+    - id: reboot_ac
+      entry: reboot_main
+      enabled: true
+      case_id: TC-RB-AC-FUNC,TC-RB-AC-STRESS
+      reboot:
+        mode: ac
+        count: 5
+        fail_policy: continue
+        lane_margin: false
+
+    # 以下 step：自动 pre/post 拓扑门禁；先写 case_map，结果按 map 回写 cases[]
+    - id: gpu_perf
+      entry: gpu_perf_main
+      enabled: true
+      # 先制定：case_id → item_id（目录见 comm/config/case_item_catalog.yaml）
+      case_map:
+        TC-GPU-SW4-D2H: gpu.sw4.d2h
+        TC-GPU-SW4-H2D: gpu.sw4.h2d
+        TC-GPU-SW4-P2P-UNI: gpu.sw4.p2p_uni
+        TC-GPU-SW4-NCCL-AR: gpu.sw4.all_reduce_perf
+        TC-GPU-SW4-ALL: gpu.scenario.sw4
+        TC-GPU-FABRIC-P2P-UNI: gpu.fabric.p2p_uni
+
+    # 双 Switch fabric 相对门禁压测（与 gpu_perf 报表互补；默认关）
+    - id: switch_stress
+      entry: switch_stress_main
+      enabled: false
+      priority: P0
+      # case: TC-P0-08
+      # stress: 1800
+      # soak: 43200
+      # 继承顶层 crosslink；或本步 --no-fabric
+
+    - id: net_perf
+      entry: net_perf_main
+      enabled: true
+      case_map:   # case_id → item_id；未映射的跑出项仍进 cases[]（无 case_id）
+        TC-NET-TCP-UNI: net.bandwidth.tcp-uni
+      net_mode: net
+      # bdf: "16:00.0,16:00.1"
+      # 5s 窗口偏短，平均带宽易抖；15s 更稳，整体仍可接受
+      duration: 15
+      # stress: 60
+      # extra: "--proto tcp --mtu 9000"
+
+    - id: mixed
+      entry: lt_stress_main
+      enabled: true
+      suite: mixed_stress
+      # 继承顶层 crosslink（auto/json/六整数）→ 注入套件 --crosslink；显式则自动开 diag-profile
+      extra: "--duration 300 --burn --no-iperf"
+
+    - id: multi
+      entry: lt_stress_main
+      enabled: true
+      suite: multi_stress
+      # 继承顶层 crosslink；未写则 multi 默认不设 fabric（仅 cs get 查看）
+      extra: "--duration 3600 --item-duration 600"
+
+    - id: lt_loop
+      entry: lt_loop
+      enabled: true
+      # extra: "--min-auto-dsp 1"

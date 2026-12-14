@@ -1,0 +1,7 @@
+{
+  "extends": "./mixed_stress_config.json",
+  "_comment": "继承基配置的工具路径；此处只覆盖杀进程场景差异项",
+  "kill_in_scenario": true,
+  "phase_duration": 7200,
+  "no_burn": true
+}

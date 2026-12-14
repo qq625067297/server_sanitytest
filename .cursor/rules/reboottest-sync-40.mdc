@@ -1,0 +1,34 @@
+---
+description: 工程改动后必须同步到 192.168.10.40
+globs: sanitytest.py,stress/reboottest/**/*,stress/reboottest_asic.py,comm/**/*,flash_fw/**/*,gpu_perf/**/*,net_perf/**/*,docs/**/*,README.md
+alwaysApply: false
+---
+
+# 脚本同步到 .40
+
+修改本工程代码后，**主动同步**到执行机，不要等用户提醒。
+
+## 目标
+
+- Host: `192.168.10.40`
+- Path: `/home/sd/sun/server_sanitytest`
+- 兼容软链：`/home/sd/sun/reboot_new_20260724` → 同上；`/home/sd/server_sanitytest` / `/home/sd/reboot_new_20260724` 亦指向该目录
+
+## 同步要求
+
+- 用 `rsync`/`scp` 推送代码；**不要覆盖日志**
+- 必须排除：`artifacts/`、`output/`、`*.log`、`nohup.out`、`**/__pycache__/`、`.pytest_cache/`、`switchinfo_std/`、现场脚本如 `test-72h.sh`
+- 同步后用关键文件 `md5sum` 或 `rsync -avnc` dry-run 确认无残留差异
+- 密码：`SSHPASS='sudo@8899'`（勿用错误的 `1`）
+
+## 示例
+
+```bash
+SSHPASS='sudo@8899' sshpass -e rsync -avz \
+  --exclude 'artifacts/' --exclude 'output/' --exclude '*.log' \
+  --exclude 'nohup.out' --exclude '**/__pycache__/' --exclude '**/.pytest_cache/' \
+  --exclude 'switchinfo_std/' --exclude 'test-72h.sh' --exclude '.git/' \
+  -e 'ssh -o StrictHostKeyChecking=no' \
+  /autotest/server_sanitytest/ \
+  root@192.168.10.40:/home/sd/sun/server_sanitytest/
+```

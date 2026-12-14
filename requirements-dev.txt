@@ -1,0 +1,7 @@
+# Controller-side runtime deps (mirror comm/ensure_deps.py).
+paramiko
+pyserial
+openpyxl
+
+# Test-only.
+pytest

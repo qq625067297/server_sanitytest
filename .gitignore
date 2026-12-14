@@ -1,0 +1,14 @@
+artifacts/
+output/
+reboot_logs/
+reboottest_logs/
+sanitytest_logs/
+flashfw_logs/
+tmp_logs/
+switchinfo_std/
+__pycache__/
+*/__pycache__/
+.pytest_cache/
+*.pyc
+.ipynb_checkpoints/
+DC_*.json

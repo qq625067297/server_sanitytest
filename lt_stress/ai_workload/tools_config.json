@@ -1,0 +1,19 @@
+{
+  "_comment": "工具写短名；也可用环境变量 NCCL_HOME / NVBANDWIDTH / P2P_TEST / GPU_BURN 覆盖",
+  "gpu_count": 8,
+  "nccl_tests_dir": "nccl_home",
+  "all_reduce_perf": "all_reduce_perf",
+  "alltoall_perf": "alltoall_perf",
+  "sendrecv_perf": "sendrecv_perf",
+  "p2p_test": "p2pBandwidthLatencyTest",
+  "nvbandwidth": "nvbandwidth",
+  "gpu_burn": "gpu_burn",
+  "nccl_p2p_level": "SYS",
+  "_topology_comment": "8 卡双 Switch。用 ./probe_topology.sh 核对后改。",
+  "topology": {
+    "same_sw_a": [0, 1, 2, 3],
+    "same_sw_b": [4, 5, 6, 7],
+    "cross_sw_pair": [0, 4],
+    "all8": [0, 1, 2, 3, 4, 5, 6, 7]
+  }
+}

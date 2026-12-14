@@ -1,0 +1,17 @@
+# Lab credentials & flash/compile settings (compile host, git/svn, diagnostics).
+#
+# Reboottest operational knobs (separate files):
+#   - reboottest_defaults.yaml   (timings profiles, AER, serial, switchinfo)
+#   - reboottest_failure_codes.yaml (continue/stop error codes)
+# Job / run parameters (DUT, fw, modes): job YAML + --entry（见 job.example.yaml）
+compile_username: 'pansun_sd'
+compile_password: 'sudu@88991'
+compile_ip: '192.168.50.50'
+# SSH budget for clone/build/pack on compile host (default remotecmd is 120s — too short for fw builds).
+compile_cmd_timeout: 1800
+git_ip: '192.168.50.58'
+git_user: 'sunpan'
+svn_url: "svn://192.168.50.62/software/"
+# 默认 diagnostics 包（--tool / job.tool 未写时用这里）。优先级：CLI --tool > job tool > 本项。
+# 注意：20261202 在部分 SD85104 上 port all 可能报 unsupportted project，可按机台改或 --tool 覆盖。
+diagnostics_tools: 'diagnostics_release_ubuntu_x86_64_20261202'

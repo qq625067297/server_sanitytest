@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NCCL all_reduce 与 alltoall 理论带宽</title>
+<style>
+  :root {
+    --ink: #1c1b19;
+    --muted: #5e5a54;
+    --line: #d9d3c8;
+    --paper: #f6f4ef;
+    --measured: #1f4b73;
+    --theory: #3e5c49;
+    --limit: #8a4b2a;
+    --soft: #e7efe9;
+    --warn: #f4ebe3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: #fff;
+    font: 400 16px/1.55 "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 28px 72px; }
+  h1 { font-size: 28px; font-weight: 500; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 20px; font-weight: 500; margin: 36px 0 12px; }
+  h3 { font-size: 16px; font-weight: 500; margin: 22px 0 8px; }
+  p { margin: 0 0 12px; }
+  .lead { color: var(--muted); margin-bottom: 22px; }
+  .verdict {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    padding: 14px 16px;
+    margin: 0 0 8px;
+  }
+  figure { margin: 16px 0 8px; }
+  figcaption { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  svg { width: 100%; height: auto; display: block; }
+  .note { color: var(--muted); font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 500; color: var(--muted); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 0.92em; }
+  .formula {
+    background: var(--paper);
+    border-left: 3px solid var(--theory);
+    padding: 10px 14px;
+    margin: 10px 0 14px;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .bar-row { display: grid; grid-template-columns: 148px 1fr 72px; gap: 8px; align-items: center; margin: 6px 0; }
+  .bar-name { font-size: 14px; }
+  .track { background: #eeeae3; height: 16px; }
+  .fill { height: 16px; }
+  .fill.m { background: var(--measured); }
+  .fill.t { background: var(--theory); }
+  .fill.l { background: var(--limit); }
+  .bar-val { font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
+  .sw { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+  @media print {
+    main { padding: 0; }
+    h2 { break-after: avoid; }
+    figure, table, .verdict { break-inside: avoid; }
+  }
+  @media (max-width: 640px) {
+    main { padding: 24px 16px 48px; }
+    .bar-row { grid-template-columns: 1fr; gap: 2px; }
+    .bar-val { text-align: left; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>all_reduce 和 alltoall 的理论带宽</h1>
+  <p class="lead">机器 192.168.10.181，日志 20261027_203104。8 张 RTX PRO 5000 Blackwell，PCIe Gen5 x16，协商 MaxPayload 256 字节。这次只测了 4 卡同 Switch 和 8 卡无 fabric。busbw 取大消息平台，集合通信以原地（in-place）列为准。</p>
+
+  <div class="verdict">
+    <p style="margin:0">4 卡两项都低于同 Switch 单链路。all_reduce 38.4 GB/s，是单向 P2P 53.8 GB/s 的 71%。alltoall 原地 28.1 GB/s，是 52%。8 卡无 fabric 受主机路径限制：all_reduce 21.8 GB/s，达到跨 Switch 单向 24.6 GB/s 的 89%；alltoall 原地 8.9 GB/s，达到切分上限 10.8 GB/s 的 82%。</p>
+  </div>
+
+  <h2>1. 一条 x16 能跑多快</h2>
+  <p>Gen5 每条 lane 32 GT/s，16 条 lane，编码 128b/130b。这是线上的原始字节率，还没扣 PCIe 包头。</p>
+  <div class="formula">32 GT/s × 16 × (128/130) ÷ 8 = 63.0 GB/s</div>
+  <p>每个 TLP 除了有效载荷还有约 20 字节头。有效带宽按 MaxPayload 打折：</p>
+  <div class="formula">63.0 × MPS / (MPS + 20)</div>
+  <p>这台机器协商的 MPS 是 256 字节，所以单链路规格上限是 58.5 GB/s。若协商到 512 字节，同一公式是 60.6 GB/s。实测 D2H 57.0 GB/s，已经贴近 58.5。同 Switch 的 GPU 对 GPU 单向是 53.8 GB/s，双向 104.9 GB/s，接近两倍单向，说明链路本身可以同时收发。</p>
+
+  <div class="legend" aria-hidden="true">
+    <span><i class="sw" style="background:var(--limit)"></i>规格</span>
+    <span><i class="sw" style="background:var(--theory)"></i>实测链路</span>
+    <span><i class="sw" style="background:var(--measured)"></i>NCCL 原地 busbw</span>
+  </div>
+  <div role="img" aria-label="4 卡带宽从线速 63 逐级降到 alltoall 28.1，单位 GB/s">
+    <div class="bar-row"><div class="bar-name">Gen5 x16 线速</div><div class="track"><div class="fill l" style="width:90%"></div></div><div class="bar-val">63.0</div></div>
+    <div class="bar-row"><div class="bar-name">MPS 256 之后</div><div class="track"><div class="fill l" style="width:83.6%"></div></div><div class="bar-val">58.5</div></div>
+    <div class="bar-row"><div class="bar-name">D2H 实测</div><div class="track"><div class="fill t" style="width:81.4%"></div></div><div class="bar-val">57.0</div></div>
+    <div class="bar-row"><div class="bar-name">同 Switch 单向 P2P</div><div class="track"><div class="fill t" style="width:76.9%"></div></div><div class="bar-val">53.8</div></div>
+    <div class="bar-row"><div class="bar-name">4 卡 all_reduce</div><div class="track"><div class="fill m" style="width:54.9%"></div></div><div class="bar-val">38.4</div></div>
+    <div class="bar-row"><div class="bar-name">4 卡 alltoall 原地</div><div class="track"><div class="fill m" style="width:40.1%"></div></div><div class="bar-val">28.1</div></div>
+  </div>
+  <p class="note">横条按 70 GB/s 为满刻度。集合通信的理论上限取同 Switch 单向 P2P 53.8，不取 63.0 的线速。</p>
+
+  <h2>2. busbw 怎么从时间折出来</h2>
+  <p>nccl-tests 先给算法带宽 algbw，就是消息大小除以时间。busbw 再乘一个只和卡数有关的系数，把算法带宽折成「相当于每条链路跑了多快」。</p>
+  <div class="formula">algbw = 消息字节数 / 10<sup>9</sup> / 时间（秒）<br>all_reduce　busbw = algbw × 2×(n−1)/n<br>alltoall　 busbw = algbw × (n−1)/n</div>
+  <p>4 卡 all_reduce 的系数是 2×3/4 = 1.5。8 卡是 2×7/8 = 1.75。4 卡 alltoall 的系数是 3/4 = 0.75，8 卡是 7/8 = 0.875。</p>
+  <p>用 4 卡、8 GiB 的 all_reduce 原地那一行验算。时间 335218 μs，algbw = 8.590×10<sup>9</sup> / 10<sup>9</sup> / 0.335218 = 25.62 GB/s，busbw = 25.62 × 1.5 = 38.4 GB/s，和日志一致。4 卡 alltoall 在 4 GiB 原地时间 114721 μs，algbw 37.44，乘 0.75 得 28.1。</p>
+
+  <h2>3. 四张卡在同一颗 Switch 上</h2>
+  <p>GPU 0–3 都挂在 Switch 0 上，每张卡一条独立的 Gen5 x16。环上每一跳用的是发送卡自己的链路，四条链路同时工作，互不抢这一跳的带宽。所以 all_reduce 和 alltoall 的 busbw 上限都是这一条单向链路，也就是 53.8 GB/s。</p>
+
+  <figure>
+    <svg viewBox="0 0 760 300" role="img" aria-labelledby="fig4-title fig4-desc">
+      <title id="fig4-title">四卡环挂在同一颗 Switch 上</title>
+      <desc id="fig4-desc">GPU0 到 GPU3 围成一圈，每跳标单向 53.8 GB/s。环同时发送和接收。</desc>
+      <rect x="70" y="28" width="430" height="250" fill="#f6f4ef" stroke="#d9d3c8"/>
+      <text x="285" y="50" text-anchor="middle" font-size="14" fill="#5e5a54">Switch 0</text>
+      <g font-size="15" fill="#1c1b19">
+        <rect x="120" y="78" width="92" height="40" fill="#fff" stroke="#1f4b73"/>
+        <text x="166" y="103" text-anchor="middle">GPU 0</text>
+        <rect x="358" y="78" width="92" height="40" fill="#fff" stroke="#1f4b73"/>
+        <text x="404" y="103" text-anchor="middle">GPU 1</text>
+        <rect x="358" y="198" width="92" height="40" fill="#fff" stroke="#1f4b73"/>
+        <text x="404" y="223" text-anchor="middle">GPU 2</text>
+        <rect x="120" y="198" width="92" height="40" fill="#fff" stroke="#1f4b73"/>
+        <text x="166" y="223" text-anchor="middle">GPU 3</text>
+      </g>
+      <g stroke="#3e5c49" stroke-width="1.6" fill="none">
+        <path d="M214 98 H356" marker-end="url(#arr)"/>
+        <path d="M404 120 V196" marker-end="url(#arr)"/>
+        <path d="M356 218 H214" marker-end="url(#arr)"/>
+        <path d="M166 196 V120" marker-end="url(#arr)"/>
+      </g>
+      <g font-size="13" fill="#3e5c49">
+        <text x="285" y="90" text-anchor="middle">53.8 GB/s</text>
+        <text x="424" y="166">53.8</text>
+        <text x="285" y="242" text-anchor="middle">53.8 GB/s</text>
+        <text x="96" y="166">53.8</text>
+      </g>
+      <g font-size="14" fill="#1c1b19">
+        <text x="540" y="96">每张卡一条 x16</text>
+        <text x="540" y="120">环的每一跳只占用</text>
+        <text x="540" y="144">发送卡自己的链路</text>
+        <text x="540" y="184">all_reduce 每步发送 S/4</text>
+        <text x="540" y="208">共 2×(4−1) 步</text>
+        <text x="540" y="232">发出的字节 = 1.5 S</text>
+        <text x="540" y="268">busbw 上限 = 53.8</text>
+      </g>
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 1.2 L9 5 L0 8.8 Z" fill="#3e5c49"/>
+        </marker>
+      </defs>
+    </svg>
+    <figcaption>图 1　四卡 all_reduce 环。S 是一次集合通信的消息大小。系数 1.5 把 algbw 乘回去之后，busbw 就等于这条 x16 的单向带宽。</figcaption>
+  </figure>
+
+  <p>alltoall 没有环，每张卡要把消息的 (n−1)/n 发给其他卡。4 卡时每卡发出 0.75S。algbw 除以 0.75 再乘回 0.75，上限仍然是同一条 x16 的 53.8 GB/s。小消息更多、对端更多，实际更不容易把链路打满，所以 alltoall 通常低于 all_reduce。这次原地 28.1，out-of-place 32.9，两条都低于 53.8。</p>
+
+  <h2>4. 八张卡、没有 fabric</h2>
+  <p>GPU 0–3 在 Switch 0，GPU 4–7 在 Switch 1。两颗 Switch 之间没有 crosslink，跨过去要走主机。P2P 一次测一对，跨 Switch 单向平均 24.6 GB/s，双向 47.8 GB/s。同 Switch 仍然是 53.8。环和 alltoall 里，跨 Switch 这一跳是瓶颈。</p>
+
+  <figure>
+    <svg viewBox="0 0 760 340" role="img" aria-labelledby="fig8-title fig8-desc">
+      <title id="fig8-title">八卡无 fabric，流量穿过主机路径</title>
+      <desc id="fig8-desc">左侧 GPU0 到 GPU3，右侧 GPU4 到 GPU7。中间主机路径单向 24.6 GB/s。切面上每个方向的 alltoall 流量是 2S。</desc>
+      <rect x="16" y="36" width="250" height="250" fill="#f6f4ef" stroke="#d9d3c8"/>
+      <rect x="494" y="36" width="250" height="250" fill="#f6f4ef" stroke="#d9d3c8"/>
+      <text x="141" y="58" text-anchor="middle" font-size="14" fill="#5e5a54">Switch 0</text>
+      <text x="619" y="58" text-anchor="middle" font-size="14" fill="#5e5a54">Switch 1</text>
+      <g font-size="14" fill="#1c1b19">
+        <rect x="46" y="84" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="85" y="106" text-anchor="middle">GPU 0</text>
+        <rect x="156" y="84" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="195" y="106" text-anchor="middle">GPU 1</text>
+        <rect x="46" y="210" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="85" y="232" text-anchor="middle">GPU 3</text>
+        <rect x="156" y="210" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="195" y="232" text-anchor="middle">GPU 2</text>
+        <rect x="526" y="84" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="565" y="106" text-anchor="middle">GPU 4</text>
+        <rect x="636" y="84" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="675" y="106" text-anchor="middle">GPU 5</text>
+        <rect x="526" y="210" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="565" y="232" text-anchor="middle">GPU 7</text>
+        <rect x="636" y="210" width="78" height="34" fill="#fff" stroke="#1f4b73"/><text x="675" y="232" text-anchor="middle">GPU 6</text>
+      </g>
+      <text x="141" y="168" text-anchor="middle" font-size="13" fill="#3e5c49">组内 53.8 GB/s</text>
+      <text x="619" y="168" text-anchor="middle" font-size="13" fill="#3e5c49">组内 53.8 GB/s</text>
+      <line x1="292" y1="161" x2="332" y2="161" stroke="#8a4b2a" stroke-width="6"/>
+      <line x1="428" y1="161" x2="468" y2="161" stroke="#8a4b2a" stroke-width="6"/>
+      <rect x="332" y="132" width="96" height="58" fill="#f4ebe3" stroke="#8a4b2a"/>
+      <text x="380" y="155" text-anchor="middle" font-size="13" fill="#8a4b2a">主机路径</text>
+      <text x="380" y="174" text-anchor="middle" font-size="13" fill="#8a4b2a">24.6 GB/s</text>
+      <line x1="380" y1="20" x2="380" y2="300" stroke="#8a4b2a" stroke-dasharray="4 4"/>
+      <text x="380" y="318" text-anchor="middle" font-size="13" fill="#8a4b2a">切面：每个方向 alltoall 流量 = 2S</text>
+    </svg>
+    <figcaption>图 2　八卡无 fabric。组内链路是 53.8 GB/s，跨 Switch 只有 24.6 GB/s。虚线是 alltoall 的对半切面。</figcaption>
+  </figure>
+
+  <h3>all_reduce</h3>
+  <p>八卡环有 2×7 = 14 步，每步在慢的那一跳上传送 S/8。这一跳一共扛 14×S/8 = 1.75S。busbw 的系数也是 1.75，所以上限就是这条慢链路自己的单向带宽。</p>
+  <div class="formula">all_reduce 上限 = 跨 Switch 单向 = 24.6 GB/s</div>
+  <p>实测原地 21.8 GB/s，是 24.6 的 89%。大消息从 128 MB 到 4 GB 稳定在 21.5–21.8，和这条主机路径相符。</p>
+
+  <h3>alltoall</h3>
+  <p>左右各 4 张卡。每张卡把 S/8 发给对侧的每一张卡，一个方向穿过切面的字节数是 4×4×(S/8) = 2S。主机路径一个方向只有 A = 24.6 GB/s，所以时间至少是 2S/A，algbw 上限是 A/2。再乘 alltoall 的系数 7/8：</p>
+  <div class="formula">alltoall 上限 = (A / 2) × 7/8 = 24.6 × 7/16 = 10.8 GB/s</div>
+  <p>4 GiB 这一点验算：A/2 = 12.3 GB/s，乘 0.875 得 10.8 GB/s。实测原地 8.9 GB/s（out-of-place 9.1），达到 10.8 的 82%。</p>
+  <p>这里把「一次只测一对卡」得到的 24.6 GB/s 当作整条主机路径的单向带宽。若很多对同时跑还能再叠加上行，alltoall 上限会高于 10.8。实测停在 8.9，说明这次并没有把跨 Switch 的路再堆高。</p>
+
+  <div role="img" aria-label="8 卡无 fabric：all_reduce 21.8 对比理论 24.6，alltoall 8.9 对比理论 10.8，单位 GB/s。刻度 30。">
+    <div class="bar-row"><div class="bar-name">跨 Switch 单向</div><div class="track"><div class="fill t" style="width:82%"></div></div><div class="bar-val">24.6</div></div>
+    <div class="bar-row"><div class="bar-name">8 卡 all_reduce</div><div class="track"><div class="fill m" style="width:72.7%"></div></div><div class="bar-val">21.8</div></div>
+    <div class="bar-row"><div class="bar-name">alltoall 切分上限</div><div class="track"><div class="fill l" style="width:36%"></div></div><div class="bar-val">10.8</div></div>
+    <div class="bar-row"><div class="bar-name">8 卡 alltoall 原地</div><div class="track"><div class="fill m" style="width:29.7%"></div></div><div class="bar-val">8.9</div></div>
+  </div>
+  <p class="note">横条按 30 GB/s 为满刻度。all_reduce 对的是 24.6，alltoall 对的是 10.8，两条上限不一样。</p>
+
+  <h2>5. 对照表</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>场景</th>
+        <th>测试</th>
+        <th class="num">原地 busbw</th>
+        <th class="num">理论 busbw</th>
+        <th>理论取自</th>
+        <th class="num">达到</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>4 卡，Switch 0</td>
+        <td>all_reduce</td>
+        <td class="num">38.4</td>
+        <td class="num">53.8</td>
+        <td>同 Switch 单向 P2P</td>
+        <td class="num">71%</td>
+      </tr>
+      <tr>
+        <td>4 卡，Switch 0</td>
+        <td>alltoall</td>
+        <td class="num">28.1</td>
+        <td class="num">53.8</td>
+        <td>同 Switch 单向 P2P</td>
+        <td class="num">52%</td>
+      </tr>
+      <tr>
+        <td>8 卡，无 fabric</td>
+        <td>all_reduce</td>
+        <td class="num">21.8</td>
+        <td class="num">24.6</td>
+        <td>跨 Switch 单向 P2P</td>
+        <td class="num">89%</td>
+      </tr>
+      <tr>
+        <td>8 卡，无 fabric</td>
+        <td>alltoall</td>
+        <td class="num">8.9</td>
+        <td class="num">10.8</td>
+        <td>24.6 × 7/16</td>
+        <td class="num">82%</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">单位 GB/s，1 GB = 10<sup>9</sup> 字节，与 nccl-tests 一致。4 卡 all_reduce 扫到 8 GiB，其余三项扫到 4 GiB。out-of-place 的 alltoall 是 32.9 和 9.1，all_reduce 两列几乎相同。</p>
+
+  <h2>6. 打开 fabric 之后上限怎么变</h2>
+  <p>算法不变，只更换跨 Switch 的单向带宽 A。fabric 的单向如果能做到和组内一样的 53.8 GB/s，八卡 all_reduce 的上限回到 53.8 GB/s，alltoall 的上限变成 53.8 × 7/16 = 23.5 GB/s。这次日志没有 fabric 列，这两个数还没测到。</p>
+
+  <h2>数据从哪来</h2>
+  <p>带宽来自 <code>/autotest/gpu_perf/logs/20261027_203104/summary.json</code>，以及同目录下 <code>sw4_all_reduce_perf_r1.log</code>、<code>sw4_alltoall_perf_r1.log</code>、<code>nofabric_all_reduce_perf_r1.log</code>、<code>nofabric_alltoall_perf_r1.log</code> 的原地列。环境是 <code>NCCL_P2P_LEVEL=SYS</code>、<code>NCCL_MIN_NCHANNELS=16</code>。4 卡 all_reduce 的命令终点是 8G，alltoall 和 8 卡是 4G。跨 Switch 单向 24.618 GB/s 是该次 P2P 矩阵里跨组配对的均值。</p>
+</main>
+</body>
+</html>

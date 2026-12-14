@@ -1,0 +1,15 @@
+---
+description: Unified tool name resolve — users write short names, project fills paths
+globs: "{comm/tool_resolve.py,comm/config/tools.example.yaml,gpu_perf/**,lt_stress/**,sanitytest.py}"
+alwaysApply: false
+---
+
+# Tool resolve convention
+
+- Job / CLI / YAML: prefer **short tool names** (`diagnostics`, `all_reduce_perf`, `nvbandwidth`, `p2pBandwidthLatencyTest`, `gpu_burn`, `iperf3`) or diagnostics **package name** (`diagnostics_release_…`). Avoid hard-coding lab-private absolute paths unless pointing at DUT.
+- Resolve via `comm.tool_resolve.resolve_tool` / `resolve_diagnostics` only — do not add a new ad-hoc `os.walk` finder in feature code.
+- Order: explicit path → env → catalog globs → limited walk. On ambiguous equal scores: **fail and list candidates** (no silent pick).
+- Validate executable bit; optional smoke (`--list` / `--help`) when the entry opts in.
+- Resolve on the **host that runs the binary** (controller vs DUT). Upload/extract diagnostics with existing reboot `--tool` flow when remote.
+- Commands with args: resolve the **binary token** only; keep args in config/CLI.
+- Do not auto-rewrite user config files unless the entry explicitly documents that behavior.

@@ -1,0 +1,33 @@
+{
+  "mode": "0,1,2,3,4,5,6,7",
+  "_comment_mode": "mode 严格对应 Intel lt_loop Type0~7: 0=SBR/1=Retrain/2=LinkDisable/3=D3hot/4=TxEq/5=SpeedAll/6=SpeedGen1Max/7=ASPM_L1。若设备不支持 Type7 ASPM L1，mode 字段可改为 0,1,2,3,4,5,6 或单独去掉 7",
+  "_comment": "面向 PCIe Switch：--auto-devices 只发现带外设的 DSP；--auto-usp 只发现 USP；两者都加则都收集。USP 测试会影响 EP，问题解决前建议分开跑。端口类型默认按 Exp Flags 自动识别。",
+  "device": [
+    "0000:05:00.0",
+    "0000:05:01.0",
+    "0000:05:02.0",
+    "0000:05:03.0",
+    "0000:05:04.0",
+    "0000:89:00.0",
+    "0000:89:01.0",
+    "0000:89:02.0",
+    "0000:89:03.0"
+  ],
+  "iperf_local_bdf": "",
+  "iperf_peer_bdf": "",
+  "_comment_count": "省略 count 时默认 Type5/6=100、其他模式=10；填写 count 则各模式统一用该次数",
+  "port_type": "DSP",
+  "auto_detect": true,
+  "jobs": 1,
+  "_comment_jobs": "默认 1=全模式串行；0 或较大 N，或命令行 --parallel / -j 0，Type0 和 Type3 也一起并行",
+  "log_dir": "./logs",
+  "_comment_diagnostics": "留空=自动：DIAG_HOME / DIAGNOSTICS_BIN / --diagnostics / 包内 .cache zip / /home/diagnostics*；也可填包名或绝对路径",
+  "diagnostics": "",
+  "_comment_serial": "UART 与 MEP 共存：开跑前带内 MEP 建 Port↔BDF；平常保留 MEP。USP SBR/Link Disable 前临时卸 MEP（防断链时 NVMe I/O 异常），事后 revive。LTSSM 优先 lt_his、失败可回退带内。serial_enable/auto 扫 tty，-uart devinfo 认 Switch ID。lt_his: station=port all 的 Stn；id=port%modulus+1，modulus 按站间距 4/8。serial_port_by_switch 键=Switch ID",
+  "serial_enable": false,
+  "serial_port": "auto",
+  "serial_baud": 230400,
+  "serial_timeout_s": 5.0,
+  "serial_password": "sudo@2025",
+  "serial_port_by_switch": {}
+}

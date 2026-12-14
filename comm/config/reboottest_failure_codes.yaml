@@ -1,0 +1,74 @@
+# Reboottest failure / error-code policy.
+# Loaded by stress/reboottest/result_model.py
+# Override path via env REBOOTTEST_FAILURE_CODES, or keep this default.
+
+# Keys counted in error_msg_summary.json (switchinfo slots + dmesg hits).
+# Switchinfo slot order must stay aligned with comm.switchinfo.ERROR_INFO_SLOTS.
+error_info_keys:
+  - switch_or_ep_lost
+  - current_speed_not_match_cap_speed
+  - current_width_not_match_cap_width
+  - driver_lost_or_mismatch
+  - ce_error
+  - other_error
+  - aer_cmpltto
+  - devsta_error
+  - dmesg_cmpltto
+  - dmesg_aer_unrecoverable
+  - dmesg_collect_failed
+
+# Under fail_policy=continue: these error_codes are recorded as failures but do NOT force-stop.
+# Under fail_policy=stop: any failure still stops (including these).
+continue_ok_codes:
+  - aer_cmpltto
+  - dmesg_cmpltto
+  - dmesg_aer_unrecoverable
+  - dmesg_collect_failed
+
+# Under fail_policy=continue: these error_codes still force-stop the run
+# (unless also listed in continue_ok_codes, which wins).
+stop_failure_codes:
+  - switch_or_ep_lost
+  - unexpected_reboot
+  - host_not_up
+  - boot_id_failed
+  - reboot_not_occurred
+  - ipmi_power_status_timeout
+  - ipmi_power_action_failed
+  - ipmi_timeout
+  - ipmi_connect_failed
+  - ipmi_command_failed
+  - ipmi_poweroff_timeout
+  - warm_reboot_deadline_still_alive
+  - pdu_off_not_settled
+  - bmc_sel_clear_failed
+  - pdu_switch_failed
+
+# Under fail_policy=continue: these error_stages force-stop
+# (skipped when error_code is in continue_ok_codes).
+stop_failure_stages:
+  - script
+  - crosslink
+  - unexpected_reboot
+  - power
+  - ipmi_power_status
+  - ipmi_power_action
+  - ipmi_poweroff
+  - warm_reboot
+  - bmc_sel
+  - pdu
+  - ipmi
+
+# Map error_stage -> summary field name in iteration event detail.
+stage_result_keys:
+  script: script_result
+  crosslink: crosslink_result
+  boot_id: boot_id_failed
+  wait_os: host_not_up
+  waitforos: host_not_up   # legacy alias
+  unexpected_reboot: unexpected_reboot
+  ipmi_power_status: ipmi_power_status_timeout
+  ipmi_power_action: ipmi_power_action_failed
+  bmc_sel: bmc_sel_clear_failed
+  pdu: pdu_switch_failed
+  ipmi: ipmi_command_failed

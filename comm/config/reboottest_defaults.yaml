@@ -1,0 +1,88 @@
+# Reboottest operational defaults (timings / AER / serial / switchinfo / runtime).
+# Failure stop/continue codes stay in reboottest_failure_codes.yaml.
+#
+# Profiles:
+#   stress — long-run / slow-machine friendly (CLI default)
+#   sanity — shorter gates used by sanitytest.py
+# Override path: env REBOOTTEST_DEFAULTS
+#
+# diagnostics 包名只写在 lab_config.yaml 的 diagnostics_tools，zip 只放 comm/tools/。
+
+runtime:
+  ssh_timeout: 30
+  ssh_retry: 3
+  retry_delay: 5
+  cmd_timeout: 120
+  ipmi_retry: 3
+  pdu_retry: 3
+  count: 100
+  fail_policy: stop
+
+serial:
+  default_command: aer all
+  default_timeout: 5
+  remote_timeout_buffer: 30
+  baudrate: 230400
+  idle_settle: 0.35
+
+aer:
+  dmesg_cmpltto_patterns:
+    - CmpltTO
+  dmesg_aer_unrecoverable_patterns:
+    - "device recovery failed"
+    - "can't recover (no error_detected callback)"
+    - "Uncorrected (Non-Fatal"
+    - "Uncorrected (Fatal"
+  serial_ce_substring: "Receiver Correctable Error:"
+
+switchinfo:
+  vendor: "205e"
+  retry_times: 1
+  # Default on: DevSta / CESta checks; UESta off.
+  # DevSta hits are recorded as warnings only (not iteration failures).
+  devsta_index: 1
+  ce_index: 1
+  ue_index: 0
+  # When true: NVIDIA(10de)/AMD(1002)/Intel(8086) GPU link groups skip current_speed (ASPM/idle/report quirks).
+  ignore_gpu_link_speed_default: true
+  ignore_mep_driver_default: false
+  ignore_link_speed_default: false
+  speed_retries: 3
+  speed_retry_delay: 30
+
+# Shared timing keys consumed by runner/power via timings dict.
+profiles:
+  stress:
+    shutdown_grace: 600
+    shutdown_hardoff_at: null
+    # Chassis+OS SSH ready window after power-on (slow boot machines need this large)
+    ipmi_status_timeout: 1200
+    # After BMC is back, some machines apply always-on slowly. 120s/240s failed those.
+    ac_settle_timeout: 600
+    bmc_recover_timeout: 300
+    pdu_off_wait: 30
+    pdu_on_min_stable: 20
+    min_wait_off: 20
+    consecutive_dead: 5
+    boot_id_settle: 20
+    wait_os_timeout: 2400
+    post_wait: 90
+    switchinfo_speed_retries: 3
+    switchinfo_speed_retry_delay: 30
+  sanity:
+    shutdown_grace: 480
+    shutdown_hardoff_at: null
+    # Raised from 300s: many DUTs need >5min from AC restore to SSH ready
+    ipmi_status_timeout: 900
+    # After BMC is back, some machines apply always-on slowly.
+    ac_settle_timeout: 600
+    bmc_recover_timeout: 300
+    pdu_off_wait: 15
+    pdu_on_min_stable: 15
+    min_wait_off: 15
+    consecutive_dead: 3
+    boot_id_settle: 20
+    wait_os_timeout: 1800
+    post_wait: 15
+    switchinfo_speed_retries: 3
+    switchinfo_speed_retry_delay: 30

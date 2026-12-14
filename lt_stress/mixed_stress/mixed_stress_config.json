@@ -1,0 +1,18 @@
+{
+  "plan": "scenario",
+  "_comment_tools": "工具写短名（comm.tool_resolve 补全）；命令可带参数。diagnostics 用 --tool / DIAG_HOME，不必再配 diag_zip。",
+  "p2p_cmd": "p2pBandwidthLatencyTest",
+  "nccl_cmd": "all_reduce_perf -b 8 -e 4G -f 2",
+  "burn_cmd": "gpu_burn 200",
+  "diag_profile": 1,
+  "diag_zip": "",
+  "iperf_bdf1": "0a:00.0",
+  "iperf_bdf2": "0a:00.1",
+  "iperf_base_ip": "10.0.0",
+  "phase_duration": 3600,
+  "phase_p2p_nccl_repeats": 2,
+  "phase_burn_repeats": 2,
+  "_comment_nccl_random_gpus": "可选。空=全卡；'4'=每轮抽4张；'2-6'=每轮张数∈[2,6]。仅影响 NCCL。",
+  "nccl_random_gpus": "",
+  "_comment_extends": "杀进程场景用 mixed_stress_config_kill.json（extends 本文件），工具名只需在此一处维护"
+}
