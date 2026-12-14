@@ -29,7 +29,13 @@ except Exception:
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+# 纯解析 / 格式化原语（DUT 单文件部署时退回同目录顶层模块）。
+try:
+    from gpu_perf.perf_parse import *  # noqa: F401,F403
+except ImportError:
+    from perf_parse import *  # noqa: F401,F403
+
 
 # 不默认改通道数。NCCL_P2P_LEVEL=SYS 只在 fabric 场景加上，否则跨 Switch 不走 fabric。
 NCCL_ENV_DEFAULTS = {}
@@ -48,52 +54,6 @@ SCENARIOS = [
     ("fabric", "双switch 8GPU (fabric)"),
 ]
 
-def now_stamp():
-    # 与工程其它 run 目录一致：YYYYMMDDHHMMSS（无下划线）
-    return datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-
-
-def strip_ansi(text):
-    return ANSI.sub("", text or "")
-
-
-def mean(vals):
-    vals = [v for v in vals if v is not None]
-    if not vals:
-        return None
-    return sum(vals) / float(len(vals))
-
-
-def spread_pct(vals):
-    vals = [v for v in vals if v is not None]
-    if len(vals) < 2:
-        return 0.0
-    mid = mean(vals)
-    if mid <= 0:
-        return 100.0
-    return (max(vals) - min(vals)) / mid * 100.0
-
-
-def fmt(val):
-    if val is None:
-        return "-"
-    return "%.2f" % val
-
-
-def round_json(obj):
-    # 带宽按工具和报告一样保留两位。直接 dump 浮点会带出 56.136224999999996 这种尾巴。
-    if isinstance(obj, float):
-        return float("%.2f" % obj)
-    if isinstance(obj, dict):
-        return {key: round_json(val) for key, val in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [round_json(val) for val in obj]
-    return obj
-
-
-def gpu_csv(gpus):
-    return ",".join(str(g) for g in gpus)
-
 
 class Log(object):
     def __init__(self, path):
@@ -108,11 +68,6 @@ class Log(object):
 
     def close(self):
         self.fh.close()
-
-
-def format_nccl_env(env):
-    keys = [key for key in sorted(env) if key.startswith("NCCL_") or key == "CUDA_VISIBLE_DEVICES"]
-    return " ".join("%s=%s" % (key, env[key]) for key in keys)
 
 
 START_LINES = []
@@ -326,58 +281,6 @@ def load_tools(path):
 
 def tool_value(cfg, key):
     return (cfg or {}).get(key, "") or ""
-
-
-def crosslink_tokens(spec):
-    # "0 20 0 1 4 0" 或 "0,20,0,1,4,0"：上游 switch、端口、时钟，下游 switch、端口、时钟。
-    from comm.crosslink_fun import CROSSLINK_SIX, classify_crosslink, parse_crosslink_spec
-
-    if classify_crosslink(spec, empty_means="none") != CROSSLINK_SIX:
-        return None
-    six, _ = parse_crosslink_spec(spec, empty_means="none")
-    return list(six) if six else None
-
-
-def parse_fabric_ports(text):
-    # port all 里 Type F-USP 是 fabric USP，F-DSP 是 fabric DSP。
-    # 没设置 fabric 时这两行不会出现。State 为 UP 才是已经 link。
-    found = []
-    for line in strip_ansi(text).splitlines():
-        match = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\b(.*)$", line)
-        if not match:
-            continue
-        tail = match.group(4).split()
-        if not tail or tail[-1].upper() not in ("UP", "DOWN"):
-            continue
-        kind = match.group(3).upper()
-        if kind not in ("F-USP", "F-DSP"):
-            continue
-        found.append({
-            "stn": int(match.group(1)),
-            "port": int(match.group(2)),
-            "type": kind,
-            "state": "UP" if tail[-1].upper() == "UP" else "Down",
-        })
-    return found
-
-
-def crosslink_endpoints(spec, json_text=""):
-    if isinstance(spec, (list, tuple)) and len(spec) == 6:
-        return [(int(spec[0]), int(spec[1])), (int(spec[3]), int(spec[4]))]
-    if not json_text:
-        return []
-    try:
-        data = json.loads(json_text)
-    except ValueError:
-        return []
-    ends = []
-    for item in data.get("configs") or []:
-        for side in ("usp", "dsp"):
-            node = item.get(side) or {}
-            if node.get("switch") is None or node.get("port") is None:
-                continue
-            ends.append((int(node["switch"]), int(node["port"])))
-    return ends
 
 
 def is_exec(path):
@@ -827,62 +730,6 @@ def command_text(cfg, key, allow_empty=False):
     return text
 
 
-def format_cmd(template, **values):
-    text = str(template or "")
-    for key, value in values.items():
-        text = text.replace("{%s}" % key, "" if value is None else str(value))
-    parts = []
-    for part in shlex.split(text):
-        if part and not part.endswith("="):
-            parts.append(part)
-    return parts
-
-
-def replace_flag(argv, flag, value):
-    if not value:
-        return list(argv)
-    out = []
-    skip = False
-    replaced = False
-    for token in argv:
-        if skip:
-            skip = False
-            continue
-        if token == flag:
-            out.extend([flag, str(value)])
-            skip = True
-            replaced = True
-        else:
-            out.append(token)
-    if not replaced:
-        out.extend([flag, str(value)])
-    return out
-
-
-def apply_nccl_iters(argv, iters, warmup):
-    if not iters:
-        return list(argv)
-    out = []
-    skip = False
-    replaced = False
-    for token in argv:
-        if skip:
-            skip = False
-            continue
-        if token == "-n":
-            out.extend(["-n", str(iters)])
-            skip = True
-            replaced = True
-        elif token == "-w":
-            out.extend(["-w", str(warmup)])
-            skip = True
-        else:
-            out.append(token)
-    if not replaced:
-        out.extend(["-n", str(iters), "-w", str(warmup)])
-    return out
-
-
 def report_rows(vendor, tests):
     rows = [
         ("bandwidth", "D2H", "d2h"),
@@ -967,17 +814,6 @@ def apply_command_config(args):
     }
 
 
-def parse_env_assignments(text):
-    env = {}
-    for part in re.split(r"[\s,]+", (text or "").strip()):
-        if not part or "=" not in part:
-            continue
-        key, value = part.split("=", 1)
-        if key:
-            env[key] = value
-    return env
-
-
 def build_nccl_env(cfg, args):
     env = dict(NCCL_ENV_DEFAULTS)
     raw = (cfg or {}).get("nccl_env") or ""
@@ -987,70 +823,6 @@ def build_nccl_env(cfg, args):
         env.update(parse_env_assignments(str(raw)))
     env.update(parse_env_assignments(getattr(args, "nccl_env", "") or ""))
     return {key: value for key, value in env.items() if value != ""}
-
-
-def parse_gpus(text):
-    ids = []
-    for line in strip_ansi(text).splitlines():
-        m = re.match(r"GPU\s+(\d+):", line.strip())
-        if m:
-            ids.append(int(m.group(1)))
-    return ids
-
-
-def parse_topo(text):
-    rows = []
-    for line in strip_ansi(text).splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not re.fullmatch(r"GPU\d+", parts[0]):
-            continue
-        if parts[1] not in ("X", "PIX", "PXB", "PHB", "NODE", "SYS") and not parts[1].startswith("NV"):
-            continue
-        rows.append(parts)
-    if not rows:
-        return None
-    n = len(rows)
-    ids = []
-    conns = []
-    for parts in rows:
-        if len(parts) < 1 + n:
-            return None
-        ids.append(int(parts[0][3:]))
-        conns.append(parts[1:1 + n])
-    parent = {g: g for g in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for a in range(n):
-        for b in range(n):
-            if conns[a][b] == "PIX":
-                union(ids[a], ids[b])
-    comp = {}
-    for g in ids:
-        comp.setdefault(find(g), []).append(g)
-    groups = [sorted(v) for v in comp.values() if len(v) >= 2]
-    groups.sort(key=lambda g: g[0])
-    return groups
-
-
-def apply_group_override(groups):
-    a = os.environ.get("SW_A", "").strip()
-    b = os.environ.get("SW_B", "").strip()
-    if a and b:
-        return [
-            [int(x) for x in a.split(",") if x.strip()],
-            [int(x) for x in b.split(",") if x.strip()],
-        ]
-    return groups
 
 
 def read_mps(bus_id):
@@ -1075,216 +847,6 @@ def query_bus(gpu):
     if code != 0:
         return ""
     return out.strip().splitlines()[0].strip() if out.strip() else ""
-
-
-def parse_nvb(text):
-    raw = text.strip()
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start < 0 or end < start:
-        return None
-    try:
-        data = json.loads(raw[start:end + 1])
-    except ValueError:
-        return None
-    cases = data.get("nvbandwidth", {}).get("testcases") or data.get("testcases") or []
-    if not cases:
-        return None
-    case = cases[0]
-    matrix = []
-    for row in case.get("bandwidth_matrix") or []:
-        nums = []
-        for cell in row:
-            try:
-                nums.append(float(cell))
-            except (TypeError, ValueError):
-                nums.append(None)
-        matrix.append(nums)
-    flat = [v for row in matrix for v in row if v is not None]
-    return {
-        "name": case.get("name", ""),
-        "status": case.get("status", ""),
-        "matrix": matrix,
-        "values": flat,
-        "description": case.get("bandwidth_description", ""),
-    }
-
-
-def nccl_columns(header_line):
-    # 同一表头里 time/algbw/busbw 出现两次：先 out-of-place，后 in-place。
-    cols = []
-    seen = {}
-    for match in re.finditer(r"[A-Za-z#][\w#]*", header_line):
-        name = match.group()
-        if name == "#":
-            continue
-        seen[name] = seen.get(name, 0) + 1
-        if seen[name] > 1 and name in ("time", "algbw", "busbw", "#wrong"):
-            name = name + "_inplace"
-        cols.append((name, match.end()))
-    return cols
-
-
-def parse_nccl_rows(text):
-    # 表头按固定宽度右对齐。hypercube 的 redop 为空，不能按空格切列。
-    cols = None
-    rows = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#") and "busbw" in stripped and "size" in stripped and "(B)" not in stripped:
-            cols = nccl_columns(line)
-            continue
-        if not cols or not stripped or not stripped[0].isdigit():
-            continue
-        rec = {}
-        for match in re.finditer(r"\S+", line):
-            end = match.end()
-            best = None
-            dist = None
-            for name, header_end in cols:
-                gap = abs(end - header_end)
-                if dist is None or gap < dist:
-                    dist = gap
-                    best = name
-            if best and best not in rec:
-                rec[best] = match.group()
-        raw_bw = rec.get("busbw_inplace", rec.get("busbw"))
-        if raw_bw is None or "size" not in rec:
-            continue
-        try:
-            rows.append({
-                "busbw": float(raw_bw),
-                "algbw": float(rec["algbw_inplace"]) if "algbw_inplace" in rec else (float(rec["algbw"]) if "algbw" in rec else None),
-                "size": int(float(rec["size"])),
-                "line": stripped,
-            })
-        except ValueError:
-            continue
-    return rows
-
-
-def choose_busbw(rows):
-    # 取不小于 8MB、且不低于峰值 85% 的最大消息。末尾掉点不代表平台带宽。
-    if not rows:
-        return None
-    floor_size = 8 * 1024 * 1024
-    large = [row for row in rows if row["size"] >= floor_size and row["busbw"] > 0]
-    pool = large or [row for row in rows if row["busbw"] > 0] or rows
-    best = max(row["busbw"] for row in pool)
-    near = [row for row in pool if row["busbw"] >= best * 0.85]
-    return max(near, key=lambda row: row["size"])
-
-
-def parse_nccl(text):
-    return choose_busbw(parse_nccl_rows(text))
-
-
-def matrix_after(text, title, stop_blank=True):
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if title not in line:
-            continue
-        rows = []
-        for nxt in lines[i + 1:]:
-            parts = nxt.split()
-            if not parts:
-                if rows and stop_blank:
-                    break
-                continue
-            if parts[0] in ("D\\D", "GPU", "CPU") or parts[0].endswith("D\\D"):
-                continue
-            try:
-                int(parts[0])
-                nums = [float(x) for x in parts[1:]]
-            except ValueError:
-                if rows:
-                    break
-                continue
-            rows.append(nums)
-        return rows
-    return None
-
-
-def high_cluster(vals):
-    # 链路刚训练上来时，矩阵里会混进几格 Gen1 数字。表上用已经跑满的那一档。
-    vals = [v for v in vals if v is not None and v > 1.0]
-    if not vals:
-        return []
-    top = max(vals)
-    picked = [v for v in vals if v >= top * 0.75]
-    return picked or vals
-
-
-def spread_set(vals):
-    raw = [v for v in vals if v]
-    kept = high_cluster(vals)
-    if kept and len(kept) * 2 >= len(raw):
-        return kept
-    return raw
-
-
-def off_pairs(rows, gpus, groups, same):
-    picked = []
-    if not rows:
-        return picked
-    n = len(rows)
-    group_of = {}
-    for group in groups:
-        for g in group:
-            group_of[g] = id(group)
-    for i in range(n):
-        if i >= len(gpus) or i >= len(rows[i]):
-            continue
-        for j in range(len(rows[i])):
-            if i == j or j >= len(gpus):
-                continue
-            gi, gj = gpus[i], gpus[j]
-            together = group_of.get(gi) is not None and group_of.get(gi) == group_of.get(gj)
-            if together == same:
-                picked.append(rows[i][j])
-    return picked
-
-
-def snippet_lines(text, keys, limit=12):
-    lines = []
-    want = False
-    for line in text.splitlines():
-        if any(k in line for k in keys):
-            want = True
-        if want:
-            if line.strip():
-                lines.append(line.rstrip())
-            elif lines:
-                break
-        if len(lines) >= limit:
-            break
-    return "\n".join(lines)
-
-
-def nccl_snippet(text):
-    # 表上的数字仍按峰值附近的最大消息判定，HTML 保留全部消息大小。
-    lines = text.splitlines()
-    start = None
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if "out-of-place" in s or (s.startswith("#") and "busbw" in s and "size" in s and "(B)" not in s):
-            start = i
-            break
-    if start is None:
-        return ""
-    kept = []
-    for line in lines[start:]:
-        s = line.strip()
-        if not s:
-            if kept:
-                break
-            continue
-        if s.startswith("#") or s[0].isdigit():
-            kept.append(s)
-            continue
-        if kept:
-            break
-    return "\n".join(kept)
 
 
 def _default_log_base():
