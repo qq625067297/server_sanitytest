@@ -553,12 +553,13 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
     pkg = remote_zip_name[:-4] if remote_zip_name.lower().endswith(".zip") else diag_tool_name
     cleanup_commands = [
         "rm -rf /home/switchinfo.json /home/switchinfo.std /home/switchinfo_std.json /home/error_info.json; echo 'switchinfo cleaned' >/dev/null 2>&1",
-        "rm -rf /home/switchinfo.py;echo 'switchinfo.py cleaned' > /dev/null 2>&1",
+        "rm -rf /home/switchinfo.py /home/switchinfo_links.py;echo 'switchinfo.py cleaned' > /dev/null 2>&1",
     ]
     upload_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
         ("comm/resolve_uart_map.py", "/home/resolve_uart_map.py"),
         ("comm/switchinfo.py", "/home/switchinfo.py"),
+        ("comm/switchinfo_links.py", "/home/switchinfo_links.py"),
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
         (zip_path, f"/home/{remote_zip_name}"),
     ]
