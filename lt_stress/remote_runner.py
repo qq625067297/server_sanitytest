@@ -75,9 +75,25 @@ SUITES = {
             "入口默认还会带上: --config multi_stress_config.json"
         ),
     },
+    "gpu_stab": {
+        "cwd": os.path.join(HERE, "gpu_stab"),
+        "script": "gpu_stab.py",
+        # 须透传 --scenario <稳定名>；平台编号用 --case-id（可选）
+        "default_args": [],
+        "pass_diagnostics_cli": False,
+        "help_parser": ("gpu_stab", "build_parser"),
+        "help_hint": (
+            "GPU 单场景长稳。入口须带 --scenario（h2d/all_reduce/…），"
+            "平台编号用 --case-id（可变，勿写进场景名）。\n"
+            "例: --suite gpu_stab --scenario h2d --case-id SERVER_SYS_STAB_008 "
+            "--duration 180 --check-interval 60\n"
+            "h2d/nvbandwidth 默认 -t host_to_all_memcpy_sm；见 cases.json。"
+        ),
+    },
 }
 
 # Stable order for --suite all / collection (kill 不进 all，需显式 mixed_stress_all)
+# gpu_stab 不进 all（须显式 --case）
 SUITE_ORDER = ("lt_loop", "mixed_stress", "multi_stress")
 
 # Named collections → expand before validation
@@ -202,7 +218,9 @@ def parse_suites(text):
             expanded.append(p)
     unknown = [p for p in expanded if p not in SUITES]
     if unknown:
-        allow = list(SUITE_ORDER) + ["mixed_stress_kill", "mixed_stress_all"]
+        allow = list(SUITE_ORDER) + [
+            "mixed_stress_kill", "mixed_stress_all", "gpu_stab",
+        ]
         raise ValueError(
             "unknown suite %s (allow: %s)"
             % (", ".join(unknown), ", ".join(allow))
@@ -323,7 +341,11 @@ def _upload_shared(ssh, remote_dir, logger=None):
 def _upload_suites(ssh, remote_dir, suite_names, logger=None):
     members = []
     seen = set()
-    for name in suite_names:
+    names = list(suite_names)
+    # gpu_stab reuses multi_stress.core helpers; always co-upload that tree.
+    if "gpu_stab" in names and "multi_stress" not in names:
+        names.append("multi_stress")
+    for name in names:
         base = os.path.basename(SUITES[name]["cwd"])
         if base in seen:
             continue

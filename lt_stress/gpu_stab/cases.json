@@ -1,0 +1,77 @@
+{
+  "_comment": "稳定场景名（--scenario）；平台编号用 --case-id / TEST_CASE_ID / workflow case_map，勿把 SERVER_SYS_STAB_* 写进场景键。命令已在 192.168.10.211（Gen4 L20 / nvbandwidth 0.8）验证。",
+  "defaults": {
+    "fluctuation_pct": 5.0,
+    "check_interval": "1h",
+    "gpu_count": 8,
+    "dmesg_pattern": "GPU has fallen off the bus|Xid|RmInitAdapter failed|rm_init_adapter|CmpltTo|AER:|Uncorrected \\(Fatal\\)|PCIe Bus Error|aer_status",
+    "stop_on_drop": true,
+    "clock_drop_ratio": 0.85,
+    "buffer_mib": 512,
+    "nccl_args": "-b 8 -e 4G -f 2 -g {gpus}"
+  },
+  "scenarios": {
+    "h2d": {
+      "title": "八卡H2D并发压测24H",
+      "duration": "24h",
+      "check_interval": "1h",
+      "metric": "nvb_sum",
+      "tool": "nvbandwidth",
+      "cmd": "{nvbandwidth} -t host_to_all_memcpy_sm -b {buffer} -i 3 -s",
+      "cmd_note": "八卡 H2D 并发：host_to_all_memcpy_sm（SM memcpy）。"
+    },
+    "all_reduce": {
+      "title": "AllReduce压测48H",
+      "duration": "48h",
+      "check_interval": "1h",
+      "metric": "nccl_busbw",
+      "tool": "all_reduce_perf",
+      "cmd": "{all_reduce_perf} -b 8 -e 4G -f 2 -g {gpus}"
+    },
+    "alltoall": {
+      "title": "AllToAll压测24H",
+      "duration": "24h",
+      "check_interval": "1h",
+      "metric": "nccl_busbw",
+      "tool": "alltoall_perf",
+      "cmd": "{alltoall_perf} -b 8 -e 4G -f 2 -g {gpus}"
+    },
+    "p2p": {
+      "title": "P2P压测24H",
+      "duration": "24h",
+      "check_interval": "1h",
+      "metric": "p2p_bw",
+      "tool": "p2pBandwidthLatencyTest",
+      "cmd": "{p2p}",
+      "cmd_note": "p2pBandwidthLatencyTest 无 -d 选卡；默认测全卡。"
+    },
+    "gpu_burn": {
+      "title": "GPU Burn压测24H",
+      "duration": "24h",
+      "check_interval": "1h",
+      "metric": "none",
+      "tool": "gpu_burn",
+      "cmd": "{gpu_burn} {chunk_secs}",
+      "chunk": "1h",
+      "cmd_note": "二进制 gpu_burn；须含可用 compare 内核。时长按 chunk 重写。.211 CUDA13/L20 现有 compare 可能不兼容，需环境修好后再验。"
+    },
+    "all_gather": {
+      "title": "AllGather压测24H",
+      "duration": "24h",
+      "check_interval": "2h",
+      "metric": "nccl_busbw",
+      "tool": "all_gather_perf",
+      "cmd": "{all_gather_perf} -b 8 -e 4G -f 2 -g {gpus}"
+    },
+    "nvbandwidth": {
+      "title": "nvbandwidth压测24H",
+      "duration": "24h",
+      "check_interval": "2h",
+      "metric": "nvb_sum",
+      "tool": "nvbandwidth",
+      "cmd": "{nvbandwidth} -t host_to_all_memcpy_sm -b {buffer} -i 3 -s",
+      "alias_of": "h2d",
+      "cmd_note": "与 h2d 同命令 host_to_all_memcpy_sm；默认巡检 2h。"
+    }
+  }
+}

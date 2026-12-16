@@ -37,5 +37,21 @@ net_perf:
     具体 item_id 随拓扑/用例名变化；可先跑一遍看 result.json 里未映射项，
     再把需要入库的写进 case_map。已入库的 id 尽量不改。
 
+gpu_stab:
+  # lt_stress --suite gpu_stab --scenario h2d --case-id SERVER_SYS_STAB_008
+  # item_id 稳定：gpu.stab.<scenario>；平台编号只进 case_map / --case-id
+  # case_map 示例：
+  #   SERVER_SYS_STAB_008: gpu.stab.h2d
+  scenarios:
+    - h2d
+    - all_reduce
+    - alltoall
+    - p2p
+    - gpu_burn
+    - all_gather
+    - nvbandwidth
+  item_id_patterns:
+    - "gpu.stab.<scenario>"
+
 shared:
   - shared.run   # reboot 等多 case_id 共用同一次结果

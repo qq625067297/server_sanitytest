@@ -63,6 +63,7 @@ def register(cli):
                 "  python3 sanitytest.py lt_stress_main --suite mixed_stress --help\n"
                 "  python3 sanitytest.py lt_stress_main --suite lt_loop --help\n"
                 "  python3 sanitytest.py lt_stress_main --suite multi_stress --help\n"
+                "  python3 sanitytest.py lt_stress_main --suite gpu_stab --help\n"
             )
 
             suite = self._suite_from_argv()
