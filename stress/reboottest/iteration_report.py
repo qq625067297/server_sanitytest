@@ -834,6 +834,14 @@ def write_excel(log_dir: str, state: dict[str, Any]) -> str | None:
     ws5.freeze_panes = "A2"
     ws5.auto_filter.ref = f"A1:C{max(1, ws5.max_row)}"
 
+    # Rx Margin：从 lane_margin/iter_*/raw 整理，判定用固件 --pass/--fail
+    try:
+        from .lane_margin_excel import add_rxmargin_sheets, append_rxmargin_overview_stats
+        _rx = add_rxmargin_sheets(wb, log_dir, replace=True)
+        append_rxmargin_overview_stats(wb, _rx)
+    except Exception:
+        pass
+
     wb.save(xlsx_path)
     return xlsx_path
 
