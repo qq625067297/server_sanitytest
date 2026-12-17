@@ -313,7 +313,15 @@ def capture_diag_on_link_anomaly(
                     t["reason"] = "bdf_match"
         if not port_targets and payload and switches:
             # Host Root Port / unmatched BDF: dump that switch's USP LTSSM instead.
-            port_targets = _usp_ports_for_switches(payload, switches)
+            # Intersect with real diagnostics indices (drop dual-uplink USP ordinals).
+            known = set()
+            for m in payload.get("maps") or []:
+                try:
+                    known.add(int(m.get("switch_index")))
+                except (TypeError, ValueError):
+                    continue
+            fallback_sw = sorted(set(int(s) for s in switches) & known) if known else sorted(switches)
+            port_targets = _usp_ports_for_switches(payload, fallback_sw)
             if port_targets:
                 lookup_mode = "usp_fallback"
                 logger.warning(
@@ -325,8 +333,25 @@ def capture_diag_on_link_anomaly(
         logger.warning(f"[diag-capture] port lookup failed: {e}")
 
     port_targets = _dedupe_port_targets(port_targets)
-    for t in port_targets:
-        switches.add(int(t["switch_index"]))
+
+    # fwlog / diagnostics -i 必须用真实 Index。双上行时 error_info 的 sw-N 可能是 USP 序号
+    # （0..7），不能直接当 -i；优先 port_bdf 解析出的 Index。
+    try:
+        from comm.switchinfo_usp_map import diag_indices_for_fwlog
+        fwlog_indices = diag_indices_for_fwlog(
+            message_switches=switches,
+            port_targets=port_targets,
+            payload=payload,
+        )
+    except Exception as e:
+        logger.warning(f"[diag-capture] resolve fwlog indices failed: {e}")
+        fwlog_indices = sorted({int(t["switch_index"]) for t in port_targets}) or sorted(switches)
+    if sorted(switches) != list(fwlog_indices):
+        logger.info(
+            "[diag-capture] fwlog indices %s (message switches were %s; dual-uplink USP ordinals dropped)",
+            fwlog_indices,
+            sorted(switches),
+        )
 
     # 1) LTSSM per resolved switch port
     for t in port_targets:
@@ -373,7 +398,7 @@ def capture_diag_on_link_anomaly(
         )
 
     # 2) fwlog cur — keep .bin only (txt is the same content shown by the tool)
-    for idx in sorted(switches):
+    for idx in fwlog_indices:
         remote_bin = f"/tmp/fwlog_sw{idx}_cur.bin"
         cmd = (
             f"cd /home/{tool} && "

@@ -539,10 +539,38 @@ class PCIEUtils:
         usplist = sorted(usplist)
         if len(usplist) == 0:
             raise RuntimeError(f"no switch upstream port found for vendor {switch_vendorid}")
+        # 双上行：两 USP 同属一片 SW。有 port_bdf 时用 diagnostics Index；否则保持一 USP 一号。
+        try:
+            from .switchinfo_usp_map import load_usp_switch_map, normalize_bdf as _norm_usp_bdf
+        except ImportError:
+            from switchinfo_usp_map import load_usp_switch_map, normalize_bdf as _norm_usp_bdf  # type: ignore
+        usp_to_idx = load_usp_switch_map()
+        if usp_to_idx:
+            chips = sorted(set(usp_to_idx.values()))
+            self.logger.info(
+                "USP→switch_index from port_bdf: usps=%s chips=%s map=%s",
+                len(usp_to_idx),
+                chips,
+                {k: usp_to_idx[k] for k in sorted(usp_to_idx)},
+            )
+        else:
+            self.logger.info(
+                "port_bdf USP map absent; switchid=USP ordinal (single-uplink compatible)"
+            )
         processes = []
         q = Queue()
         for usp in usplist:
-            switchid = usplist.index(usp)
+            nb = _norm_usp_bdf(usp)
+            if usp_to_idx and nb in usp_to_idx:
+                switchid = int(usp_to_idx[nb])
+            elif usp_to_idx:
+                # 未进 map 的 USP：挂到末尾新号，避免与 diagnostics Index 撞车
+                switchid = max(usp_to_idx.values()) + 1 + usplist.index(usp)
+                self.logger.warning(
+                    "USP %s not in port_bdf map; fallback switchid=%s", usp, switchid
+                )
+            else:
+                switchid = usplist.index(usp)
             uspbdf, dspbdf_list, epbdf_list = self.get_all_device(usp)
             devices.append(self.get_device(usp, switchid))
             # add by sun 20260108
@@ -763,6 +791,7 @@ def remote_get_check_switchinfo(logger, host, username, password, vendor="205e",
         ("switchinfo.py", "/home/switchinfo.py"),
         ("switchinfo_links.py", "/home/switchinfo_links.py"),
         ("switchinfo_records.py", "/home/switchinfo_records.py"),
+        ("switchinfo_usp_map.py", "/home/switchinfo_usp_map.py"),
         ("ssh.py", "/home/ssh.py"),
         ("ssh_ops.py", "/home/ssh_ops.py"),
         # Compat shims (older remote scripts / flat imports).

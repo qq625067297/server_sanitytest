@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import time
 
@@ -469,6 +470,74 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
     return ret, bool(saved), list(diff_keys)
 
 
+def _remap_switchinfo_baseline_ids(logger, host, username, password, port_bdf_payload=None):
+    """Rewrite switchinfo_std.json switchid from USP-ordinal to diagnostics Index.
+
+    Called after port↔bdf map exists. Keeps single-uplink ids unchanged when
+    USP count already matches chip count. Pushes remapped std back to DUT so
+    later checks (which also read /home/port_bdf.json) stay consistent.
+    """
+    from comm.switchinfo_usp_map import (
+        remap_switchinfo_switchids,
+        usp_bdf_to_switch_index,
+    )
+
+    log_dir = get_log_dir_path(logger)
+    local_std = os.path.join(log_dir, "switchinfo_std.json") if log_dir else ""
+    if not local_std or not os.path.isfile(local_std):
+        logger.warning("[switchinfo] skip id remap: no local switchinfo_std.json")
+        return False
+    payload = port_bdf_payload
+    if payload is None:
+        local_pb = os.path.join(log_dir, "port_bdf.json") if log_dir else ""
+        if local_pb and os.path.isfile(local_pb):
+            try:
+                with open(local_pb, "r", encoding="utf-8") as fh:
+                    payload = json.load(fh)
+            except (OSError, ValueError) as e:
+                logger.warning("[switchinfo] read port_bdf for remap failed: %s", e)
+                return False
+    usp_map = usp_bdf_to_switch_index(payload)
+    if not usp_map:
+        logger.info("[switchinfo] skip id remap: no USP entries in port_bdf")
+        return False
+    try:
+        with open(local_std, "r", encoding="utf-8") as fh:
+            records = json.load(fh)
+    except (OSError, ValueError) as e:
+        logger.warning("[switchinfo] read std for remap failed: %s", e)
+        return False
+    if not isinstance(records, list):
+        logger.warning("[switchinfo] skip id remap: std is not a list")
+        return False
+    before = sorted({r.get("switchid") for r in records if isinstance(r, dict)})
+    remapped = remap_switchinfo_switchids(records, usp_map)
+    after = sorted({r.get("switchid") for r in remapped if isinstance(r, dict)})
+    chips = sorted(set(usp_map.values()))
+    if before == after and len(before) == len(chips):
+        logger.info(
+            "[switchinfo] switchid already chip-aligned ids=%s (usps=%s chips=%s)",
+            after, len(usp_map), chips,
+        )
+    else:
+        logger.info(
+            "[switchinfo] remapped switchid %s → %s (dual-uplink USP→chip; usps=%s)",
+            before, after, len(usp_map),
+        )
+    try:
+        with open(local_std, "w", encoding="utf-8") as fh:
+            json.dump(remapped, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+    except OSError as e:
+        logger.warning("[switchinfo] write remapped std failed: %s", e)
+        return False
+    if not _push_local_switchinfo_baseline(logger, host, username, password, local_std):
+        logger.warning("[switchinfo] push remapped std to DUT failed")
+        return False
+    logger.info("[switchinfo] remapped baseline pushed to /home/switchinfo_std.json")
+    return True
+
+
 def collect_switchinfo_baseline(logger, host, username, password, swvendor=None, ignore_mep_driver=None):
     log_dir = get_log_dir_path(logger)
     local_std = f"{log_dir}/switchinfo_std.json"
@@ -553,7 +622,8 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
     pkg = remote_zip_name[:-4] if remote_zip_name.lower().endswith(".zip") else diag_tool_name
     cleanup_commands = [
         "rm -rf /home/switchinfo.json /home/switchinfo.std /home/switchinfo_std.json /home/error_info.json; echo 'switchinfo cleaned' >/dev/null 2>&1",
-        "rm -rf /home/switchinfo.py /home/switchinfo_links.py /home/switchinfo_records.py;echo 'switchinfo.py cleaned' > /dev/null 2>&1",
+        "rm -rf /home/switchinfo.py /home/switchinfo_links.py /home/switchinfo_records.py "
+        "/home/switchinfo_usp_map.py;echo 'switchinfo.py cleaned' > /dev/null 2>&1",
     ]
     upload_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
@@ -561,6 +631,7 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
         ("comm/switchinfo.py", "/home/switchinfo.py"),
         ("comm/switchinfo_links.py", "/home/switchinfo_links.py"),
         ("comm/switchinfo_records.py", "/home/switchinfo_records.py"),
+        ("comm/switchinfo_usp_map.py", "/home/switchinfo_usp_map.py"),
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
         (zip_path, f"/home/{remote_zip_name}"),
     ]
@@ -636,11 +707,18 @@ def initialize_host(logger, host, username, password, timeout, ssh_timeout, cmd_
                 inv_indices = [int(r.get("index")) for r in inv_rows if r.get("index") is not None]
             except (TypeError, ValueError):
                 inv_indices = None
-        ensure_port_bdf_map(
+        port_bdf_payload = ensure_port_bdf_map(
             logger, host, username, password, diag_tools,
             cmd_timeout=max(600, int(cmd_timeout or 120)),
             switch_indices=inv_indices,
         )
+        # 基线若按 USP 序号编号，双上行会变成 2×SW；port_bdf 就绪后改写成 diagnostics Index。
+        try:
+            _remap_switchinfo_baseline_ids(
+                logger, host, username, password, port_bdf_payload,
+            )
+        except Exception as e:
+            logger.warning("[switchinfo] remapping switchid after port_bdf failed: %s", e)
         logger.info("========== initialize host done ==========")
     except IterationFailure as e:
         # 全文已在抛出处打过；这里只记 code，避免 USP降Gen 等长文连打三遍。
