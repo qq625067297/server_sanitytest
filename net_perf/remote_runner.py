@@ -9,10 +9,8 @@ from __future__ import annotations
 import glob
 import json
 import os
-import select
 import shlex
 import subprocess
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -20,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 from comm.remote_run import (
     find_this_run_summary,
     pull_tar,
+    stream_command,
     run_stamp as _run_stamp,
     scp as _scp,
     ssh_base as _ssh_base,
@@ -84,16 +83,23 @@ def load_summary_pass(summary_path):
     passed = data.get("pass")
     if passed is None:
         passed = data.get("ok")
+    verdict = str(data.get("verdict") or "").upper()
     fails = []
     for row in data.get("rows") or data.get("cases") or data.get("summary") or []:
         if not isinstance(row, dict):
             continue
-        status = str(row.get("status") or row.get("result") or "").upper()
+        status = str(row.get("verdict") or row.get("status") or row.get("result") or "").upper()
         if status in ("FAIL", "FAILED", "ERROR"):
             text = str(row.get("name") or row.get("case") or row.get("text") or row)
-            fails.append("FAIL  %s" % text)
+            evidence = ["%s=%s" % (key, row[key]) for key in (
+                "link", "dev", "mode", "gbps", "forward_gbps", "reverse_gbps", "avg_gbps",
+                "p50", "t_typical", "loss_pct", "errors", "threshold", "unit", "detail",
+            ) if key in row and row[key] not in ("", None)]
+            fails.append("FAIL  %s%s" % (text, ("  " + ", ".join(evidence)) if evidence else ""))
     if passed is None and fails:
         passed = False
+    elif passed is None and verdict in ("PASS", "FAIL"):
+        passed = verdict == "PASS"
     elif passed is None:
         # fall back: any FAIL string in file
         raw = json.dumps(data, ensure_ascii=False)
@@ -128,21 +134,12 @@ def _remote_run_dir_from_line(line, remote_dir):
     return None
 
 
-def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=7200):
+def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=7200, on_issue=None):
     """Run remote_cmd over ssh, streaming stdout line-by-line into logger.
 
     Returns ``(rc, seen_run_dir_or_None)``.
     """
     timeout = max(300, int(run_timeout or 7200))
-    p = subprocess.Popen(
-        ssh + [remote_cmd],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    assert p.stdout is not None
-    deadline = time.monotonic() + timeout
     seen_run_dir = None
 
     def _emit(text):
@@ -162,50 +159,63 @@ def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=720
         else:
             print(text, flush=True)
 
+    pending = ""
+
+    def accept(chunk):
+        nonlocal pending
+        lines = (pending + chunk).split("\n")
+        pending = lines.pop()
+        for line in lines:
+            _emit(line)
+        if len(pending) >= 65536:
+            _emit(pending)
+            pending = ""
+
     try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                p.kill()
-                try:
-                    p.wait(timeout=30)
-                except Exception:
-                    pass
-                if logger:
-                    logger.error("net_perf remote timed out")
-                return 124, seen_run_dir
-            ready, _, _ = select.select(
-                [p.stdout], [], [], min(1.0, max(0.05, remaining)),
-            )
-            if ready:
-                line = p.stdout.readline()
-                if line == "":
-                    break
-                _emit(line.rstrip("\r\n"))
-            elif p.poll() is not None:
-                for line in p.stdout:
-                    _emit(line.rstrip("\r\n"))
-                break
-        rc = int(p.wait(timeout=30) or 0)
-        return rc, seen_run_dir
-    except Exception:
-        try:
-            p.kill()
-        except Exception:
-            pass
-        raise
+        rc = stream_command(ssh + [remote_cmd], timeout, accept)
+    except subprocess.TimeoutExpired:
+        detail = "控制端等待执行超过 %ss，DUT 负载状态未确认" % timeout
+        if on_issue:
+            on_issue("execute", "execution_timeout", detail)
+        elif logger:
+            logger.error("%s", detail)
+        rc = 124
+    finally:
+        if pending:
+            _emit(pending)
+    return rc, seen_run_dir
 
 
 def run_remote(
     logger, host, username, password, remote_dir,
-    extra_argv=None, pull_to=None, run_timeout=7200,
+    extra_argv=None, pull_to=None, run_timeout=7200, diagnostics=None,
 ):
     """Upload scripts, run on DUT; pull **this-run** ``logs/<RUN_ID>/`` only."""
     remote_dir = (remote_dir or "/home/net_perf").rstrip("/")
     ssh = _ssh_base(host, username, password)
-    subprocess.run(
-        ssh + ["mkdir -p %s/logs" % shlex.quote(remote_dir)], check=False,
-    )
+    issues = diagnostics if diagnostics is not None else []
+
+    def note(stage, code, detail):
+        issues.append(dict(stage=stage, code=code, detail=detail))
+        if logger:
+            (logger.warning if stage == "collect" else logger.error)("[%s/%s] %s", stage, code, detail)
+
+    def prepare(command, label):
+        try:
+            rc = subprocess.run(ssh + [command], timeout=60, check=False).returncode
+        except subprocess.TimeoutExpired:
+            note("prepare", "prepare_timeout", "%s超过 60s" % label)
+            return 124
+        except OSError as exc:
+            note("prepare", "controller_error", "%s：%s" % (label, exc))
+            return 1
+        if rc:
+            note("prepare", "prepare_failed", "%s失败，SSH/远端命令 rc=%s" % (label, rc))
+        return rc
+
+    rc = prepare("mkdir -p %s/logs" % shlex.quote(remote_dir), "创建远端目录")
+    if rc:
+        return rc, None
 
     for name in UPLOAD_NAMES:
         src = os.path.join(HERE, name)
@@ -213,7 +223,14 @@ def run_remote(
             if logger:
                 logger.warning("skip missing %s", name)
             continue
-        _scp(host, username, password, src, "%s/%s" % (remote_dir, name))
+        try:
+            _scp(host, username, password, src, "%s/%s" % (remote_dir, name))
+        except TimeoutError as exc:
+            note("upload", "upload_timeout", str(exc))
+            return 124, None
+        except (RuntimeError, OSError) as exc:
+            note("upload", "upload_failed", "%s：%s" % (name, exc))
+            return 1, None
         if logger:
             logger.info("uploaded %s", name)
 
@@ -225,10 +242,9 @@ def run_remote(
     run_id = "%s_%s" % (mode, stamp)
     expected_remote = "%s/logs/%s" % (remote_dir, run_id)
     # 清掉同名残留（理论上 stamp 唯一），再跑
-    subprocess.run(
-        ssh + ["rm -rf %s" % shlex.quote(expected_remote)],
-        check=False,
-    )
+    rc = prepare("rm -rf %s" % shlex.quote(expected_remote), "清理当次日志目录")
+    if rc:
+        return rc, None
 
     remote_cmd = (
         "cd %s && chmod +x perf_test.sh ib_perf_test.sh net_perf_test.sh && "
@@ -244,16 +260,16 @@ def run_remote(
 
     try:
         rc, seen_run_dir = _stream_remote_ssh(
-            ssh, remote_cmd, remote_dir, logger=logger, run_timeout=run_timeout,
+            ssh, remote_cmd, remote_dir, logger=logger, run_timeout=run_timeout, on_issue=note,
         )
     except Exception as e:
-        if logger:
-            logger.error("net_perf remote failed: %s", e)
+        note("execute", "controller_error", str(e))
         return 1, None
+    if rc and not any(issue["stage"] == "execute" for issue in issues):
+        note("execute", "command_nonzero", "SSH/远端命令退出码 %s，请结合 DUT 输出定位" % rc)
 
     pulled = None
     if pull_to:
-        os.makedirs(pull_to, exist_ok=True)
         # 只认当次 RUN_ID；stdout 解析仅作校验，禁止 ls -1dt 兜底
         remote_log = expected_remote
         if seen_run_dir and os.path.basename(seen_run_dir.rstrip("/")) != run_id:
@@ -263,7 +279,8 @@ def run_remote(
                     seen_run_dir, run_id,
                 )
         dest = os.path.join(pull_to, run_id)
-        if pull_tar(ssh, remote_log, dest, timeout=300):
+        if pull_tar(ssh, remote_log, dest, timeout=300,
+                    on_issue=lambda code, detail: note("collect", code, detail)):
             pulled = dest
             if logger:
                 logger.info("pulled net_perf logs -> %s", dest)

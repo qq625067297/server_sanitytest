@@ -22,7 +22,7 @@ def _ensure_host(host, username, password):
 
 def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
                         exit_code=None, host=None, artifacts=None, metrics=None,
-                        cases=None, case_map=None, case_ids=None):
+                        cases=None, case_map=None, case_ids=None, diagnostics=None):
     """Loud end-of-run block + ``result.json``（平台 / 人可读，见 docs/PLATFORM_CONTRACT.md）。"""
     import logging
     from comm.result_contract import (
@@ -74,6 +74,7 @@ def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
             cases=cases,
             case_map=case_map,
             case_ids=case_ids,
+            extra={"diagnostics": diagnostics} if diagnostics else None,
         )
         path = write_entry_result(log_dir, payload)
         if path and logger is not None:

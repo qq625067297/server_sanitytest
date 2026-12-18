@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Shared sshpass/scp + this-run summary/tar-pull plumbing (comm/remote_run.py).
 from comm.remote_run import (
+    control_command,
     find_this_run_summary,
     pull_tar,
     run_stamp as _run_stamp,
@@ -153,12 +154,12 @@ def run_remote(
     stamp = _run_stamp()
     # 当次独占根：其下只会再嵌一层 gpu_perf_<ts>，禁止 ls -1dt 扫历史
     remote_log_root = "%s/logs/gpu_perf_%s" % (remote_dir, stamp)
-    subprocess.run(
+    control_command(
         ssh + [
             "rm -rf %s && mkdir -p %s"
             % (shlex.quote(remote_log_root), shlex.quote(remote_log_root))
         ],
-        check=False,
+        label="准备 GPU 当次日志目录", check=False,
     )
 
     stage = os.path.join(HERE, ".stage_remote")
@@ -177,7 +178,7 @@ def run_remote(
 
     # 挂载最小 comm 包，供 run_gpu_perf 统一解析 --crosslink
     project_root = os.path.abspath(os.path.join(HERE, ".."))
-    subprocess.run(ssh + ["mkdir -p %s/comm" % shlex.quote(remote_dir)], check=False)
+    control_command(ssh + ["mkdir -p %s/comm" % shlex.quote(remote_dir)], label="创建 GPU 依赖目录", check=False)
     for rel_src, rel_dst in _COMM_UPLOAD:
         src = os.path.join(project_root, rel_src)
         if not os.path.isfile(src):

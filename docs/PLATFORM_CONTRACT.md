@@ -94,6 +94,20 @@ artifacts/logs/workflow/workflow_<name>_<stamp>/
 2. 每个 step 的 `log_dir/result.json`
 3. 需要细节再读同目录 `summary.json` / 报告
 
+**分阶段诊断（net_perf）**：存在异常时，`result.json` 可带 `extra.diagnostics` 数组。
+每项有 `stage`、`code`、`detail`。平台按前两项分组，详情供人排查；
+不要把所有非零退出码都解释成 DUT 硬件故障。
+
+| 阶段 | 典型原因码 | 含义 |
+|------|------------|------|
+| `prepare` / `upload` | `prepare_timeout`、`upload_failed` | 创建工作目录或传脚本时出错，测试尚未开始。 |
+| `execute` | `execution_timeout` | 控制端执行期限到达；不代表 DUT 上的任务一定已停止。 |
+| `execute` | `command_nonzero` | SSH 或远端程序返回非零；仅凭退出码不能区分两者。 |
+| `collect` | `artifact_timeout`、`artifact_transfer_failed` | 当次日志可能缺失或不完整；不单凭此项改判测试。 |
+| `evaluate` | `summary_failed` | 当次报告判定失败；有细项时附用例、端口、实测指标及阈值。 |
+
+一次运行可以同时有执行失败和日志回收失败，保留两条记录。没有该字段不代表所有入口都检查过上述阶段。
+
 ### 2.2 `result.json` 字段（schema_version = `"1.0"`）
 
 ```json

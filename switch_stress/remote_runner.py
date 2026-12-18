@@ -7,14 +7,12 @@ from __future__ import annotations
 
 import os
 import shlex
-import shutil
 import subprocess
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Shared sshpass/scp plumbing (comm/remote_run.py).
-from comm.remote_run import scp as _scp, ssh_base as _ssh_base
+from comm.remote_run import control_command, pull_tar, scp as _scp, ssh_base as _ssh_base
 
 UPLOAD_NAMES = (
     "run_suite.py",
@@ -153,12 +151,12 @@ def run_remote(
     """Upload suite, run on DUT; pull ``remote_log_dir`` (this run only) into pull_to."""
     remote_dir = (remote_dir or "/home/switch_stress").rstrip("/")
     ssh = _ssh_base(host, username, password)
-    subprocess.run(
-        ssh + ["mkdir -p %s/logs" % shlex.quote(remote_dir)], check=False,
+    control_command(
+        ssh + ["mkdir -p %s/logs" % shlex.quote(remote_dir)], label="准备 switch 日志目录", check=False,
     )
     if remote_log_dir:
-        subprocess.run(
-            ssh + ["mkdir -p %s" % shlex.quote(remote_log_dir)], check=False,
+        control_command(
+            ssh + ["mkdir -p %s" % shlex.quote(remote_log_dir)], label="创建当次目录", check=False,
         )
 
     for name in UPLOAD_NAMES:
@@ -173,7 +171,7 @@ def run_remote(
 
     # 挂载最小 comm，供 --crosslink auto/json/六整数 与 tool_resolve
     project_root = os.path.abspath(os.path.join(HERE, ".."))
-    subprocess.run(ssh + ["mkdir -p %s/comm" % shlex.quote(remote_dir)], check=False)
+    control_command(ssh + ["mkdir -p %s/comm" % shlex.quote(remote_dir)], label="创建 switch 依赖目录", check=False)
     for rel_src, rel_dst in _COMM_UPLOAD:
         src = os.path.join(project_root, rel_src)
         if not os.path.isfile(src):
@@ -237,45 +235,13 @@ def run_remote(
 
     pulled = None
     if pull_to:
-        os.makedirs(pull_to, exist_ok=True)
-        tmp = tempfile.mkdtemp(prefix="switch_stress_pull_")
-        try:
-            # Prefer the log dir we passed via --log-dir (this run); never pick by mtime.
-            remote_run = (remote_log_dir or "").rstrip("/")
-            if not remote_run:
-                if logger:
-                    logger.warning("remote_log_dir empty; skip pull (no mtime fallback)")
-            else:
-                tar_remote = "/tmp/switch_stress_logs.tar.gz"
-                subprocess.run(
-                    ssh + [
-                        "tar czf %s -C %s ."
-                        % (shlex.quote(tar_remote), shlex.quote(remote_run))
-                    ],
-                    check=False,
-                )
-                local_tar = os.path.join(tmp, "logs.tar.gz")
-                cmd = [
-                    "sshpass", "-p", str(password),
-                    "scp",
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null",
-                    "%s@%s:%s" % (username, host, tar_remote),
-                    local_tar,
-                ]
-                subprocess.run(cmd, check=False)
-                if os.path.isfile(local_tar):
-                    dest = os.path.join(pull_to, "suite")
-                    os.makedirs(dest, exist_ok=True)
-                    subprocess.run(
-                        ["tar", "xzf", local_tar, "-C", dest], check=False,
-                    )
-                    pulled = dest
-                    if logger:
-                        logger.info("pulled switch_stress logs -> %s", dest)
-                elif logger:
-                    logger.warning("pull failed for remote_log_dir=%s", remote_run)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        remote_run = (remote_log_dir or "").rstrip("/")
+        dest = os.path.join(pull_to, "suite")
+        if remote_run and pull_tar(ssh, remote_run, dest):
+            pulled = dest
+            if logger:
+                logger.info("pulled switch_stress logs -> %s", dest)
+        elif logger:
+            logger.warning("当次日志未能完整回收：%s", remote_run or "未指定目录")
 
     return rc, pulled

@@ -2,20 +2,16 @@
 """Run embedded lt_stress suites locally or on DUT."""
 from __future__ import annotations
 
-import codecs
-import io
-import locale
 import os
-import selectors
 import shlex
 import subprocess
 import sys
-import time
 
 from lt_stress.diag_resolve import diag_env_exports, normalize_diag_home
 
 # Shared sshpass/scp + run-stamp plumbing (comm/remote_run.py).
 from comm.remote_run import (
+    control_command, pipe_transfer, pull_tar, stream_command,
     run_stamp as _run_stamp,
     scp as _scp,
     ssh_base as _ssh_base,
@@ -277,18 +273,13 @@ def _tar_upload(ssh, local_root, members, remote_dir, logger=None, label=""):
         "--exclude=logs", "--exclude=__pycache__", "--exclude=*.pyc",
         "-cf", "-",
     ] + list(members)
-    tar = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-    remote = subprocess.run(
-        ssh + ["tar -C %s -xf -" % shlex.quote(remote_dir)],
-        stdin=tar.stdout, capture_output=True, check=False,
-    )
-    if tar.stdout:
-        tar.stdout.close()
-    tar.wait(timeout=180)
-    if remote.returncode != 0:
-        raise RuntimeError(
-            "upload %s failed: %s" % (label or members, (remote.stderr or b"")[:300])
-        )
+    try:
+        src_rc, dst_rc = pipe_transfer(cmd, ssh + ["tar -C %s -xf -" % shlex.quote(remote_dir)], 180)
+    except TimeoutError as exc:
+        raise TimeoutError("LT 上传 %s：%s" % (label or members, exc)) from None
+    if src_rc or dst_rc:
+        raise RuntimeError("LT 上传 %s 失败：本地 tar rc=%s，SSH/远端解包 rc=%s" %
+                           (label or members, src_rc, dst_rc))
     if logger:
         logger.info("uploaded %s -> %s/", label or ",".join(members), remote_dir)
 
@@ -407,19 +398,19 @@ def _probe_diag_home(ssh, prefer_pkg=""):
             "[ -x \"$p\" ] && dirname \"$p\" && exit 0; "
             "done; exit 1" % pkg
         )
-        probe = subprocess.run(
+        probe = control_command(
             ssh + ["bash", "-lc", remote],
-            capture_output=True, check=False, text=True,
+            label="探测 diagnostics", capture_output=True, check=False, text=True,
         )
         cand = (probe.stdout or "").strip().splitlines()
         return cand[0].strip() if cand else ""
-    probe = subprocess.run(
+    probe = control_command(
         ssh + [
             "bash -lc 'for p in /home/diagnostics*/diagnostics "
             "/opt/diagnostics*/diagnostics; do "
             "[ -x \"$p\" ] && dirname \"$p\" && break; done'"
         ],
-        capture_output=True, check=False, text=True,
+        label="探测 diagnostics", capture_output=True, check=False, text=True,
     )
     cand = (probe.stdout or "").strip().splitlines()
     return cand[0].strip() if cand else ""
@@ -461,27 +452,12 @@ def _pull_suite_session_logs(
     leaf = os.path.basename(remote_root) or "session"
     # remote leaf already includes suite name (lt_loop_<ip>_<stamp>); do not double-prefix
     dest = os.path.join(pull_to, leaf)
-    os.makedirs(dest, exist_ok=True)
-    tar = subprocess.Popen(
-        ssh + ["tar -C %s -cf - ." % shlex.quote(remote_root)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
-    local = subprocess.run(
-        ["tar", "-C", dest, "-xf", "-"],
-        stdin=tar.stdout, capture_output=True, text=True, check=False,
-    )
-    if tar.stdout:
-        tar.stdout.close()
-    tar.wait(timeout=600)
-    if local.returncode == 0 and any(os.scandir(dest)):
+    if pull_tar(ssh, remote_root, dest, timeout=600,
+                on_issue=(lambda code, detail: logger.warning("%s: %s (%s)", code, detail, remote_root))
+                if logger else None):
         if logger:
             logger.info("pulled %s logs -> %s (from %s)", suite, dest, remote_root)
         return dest
-    if logger:
-        logger.warning(
-            "pull %s this-run logs failed rc=%s remote=%s stderr=%s",
-            suite, local.returncode, remote_root, (local.stderr or "")[:200],
-        )
     return None
 
 
@@ -496,32 +472,12 @@ def _append_port_bdf(argv, suite, port_bdf_json):
 
 def _stream_ssh(cmd, timeout, console_fp):
     """从启动计时；静默、半行输出和已关闭 stdout 的进程都受同一截止时间约束。"""
-    deadline = time.monotonic() + timeout
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-        try:
-            decoder = io.IncrementalNewlineDecoder(
-                codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors="replace"),
-                translate=True,
-            )
-            with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
-                while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0 or not selector.select(left):
-                        raise subprocess.TimeoutExpired(cmd, timeout)
-                    data = os.read(proc.stdout.fileno(), 65536)
-                    text = decoder.decode(data, final=not data)
-                    if text:
-                        print(text, end="", flush=True)
-                        if console_fp is not None:
-                            console_fp.write(text)
-                            console_fp.flush()
-                    if not data:
-                        break
-            return proc.wait(timeout=max(0, deadline - time.monotonic()))
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    def emit(text):
+        print(text, end="", flush=True)
+        if console_fp is not None:
+            console_fp.write(text)
+            console_fp.flush()
+    return stream_command(cmd, timeout, emit)
 
 
 def _run_one_remote(
@@ -629,7 +585,7 @@ def run_remote_many(
             raise ValueError("unknown suite %r" % n)
     remote_dir = (remote_dir or "/home/lt_stress").rstrip("/")
     ssh = _ssh_base(host, username, password)
-    subprocess.run(ssh + ["mkdir -p %s" % shlex.quote(remote_dir)], check=False)
+    control_command(ssh + ["mkdir -p %s" % shlex.quote(remote_dir)], label="创建 LT 目录", check=False)
 
     _upload_suites(ssh, remote_dir, names, logger=logger)
     try:
@@ -670,12 +626,12 @@ def run_remote_many(
         else:
             leaf = "%s_%s" % (name, stamp)
         remote_log_root = "%s/%s/logs/%s" % (remote_dir, local_suite, leaf)
-        subprocess.run(
+        control_command(
             ssh + [
                 "rm -rf %s && mkdir -p %s"
                 % (shlex.quote(remote_log_root), shlex.quote(remote_log_root))
             ],
-            check=False,
+            label="准备 LT 当次日志目录", check=False,
         )
         if logger:
             logger.info("lt_stress remote_log_root=%s", remote_log_root)
