@@ -46,7 +46,7 @@ if _comm_dir not in __import__('sys').path:
     __import__('sys').path.insert(0, _comm_dir)
 
 from comm.ssh_ops import remotecmd, remotecp
-from comm.switchinfo import remote_get_check_switchinfo
+from comm.switchinfo import remote_get_check_switchinfo, switchinfo_script_pairs
 
 diag_tools = None
 diag_tools_zip = None
@@ -620,18 +620,16 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
     zip_path = os.path.abspath(zip_path)
     remote_zip_name = os.path.basename(zip_path)
     pkg = remote_zip_name[:-4] if remote_zip_name.lower().endswith(".zip") else diag_tool_name
+    switch_scripts = switchinfo_script_pairs("comm")
     cleanup_commands = [
         "rm -rf /home/switchinfo.json /home/switchinfo.std /home/switchinfo_std.json /home/error_info.json; echo 'switchinfo cleaned' >/dev/null 2>&1",
-        "rm -rf /home/switchinfo.py /home/switchinfo_links.py /home/switchinfo_records.py "
-        "/home/switchinfo_usp_map.py;echo 'switchinfo.py cleaned' > /dev/null 2>&1",
+        "rm -rf %s;echo 'switchinfo.py cleaned' > /dev/null 2>&1"
+        % " ".join(remote for _, remote in switch_scripts),
     ]
     upload_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
         ("comm/resolve_uart_map.py", "/home/resolve_uart_map.py"),
-        ("comm/switchinfo.py", "/home/switchinfo.py"),
-        ("comm/switchinfo_links.py", "/home/switchinfo_links.py"),
-        ("comm/switchinfo_records.py", "/home/switchinfo_records.py"),
-        ("comm/switchinfo_usp_map.py", "/home/switchinfo_usp_map.py"),
+        *switch_scripts,
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
         (zip_path, f"/home/{remote_zip_name}"),
     ]

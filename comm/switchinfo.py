@@ -784,14 +784,17 @@ class PCIEUtils:
             return 0, error_info
 
 
+def switchinfo_script_pairs(local_dir):
+    """两条部署路径共用的脚本；SSH 和串口等附加文件由调用方选择。"""
+    names = ("switchinfo.py", "switchinfo_links.py", "switchinfo_records.py", "switchinfo_usp_map.py")
+    return [(os.path.join(local_dir, name), "/home/" + name) for name in names]
+
+
 def remote_get_check_switchinfo(logger, host, username, password, vendor="205e", save_file="switchinfo.json", retry_times=1, devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=0, download_local_path=None):
     client = ssh_client(logger, host, username, password)
     base_dir = os.path.dirname(os.path.abspath(__file__))
     payload = [
-        ("switchinfo.py", "/home/switchinfo.py"),
-        ("switchinfo_links.py", "/home/switchinfo_links.py"),
-        ("switchinfo_records.py", "/home/switchinfo_records.py"),
-        ("switchinfo_usp_map.py", "/home/switchinfo_usp_map.py"),
+        *switchinfo_script_pairs(""),
         ("ssh.py", "/home/ssh.py"),
         ("ssh_ops.py", "/home/ssh_ops.py"),
         # Compat shims (older remote scripts / flat imports).

@@ -21,6 +21,7 @@ REBOOT_ROOT = os.path.dirname(HERE)
 
 SUITES = {
     "lt_loop": {
+        "all_order": 1,
         "cwd": os.path.join(HERE, "lt_loop_test"),
         "script": "pcie_lt_test.py",
         "default_args": ["--config", "lt_loop_config.json", "--auto-devices", "--min-auto-dsp", "1"],
@@ -33,6 +34,7 @@ SUITES = {
         ),
     },
     "mixed_stress": {
+        "all_order": 2,
         "cwd": os.path.join(HERE, "mixed_stress"),
         "script": "gpu_mixed_stress_auto.py",
         # 默认跟配置走（含 burn）；要关 burn 请显式 --no-burn
@@ -65,6 +67,7 @@ SUITES = {
         ),
     },
     "multi_stress": {
+        "all_order": 3,
         "cwd": os.path.join(HERE, "multi_stress"),
         "script": "multi_stress.py",
         "default_args": ["--config", "multi_stress_config.json"],
@@ -76,6 +79,7 @@ SUITES = {
         ),
     },
     "gpu_stab": {
+        "upload_with": ("multi_stress",),
         "cwd": os.path.join(HERE, "gpu_stab"),
         "script": "gpu_stab.py",
         # 须透传 --scenario <稳定名>；平台编号用 --case-id（可选）
@@ -94,7 +98,10 @@ SUITES = {
 
 # Stable order for --suite all / collection (kill 不进 all，需显式 mixed_stress_all)
 # gpu_stab 不进 all（须显式 --case）
-SUITE_ORDER = ("lt_loop", "mixed_stress", "multi_stress")
+SUITE_ORDER = tuple(sorted(
+    (name for name, info in SUITES.items() if "all_order" in info),
+    key=lambda name: SUITES[name]["all_order"],
+))
 
 # Named collections → expand before validation
 SUITE_ALIASES = {
@@ -218,9 +225,7 @@ def parse_suites(text):
             expanded.append(p)
     unknown = [p for p in expanded if p not in SUITES]
     if unknown:
-        allow = list(SUITE_ORDER) + [
-            "mixed_stress_kill", "mixed_stress_all", "gpu_stab",
-        ]
+        allow = [*SUITES, *SUITE_ALIASES, "all"]
         raise ValueError(
             "unknown suite %s (allow: %s)"
             % (", ".join(unknown), ", ".join(allow))
@@ -342,9 +347,9 @@ def _upload_suites(ssh, remote_dir, suite_names, logger=None):
     members = []
     seen = set()
     names = list(suite_names)
-    # gpu_stab reuses multi_stress.core helpers; always co-upload that tree.
-    if "gpu_stab" in names and "multi_stress" not in names:
-        names.append("multi_stress")
+    # 共传目录只加入打包清单，不加入套件执行队列。
+    for name in suite_names:
+        names.extend(SUITES[name].get("upload_with", ()))
     for name in names:
         base = os.path.basename(SUITES[name]["cwd"])
         if base in seen:

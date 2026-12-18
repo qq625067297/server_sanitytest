@@ -503,12 +503,14 @@ def net_perf_cli():
 
 def lt_stress_cli():
     """LT loop / mixed / multi stress (lt_stress/ from lt_loop_mix_stress)."""
+    from lt_stress.remote_runner import SUITES, SUITE_ORDER
+
     return _compose(
         host_credentials(),
         click.option(
             "--suite", default="lt_loop", show_default=True,
-            help="压测套件：lt_loop / mixed_stress / mixed_stress_kill / multi_stress；"
-                 "mixed_stress_all=正常+杀进程串行；逗号分隔集合；all=lt_loop+mixed+multi。"
+            help=f"压测套件：{' / '.join(SUITES)}；"
+                 f"mixed_stress_all=正常+杀进程串行；逗号分隔集合；all={'+'.join(SUITE_ORDER)}。"
                  "工程级串行请用 run --job comm/config/workflow.yaml",
         ),
         click.option(

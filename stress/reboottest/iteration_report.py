@@ -9,6 +9,7 @@ Writes (under the reboot log dir):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -396,7 +397,7 @@ def write_run_summary(
         state["test_items"] = list(test_items)
     save_state(log_dir, state)
     try:
-        xlsx = write_excel(log_dir, state)
+        xlsx = write_excel(log_dir, state, logger=logger)
     except Exception as e:
         if logger:
             logger.warning("[iter-report] write run summary excel failed: %s", e)
@@ -413,7 +414,7 @@ def _clip_text(text: str, limit: int = 8000) -> str:
     return text[: limit - 20] + "\n... (truncated) ..."
 
 
-def write_excel(log_dir: str, state: dict[str, Any]) -> str | None:
+def write_excel(log_dir: str, state: dict[str, Any], *, logger=None) -> str | None:
     mods = _try_import_openpyxl()
     if not mods:
         return None
@@ -839,8 +840,10 @@ def write_excel(log_dir: str, state: dict[str, Any]) -> str | None:
         from .lane_margin_excel import add_rxmargin_sheets, append_rxmargin_overview_stats
         _rx = add_rxmargin_sheets(wb, log_dir, replace=True)
         append_rxmargin_overview_stats(wb, _rx)
-    except Exception:
-        pass
+    except Exception as exc:
+        (logger or logging.getLogger(__name__)).warning(
+            "[iter-report] RxMargin 专题生成失败，继续保存主报表 %s：%s", xlsx_path, exc,
+        )
 
     wb.save(xlsx_path)
     return xlsx_path
@@ -894,7 +897,7 @@ def record_iteration(
 
     xlsx = None
     try:
-        xlsx = write_excel(log_dir, state)
+        xlsx = write_excel(log_dir, state, logger=logger)
     except Exception as e:
         if logger:
             logger.warning(f"[iter-report] write excel failed: {e}")

@@ -53,6 +53,8 @@ def register(cli):
             return None
 
         def format_help(self, ctx, formatter):
+            from lt_stress.remote_runner import SUITES
+
             super().format_help(ctx, formatter)
 
             formatter.write_paragraph()
@@ -60,10 +62,8 @@ def register(cli):
                 "透传说明：入口只解析 --suite/--tool/--local/--remote-dir/--extra；\n"
                 "其余参数原样交给套件。集合：--suite all 或 lt_loop,mixed_stress。\n"
                 "查看某套件参数（必须带 --suite，否则只显示入口帮助）:\n"
-                "  python3 sanitytest.py lt_stress_main --suite mixed_stress --help\n"
-                "  python3 sanitytest.py lt_stress_main --suite lt_loop --help\n"
-                "  python3 sanitytest.py lt_stress_main --suite multi_stress --help\n"
-                "  python3 sanitytest.py lt_stress_main --suite gpu_stab --help\n"
+                + "".join(f"  python3 sanitytest.py lt_stress_main --suite {name} --help\n"
+                          for name in SUITES)
             )
 
             suite = self._suite_from_argv()
@@ -285,4 +285,3 @@ def register(cli):
             host=None if host_label == "local" else host_label,
         )
         sys.exit(0 if not failed else (failed[0][1] or 1))
-
