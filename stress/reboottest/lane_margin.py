@@ -98,6 +98,8 @@ def collect_lane_margin(
     diagnostics=None,
     timeout=70,
     extra_args=None,
+    port_bdf_json=None,
+    uart_map_json=None,
 ):
     """Run lane_margin_test against DUT; pull results into ``out_dir``.
 
@@ -107,6 +109,9 @@ def collect_lane_margin(
     Child stdout/stderr is streamed into ``logger`` so reboottest_*.log shows
     progress and the final margin table (``console_result`` also written under
     ``out_dir``).
+
+    Prefer ``port_bdf_json`` / ``uart_map_json`` from the same reboot run so DUT
+    does not rebuild maps.
     """
     script = resolve_lane_margin_script()
     if not script:
@@ -129,6 +134,16 @@ def collect_lane_margin(
     ]
     if diagnostics:
         cmd.extend(["--diagnostics", str(diagnostics)])
+    pb = str(port_bdf_json or "").strip()
+    if pb and os.path.isfile(pb):
+        cmd.extend(["--port-bdf-json", os.path.abspath(pb)])
+        if logger:
+            logger.info("[lane-margin] reuse port_bdf %s", pb)
+    um = str(uart_map_json or "").strip()
+    if um and os.path.isfile(um):
+        cmd.extend(["--uart-map-json", os.path.abspath(um)])
+        if logger:
+            logger.info("[lane-margin] reuse uart_map %s", um)
     if extra_args:
         cmd.extend(list(extra_args))
 

@@ -988,6 +988,21 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                         "[lane-margin] using reboot --tool diagnostics=%s",
                         diag_path,
                     )
+                    # Prefer maps already collected this run (uart_cmd / init).
+                    pb = os.path.join(log_dir_lm, "port_bdf.json")
+                    um = os.path.join(log_dir_lm, "uart_map.json")
+                    if not os.path.isfile(um):
+                        try:
+                            from comm.uart_map_snapshot import find_uart_map_for_reuse
+                            um = find_uart_map_for_reuse(um) or ""
+                        except Exception:
+                            um = ""
+                    if not os.path.isfile(pb):
+                        try:
+                            from comm.port_bdf_snapshot import find_port_bdf_for_reuse
+                            pb = find_port_bdf_for_reuse(pb) or pb
+                        except Exception:
+                            pass
                     # lm 串口超时与 reboot --cmd-timeout 无关（后者常为 120，
                     # 且旧 serial_check 会 force 等满窗口 → 每端口像卡住 2min）。
                     # 70s：覆盖 “Please wait ~30s” + lane 表；40s 曾出现已准入却 NO_DATA。
@@ -995,6 +1010,8 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                         logger, host, username, password, out_dir,
                         diagnostics=diag_path,
                         timeout=70,
+                        port_bdf_json=pb if os.path.isfile(pb) else None,
+                        uart_map_json=um if um and os.path.isfile(um) else None,
                     )
             else:
                 logger.warning("[lane-margin] skipped: no log dir / iteration index")
@@ -1135,6 +1152,13 @@ def do_iteration(logger, tag, host, username, password, i, ssh_timeout, ssh_retr
                 detail={"boot_id_post": boot_id_post, "boot_id_settle": boot_id_settle, "settle_secs": settle_secs},
             )
         boot_id_post = boot_id_settle
+
+    # tty 可能变号：清掉旧 uart_map；本轮 serial_check 强制 remap 一次，同 boot 内再复用。
+    try:
+        from stress.reboottest.remote_checks import invalidate_uart_map_after_reboot
+        invalidate_uart_map_after_reboot(logger, host, username, password)
+    except Exception as e:
+        logger.warning("[uart-map] invalidate after iteration reboot skipped: %s", e)
 
     # Track boot_id across post-checks to catch an unexpected second reboot.
     boot_id_before = boot_id_post

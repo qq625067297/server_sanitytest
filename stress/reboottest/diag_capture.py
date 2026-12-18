@@ -544,18 +544,20 @@ def collect_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_t
 def ensure_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_timeout=600, switch_indices=None):
     """Use the workflow snapshot when it exists. Collect and publish only the first copy."""
     from comm.port_bdf_snapshot import (
-        install_port_bdf, load_port_bdf, workflow_port_bdf_from_env,
+        find_port_bdf_for_reuse, install_port_bdf, load_port_bdf,
     )
 
-    snap = workflow_port_bdf_from_env()
+    log_dir = get_log_dir_path(logger)
+    snap = find_port_bdf_for_reuse(
+        os.path.join(log_dir, "port_bdf.json") if log_dir else "",
+    )
     if snap:
-        log_dir = get_log_dir_path(logger)
         install_port_bdf(snap, log_dir, logger=logger)
-        logger.info("[switch] reuse workflow port↔bdf %s", snap)
+        logger.info("[switch] reuse port↔bdf %s", snap)
         try:
             return load_port_bdf(snap)
         except Exception as e:
-            logger.warning("[switch] workflow port↔bdf unreadable (%s); collect again", e)
+            logger.warning("[switch] port↔bdf unreadable (%s); collect again", e)
     return collect_port_bdf_map(
         logger, host, username, password, diag_tool_name,
         cmd_timeout=cmd_timeout, switch_indices=switch_indices,

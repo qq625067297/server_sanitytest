@@ -299,6 +299,9 @@ def _shared_upload_members():
         "comm/__init__.py",
         "comm/tool_resolve.py",
         "comm/crosslink_fun.py",  # multi/mixed --crosslink auto/json/六整数
+        "comm/uart_map_snapshot.py",  # reuse uart_map.json on DUT
+        "comm/port_bdf_snapshot.py",  # reuse port_bdf.json on DUT
+        "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "lt_stress/__init__.py",
         "lt_stress/diag_resolve.py",
     ):

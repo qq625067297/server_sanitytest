@@ -58,6 +58,41 @@ def load_port_bdf(path: Optional[str]) -> Optional[dict]:
     return data
 
 
+def port_bdf_usable(payload: Optional[dict]) -> bool:
+    """Enough maps[] to skip rebuilding Port↔BDF."""
+    if not isinstance(payload, dict):
+        return False
+    maps = payload.get("maps") or []
+    return any(isinstance(item, dict) for item in maps)
+
+
+def find_port_bdf_for_reuse(*candidates: str) -> Optional[str]:
+    """First existing usable port_bdf.json among candidates / env / /home."""
+    seen = set()
+    paths = list(candidates)
+    env = workflow_port_bdf_from_env()
+    if env:
+        paths.append(env)
+    paths.extend(
+        [
+            "/home/port_bdf.json",
+            os.path.join(os.getcwd(), PORT_BDF_NAME),
+        ]
+    )
+    for p in paths:
+        ap = os.path.abspath(p) if p else ""
+        if not ap or ap in seen:
+            continue
+        seen.add(ap)
+        try:
+            data = load_port_bdf(ap)
+        except (OSError, ValueError):
+            continue
+        if port_bdf_usable(data):
+            return ap
+    return None
+
+
 def annotate_port_bdf(payload: Optional[dict]) -> Optional[dict]:
     """Stamp lt_his station/id/modulus on each switch.
 

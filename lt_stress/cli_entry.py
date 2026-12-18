@@ -9,10 +9,18 @@ from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _pr
 from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
 
 def _workflow_port_bdf(logger):
-    from comm.port_bdf_snapshot import workflow_port_bdf_from_env
-    path = workflow_port_bdf_from_env()
+    from comm.port_bdf_snapshot import find_port_bdf_for_reuse
+    path = find_port_bdf_for_reuse()
     if path and logger:
         logger.info("lt_loop will reuse port↔bdf %s", path)
+    return path
+
+
+def _workflow_uart_map(logger):
+    from comm.uart_map_snapshot import find_uart_map_for_reuse
+    path = find_uart_map_for_reuse()
+    if path and logger:
+        logger.info("lt_loop will reuse uart_map %s", path)
     return path
 
 
@@ -29,6 +37,23 @@ def _push_workflow_port_bdf(logger, host, username, password):
     )
     if rc != 0:
         logger.warning("upload port_bdf.json failed rc=%s; lt_loop will rebuild", rc)
+        return None
+    return remote
+
+
+def _push_workflow_uart_map(logger, host, username, password):
+    """Put uart_map.json on the DUT so lt_loop skips a second UART probe."""
+    src = _workflow_uart_map(logger)
+    if not src:
+        return None
+    from comm.ssh_ops import remotecp
+    remote = "/home/uart_map.json"
+    rc = remotecp(
+        src, remote, logger, action="put",
+        ip=host, username=username, password=password,
+    )
+    if rc != 0:
+        logger.warning("upload uart_map.json failed rc=%s; lt_loop will re-probe", rc)
         return None
     return remote
 
@@ -263,6 +288,7 @@ def register(cli):
             logger.info("lt_stress_main suites=%s diag_home=%s", ",".join(suites), diag_home)
             pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "lt_stress")
             port_bdf_json = _push_workflow_port_bdf(logger, host, username, password)
+            _push_workflow_uart_map(logger, host, username, password)
             results = run_remote_many(
                 logger, host, username, password, suites,
                 remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,

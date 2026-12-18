@@ -184,6 +184,28 @@ def _bmc_power_cycle(logger, bmc_ip, bmc_user, bmc_pass, cmd_timeout):
     )
 
 
+def invalidate_uart_map_after_reboot(logger, host, username, password):
+    """tty 可能变号：清掉本机/DUT 旧 uart_map，强制本 boot 再 remap 一次。"""
+    try:
+        from comm.uart_map_snapshot import invalidate_uart_map_snapshots
+        log_dir = get_log_dir_path(logger) if logger else ""
+        extra = []
+        if log_dir:
+            extra.append(os.path.join(log_dir, "uart_map.json"))
+        invalidate_uart_map_snapshots(logger, *extra)
+    except Exception as e:
+        if logger:
+            logger.warning("[uart-map] local invalidate after reboot skipped: %s", e)
+    try:
+        remotecmd(
+            "rm -f /home/uart_map.json",
+            logger, host, username, password,
+        )
+    except Exception as e:
+        if logger:
+            logger.warning("[uart-map] remote invalidate after reboot skipped: %s", e)
+
+
 def reboot_and_wait_os(
     logger, host, username, password,
     timeout, ssh_timeout, cmd_timeout, post_wait=10,
@@ -196,6 +218,8 @@ def reboot_and_wait_os(
     - Default (reboot 压测 / initialize_host): soft ``reboot`` + waitforos（原逻辑）.
     - after_flash=True: 烧录后 SW 重启可能导致设备树紊乱、软关机挂死；
       有 BMC 时优先 IPMI power cycle；无 BMC 时再软 reboot 并举证 SSH 掉线 + boot_id。
+
+    On success: invalidate uart_map snapshots (force remap once this boot).
     """
     if not after_flash:
         ret = reboot_host(logger, host, username, password)
@@ -211,6 +235,7 @@ def reboot_and_wait_os(
             timeout=timeout, ssh_timeout=ssh_timeout,
             cmd_timeout=cmd_timeout, post_wait=post_wait,
         )
+        invalidate_uart_map_after_reboot(logger, host, username, password)
         return 0
 
     # ---- post-flash recovery ----
@@ -304,6 +329,7 @@ def reboot_and_wait_os(
             "(boot_id_post=%s)",
             boot_id_post,
         )
+        invalidate_uart_map_after_reboot(logger, host, username, password)
         return 0
 
     if boot_id_post == boot_id_pre:
@@ -332,11 +358,13 @@ def reboot_and_wait_os(
                     "reboot_not_occurred", "reboot", msg, rc=1,
                     detail={"host": host, "boot_id": boot_id_pre, "bmc_forced": True},
                 )
+            invalidate_uart_map_after_reboot(logger, host, username, password)
             return 0
         raise IterationFailure(
             "reboot_not_occurred", "reboot", msg, rc=1,
             detail={"host": host, "boot_id": boot_id_pre, "drop_ok": drop_ok, "used_bmc": used_bmc},
         )
+    invalidate_uart_map_after_reboot(logger, host, username, password)
     return 0
 
 
@@ -422,16 +450,43 @@ def resolve_diag_bin(diag_tool_name):
 def resolve_uart_map(
     logger, host, username, password, connect_timeout, diag_tool_name,
     uart1=None, uart2=None, uart3=None, uart4=None, cmd_timeout=60,
+    prefer_snapshot=False, uart_map_json=None,
 ):
     """Probe DUT UARTs with diagnostics -uart ... devinfo; map Switch ID -> tty.
 
     Returns (uart_sw0, uart_sw1, uart_sw2, uart_sw3, detail_dict).
     On failure returns original hints (up to 4 ports / Switch ID 0..3).
 
+    prefer_snapshot / uart_map_json: reuse uart_map.json from this boot only.
+    After host reboot snapshots are invalidated; serial_check keeps
+    prefer_snapshot=False so the first post-boot call always remaps.
+
     diag_tool_name: package dir under /home, or absolute path to diagnostics binary.
     Requires /home/resolve_uart_map.py already on DUT (prepare_host_support_files).
     """
     configured = [uart1, uart2, uart3, uart4]
+    # Explicit --uart* overrides always win; do not short-circuit with a snapshot.
+    has_override = any(u and str(u).strip() for u in configured)
+    if (prefer_snapshot or uart_map_json) and not has_override:
+        try:
+            from comm.uart_map_snapshot import (
+                find_uart_map_for_reuse, load_uart_map, slots_from_uart_payload,
+            )
+            snap = str(uart_map_json or "").strip() or find_uart_map_for_reuse()
+            if snap:
+                payload = load_uart_map(snap)
+                u0, u1, u2, u3, detail = slots_from_uart_payload(payload, configured)
+                if not detail.get("fallback"):
+                    if logger:
+                        logger.info(
+                            "[uart-map] reuse snapshot %s slots=%s",
+                            snap, [u0, u1, u2, u3],
+                        )
+                    return u0, u1, u2, u3, detail
+        except Exception as e:
+            if logger:
+                logger.warning("[uart-map] snapshot reuse failed (%s); probe live", e)
+
     diag_bin = resolve_diag_bin(diag_tool_name)
     if not diag_bin:
         return uart1, uart2, uart3, uart4, {"skipped": "no_diag_tool"}
@@ -532,6 +587,17 @@ def resolve_uart_map(
         logger.warning("[uart-map] no Switch ID resolved; keep configured uarts")
         detail["fallback"] = True
     detail["active_boards"] = detail["payload"].get("active_boards") or []
+    # Persist for lane_margin / flash / lt — same boot reuses; next reboot re-probes.
+    try:
+        from comm.uart_map_snapshot import publish_uart_map, save_uart_map
+        log_dir = get_log_dir_path(logger) if logger else ""
+        saved = save_uart_map(detail["payload"], log_dir, logger=logger)
+        wf = (os.environ.get("WORKFLOW_RUN_DIR") or "").strip()
+        if saved and wf:
+            publish_uart_map(saved, wf, logger=logger)
+    except Exception as e:
+        if logger:
+            logger.warning("[uart-map] snapshot save skipped: %s", e)
     return news[0], news[1], news[2], news[3], detail
 
 

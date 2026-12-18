@@ -1092,11 +1092,42 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
         if use_inband:
             logger.info("无串口设备，lane margin 使用带内 rxm")
         else:
-            try:
-                uart_payload = resolve_uart_map(diag, logger, map_py)
-            except Exception as e:
-                logger.warning("UART 映射失败，改用带内 rxm: %s", e)
-                uart_payload = {}
+            reused = False
+            snap_uart = str(getattr(args, "uart_map_json", "") or "").strip()
+            if snap_uart:
+                try:
+                    from uart_map_snapshot import (  # type: ignore
+                        load_uart_map, uart_map_usable,
+                    )
+                except ImportError:
+                    try:
+                        from comm.uart_map_snapshot import load_uart_map, uart_map_usable
+                    except ImportError:
+                        load_uart_map = None  # type: ignore
+                        uart_map_usable = lambda _p: False  # type: ignore
+                if load_uart_map is not None:
+                    try:
+                        cand = load_uart_map(snap_uart)
+                        if uart_map_usable(cand):
+                            uart_payload = cand or {}
+                            reused = True
+                            logger.info(
+                                "UART map reused from %s (skip re-probe)", snap_uart,
+                            )
+                        else:
+                            logger.warning(
+                                "UART map %s unusable; will re-probe", snap_uart,
+                            )
+                    except Exception as e:
+                        logger.warning(
+                            "UART map snapshot unreadable (%s); will re-probe", e,
+                        )
+            if not reused:
+                try:
+                    uart_payload = resolve_uart_map(diag, logger, map_py)
+                except Exception as e:
+                    logger.warning("UART 映射失败，改用带内 rxm: %s", e)
+                    uart_payload = {}
             by_sid = {
                 str(k): v
                 for k, v in (uart_payload.get("by_switch_id") or {}).items()
@@ -1508,13 +1539,19 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         ],
         check=False,
     )
-    for name in ("serial_check.py", "resolve_uart_map.py", "lane_margin_test.py",
-                 "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py"):
+    for name in (
+        "serial_check.py", "resolve_uart_map.py", "uart_map_snapshot.py",
+        "lane_margin_test.py",
+        "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",
+    ):
         src = find_support_script(name) if name != "lane_margin_test.py" else os.path.abspath(__file__)
         if name == "lane_margin_test.py":
             _scp_to(args, src, "%s/lane_margin_test.py" % remote_dir)
         else:
             # 远端包内 + /home 各放一份，本机 --local 与兼容路径都能找到
+            if not src or not os.path.isfile(src):
+                logger.warning("skip missing support script %s", name)
+                continue
             _scp_to(args, src, "%s/%s" % (remote_dir, name))
             _scp_to(args, src, "/home/%s" % name)
             logger.debug("uploaded %s", name)
@@ -1559,6 +1596,11 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         _scp_to(args, snap, "/home/port_bdf.json")
         remote_args += ["--port-bdf-json", "/home/port_bdf.json"]
         logger.info("uploaded port↔bdf snapshot -> /home/port_bdf.json")
+    uart_snap = str(getattr(args, "uart_map_json", "") or "").strip()
+    if uart_snap and os.path.isfile(uart_snap):
+        _scp_to(args, uart_snap, "/home/uart_map.json")
+        remote_args += ["--uart-map-json", "/home/uart_map.json"]
+        logger.info("uploaded UART map snapshot -> /home/uart_map.json")
 
     remote_cmd = " ".join(shlex.quote(a) for a in remote_args)
     logger.info("remote exec: %s", remote_cmd)
@@ -1669,6 +1711,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--port-bdf-json", default="",
         help="当次 workflow 的 port_bdf.json。station/port/type 用这份，速率和状态仍读 port all",
+    )
+    p.add_argument(
+        "--uart-map-json", default="",
+        help="当次 uart_map.json（reboot/flash 已扫口结果）；有则跳过二次 UART 探测",
     )
     p.add_argument(
         "--timing-threshold", type=float, default=None,

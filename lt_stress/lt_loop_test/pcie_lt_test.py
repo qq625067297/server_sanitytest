@@ -248,11 +248,13 @@ def main():
             if not preset:
                 preset = str(os.environ.get("PORT_BDF_JSON") or "").strip()
             if not preset:
-                wf = str(os.environ.get("WORKFLOW_RUN_DIR") or "").strip()
-                if wf:
-                    cand = os.path.join(wf, "port_bdf.json")
-                    if os.path.isfile(cand):
-                        preset = cand
+                try:
+                    from comm.port_bdf_snapshot import find_port_bdf_for_reuse
+                    preset = find_port_bdf_for_reuse(
+                        str(Path(args.log_dir) / "port_bdf.json"),
+                    ) or ""
+                except Exception:
+                    preset = ""
             switch_port_map = None
             if preset and os.path.isfile(preset):
                 try:
@@ -287,8 +289,13 @@ def main():
                     )
             if switch_serial is not None:
                 try:
-                    # 参考 server_sanitytest resolve_uart_map：diagnostics -uart … devinfo（不依赖 MEP）
-                    mapped = switch_serial.resolve_map(diag_path)
+                    # 同 boot 已有 uart_map → 复用；否则 diagnostics -uart … devinfo
+                    mapped = switch_serial.resolve_map(
+                        diag_path,
+                        uart_map_json=str(
+                            getattr(args, "uart_map_json", "") or ""
+                        ).strip() or None,
+                    )
                     uart_json = Path(args.log_dir) / "uart_switch_map.json"
                     payload = getattr(switch_serial, "uart_payload", None) or {
                         "by_switch_id": {str(k): v for k, v in mapped.items()},
@@ -298,6 +305,15 @@ def main():
                         + "\n",
                         encoding="utf-8",
                     )
+                    # Also drop uart_map.json so later same-boot steps can find it.
+                    try:
+                        from comm.uart_map_snapshot import save_uart_map, publish_uart_map
+                        saved = save_uart_map(payload, str(args.log_dir), logger=logger)
+                        wf = str(os.environ.get("WORKFLOW_RUN_DIR") or "").strip()
+                        if saved and wf:
+                            publish_uart_map(saved, wf, logger=logger)
+                    except Exception as e:
+                        logger.warning("uart_map snapshot save skipped: %s", e)
                     logger.info(
                         "UART↔Switch 映射已写入: %s by_sid=%s ports=%s",
                         uart_json, mapped,

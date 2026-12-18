@@ -839,9 +839,11 @@ def _auto_map_uart_pairs(logger, ip, username, password, images, diag_bin, cmd_t
     switch_count = len(rows or [])
     logger.info("[flash] switch inventory count=%s", switch_count)
 
+    # Same-boot uart_map from reboot / switchinfo gate → skip a second full probe.
     uart_sw0, uart_sw1, uart_sw2, uart_sw3, detail = resolve_uart_map(
         logger, ip, username, password, connect_timeout=30, diag_tool_name=diag_bin,
         uart1=None, uart2=None, uart3=None, uart4=None, cmd_timeout=cmd_timeout,
+        prefer_snapshot=True,
     )
     if (detail or {}).get("fallback") or (detail or {}).get("skipped"):
         raise RuntimeError("uart auto-map failed: %s" % detail)

@@ -448,17 +448,65 @@ class SwitchSerial:
         if self.logger:
             self.logger.log(level, msg, *args)
 
+    def apply_uart_payload(self, payload: Dict[str, Any]) -> Dict[int, str]:
+        """Load a reused uart_map.json payload without re-probing tty devices."""
+        payload = dict(payload or {})
+        by_id: Dict[int, str] = {}
+        for k, v in (payload.get("by_switch_id") or {}).items():
+            try:
+                port = str(v or "").strip()
+                if port:
+                    by_id[int(k)] = port
+            except (TypeError, ValueError):
+                continue
+        self.by_switch_id = by_id
+        self.uart_payload = payload
+        self._ok_ports = []
+        for p in payload.get("probes") or []:
+            if isinstance(p, dict) and p.get("ok") and p.get("port"):
+                port = str(p["port"]).strip()
+                if port and port not in self._ok_ports:
+                    self._ok_ports.append(port)
+        if not self._ok_ports:
+            for tty in by_id.values():
+                if tty and tty not in self._ok_ports:
+                    self._ok_ports.append(tty)
+        self._resolved = bool(by_id or self._ok_ports)
+        self._log(
+            logging.INFO,
+            "UART reuse by_switch_id=%s ports=%s",
+            by_id, self._ok_ports,
+        )
+        return dict(by_id)
+
     def resolve_map(
         self,
         diag: Union[str, Path],
         *,
         candidates: Optional[List[str]] = None,
         timeout: float = 30.0,
+        uart_map_json: Optional[str] = None,
+        prefer_snapshot: bool = True,
     ) -> Dict[int, str]:
         """扫串口 + diagnostics -uart devinfo，填充 by_switch_id。
 
         参考 server_sanitytest/comm/resolve_uart_map.py。
+        prefer_snapshot：同 boot 已有 uart_map.json 则复用（reboot 后快照会被清掉）。
         """
+        if prefer_snapshot or uart_map_json:
+            try:
+                from comm.uart_map_snapshot import (
+                    find_uart_map_for_reuse, load_uart_map, uart_map_usable,
+                )
+                snap = str(uart_map_json or "").strip() or find_uart_map_for_reuse()
+                if snap:
+                    data = load_uart_map(snap)
+                    if uart_map_usable(data):
+                        self._log(logging.INFO, "UART 复用快照: %s", snap)
+                        return self.apply_uart_payload(data or {})
+            except Exception as e:
+                self._log(logging.WARNING, "UART 快照复用失败，改为现场探测: %s", e)
+
         diag_p = Path(diag)
         if not diag_p.is_file():
             raise FileNotFoundError("diagnostics 不存在: %s" % diag_p)
