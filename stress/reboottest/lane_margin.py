@@ -47,26 +47,33 @@ def _emit_child_line(logger, line: str) -> None:
         logger.info("[lane-margin] %s", text)
 
 
-def _log_console_result(logger, out_dir: str) -> None:
-    """Ensure console_result overview lands in reboottest log (stdout may be lost)."""
+def _log_console_result(logger, out_dir: str, *, streamed_table: bool) -> None:
+    """After stream: only a one-line summary (avoid reprinting the full table).
+
+    Full ``console_result.txt`` is already on disk; if streaming missed the
+    table block, dump the file once as fallback.
+    """
+    summary = os.path.join(out_dir, "summary.json")
+    if os.path.isfile(summary):
+        try:
+            import json
+            with open(summary, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            overview = data.get("overview") or {}
+            logger.info(
+                "[lane-margin] summary result=%s ports=%s pass=%s fail=%s  file=%s",
+                overview.get("result") or data.get("result"),
+                overview.get("ports_total"),
+                overview.get("ports_pass"),
+                overview.get("ports_fail"),
+                os.path.join(out_dir, "console_result.txt"),
+            )
+        except Exception as e:
+            logger.warning("[lane-margin] read summary.json failed: %s", e)
+    if streamed_table:
+        return
     path = os.path.join(out_dir, "console_result.txt")
     if not os.path.isfile(path):
-        summary = os.path.join(out_dir, "summary.json")
-        if os.path.isfile(summary):
-            try:
-                import json
-                with open(summary, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                overview = data.get("overview") or {}
-                logger.info(
-                    "[lane-margin] summary result=%s ports=%s pass=%s fail=%s",
-                    overview.get("result") or data.get("result"),
-                    overview.get("ports_total"),
-                    overview.get("ports_pass"),
-                    overview.get("ports_fail"),
-                )
-            except Exception as e:
-                logger.warning("[lane-margin] read summary.json failed: %s", e)
         return
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -76,7 +83,7 @@ def _log_console_result(logger, out_dir: str) -> None:
         return
     if not text.strip():
         return
-    logger.info("[lane-margin] ----- console_result begin -----")
+    logger.info("[lane-margin] ----- console_result begin (stream missed) -----")
     for line in text.splitlines():
         logger.info("[lane-margin] %s", line)
     logger.info("[lane-margin] ----- console_result end -----")
@@ -138,6 +145,7 @@ def collect_lane_margin(
         logger.info("[lane-margin] cmd: %s", " ".join(redacted))
 
     hard_timeout = max(1800, int(timeout or 40) * 60)
+    streamed_table = False
     try:
         # Stream child output into reboot logger (platform UI often only tails
         # reboottest_*.log; bare subprocess.run hid the margin table).
@@ -164,12 +172,16 @@ def collect_lane_margin(
                 return 124
             line = proc.stdout.readline()
             if line:
+                if "LANE_MARGIN_BEGIN" in line or "LANE_MARGIN_END" in line:
+                    streamed_table = True
                 if logger:
                     _emit_child_line(logger, line)
                 continue
             if proc.poll() is not None:
                 # drain remainder
                 for rest in proc.stdout:
+                    if "LANE_MARGIN_BEGIN" in rest or "LANE_MARGIN_END" in rest:
+                        streamed_table = True
                     if logger:
                         _emit_child_line(logger, rest)
                 break
@@ -181,8 +193,8 @@ def collect_lane_margin(
         return 255
 
     if logger:
-        # Always dump console_result into reboot log (authoritative human table).
-        _log_console_result(logger, out_dir)
+        # Stream already has the table; only reprint file if stream missed it.
+        _log_console_result(logger, out_dir, streamed_table=streamed_table)
         if rc == 0:
             logger.info("[lane-margin] done rc=0 dir=%s", out_dir)
         else:
