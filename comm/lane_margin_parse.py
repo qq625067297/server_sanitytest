@@ -19,6 +19,7 @@ __all__ = [
     "judge_lane",
     "margin_sides_ok",
     "parse_lm_output",
+    "serial_help_has_lm",
     "parse_pair",
     "parse_rxm_output",
     "parse_rxm_rows",
@@ -283,6 +284,32 @@ def parse_lm_output(
         "fail_count": sum(1 for L in lanes if L.get("result") != "pass"),
         "raw_tail": clean[-2000:],
     }
+
+
+def serial_help_has_lm(text: str) -> Optional[bool]:
+    """Parse Switch CLI ``help`` output for an ``lm`` command.
+
+    Returns:
+      True  — help lists ``lm`` (word / command-style line)
+      False — help looks usable but no ``lm``
+      None  — empty / inconclusive (do not force in-band)
+    """
+    clean = (text or "").replace("\x00", "")
+    if not clean.strip():
+        return None
+    low = clean.lower()
+    # Typical: "lm", "  lm  <stid> ...", "lm - lane margin"
+    if re.search(r"(?m)^\s*lm\b", clean, re.I):
+        return True
+    if re.search(r"\blm\b", low) and (
+        "lane" in low or "margin" in low or "command" in low or "cmd" in low
+    ):
+        return True
+    # Help returned something (prompt/commands) but no lm token.
+    if "cmd>" in low or "help" in low or re.search(r"(?m)^\s*\w+\b", clean):
+        if not re.search(r"\blm\b", low):
+            return False
+    return None
 
 
 def recs_for_port(ptype: str, args: argparse.Namespace) -> List[int]:

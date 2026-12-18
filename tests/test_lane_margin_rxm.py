@@ -15,6 +15,7 @@ from comm.lane_margin_test import (
     port_skip_reason,
     recs_for_port,
     select_targets,
+    serial_help_has_lm,
 )
 
 
@@ -109,6 +110,20 @@ class TargetFilterTest(unittest.TestCase):
         args = Namespace(rec=None, rec_usp=6, rec_dsp=1)
         self.assertEqual(recs_for_port("F-USP", args), [6])
         self.assertEqual(recs_for_port("F-DSP", args), [1])
+
+
+class SerialHelpLmProbeTest(unittest.TestCase):
+    def test_help_lists_lm(self):
+        text = "cmd>\nhelp\n  aer\n  lm <stid> <portid> <rec>  - lane margin\n  pvt\ncmd>"
+        self.assertTrue(serial_help_has_lm(text))
+
+    def test_help_without_lm(self):
+        text = "cmd>\nhelp\n  aer all\n  pvt getall\n  ltssm_s\ncmd>"
+        self.assertFalse(serial_help_has_lm(text))
+
+    def test_empty_inconclusive(self):
+        self.assertIsNone(serial_help_has_lm(""))
+        self.assertIsNone(serial_help_has_lm("   "))
 
 
 class CountOptionTest(unittest.TestCase):

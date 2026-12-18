@@ -6,7 +6,8 @@
   1. diagnostics --list / port all 获取 station、port、LinkSpeed
   2. 仅测链路 UP 且协商 Gen4/Gen5 的端口；linkdown / 其它 Gen 直接跳过（无法做 lane margin）
      NVIDIA GPU 默认锁频后再测
-  3. 有串口：resolve_uart_map 绑定 /dev/ttyUSB*，串口执行 ``lm <stid> <portid> <rec>``
+  3. 有串口：resolve_uart_map 绑定 /dev/ttyUSB*；先 ``help`` 探是否有 lm，再执行
+     ``lm <stid> <portid> <rec>``（无 lm 则该片改带内 rxm）
   4. 没有串口（或 UART 映射为空）：带内 ``diagnostics -i N rxm -s <stn> -p <port> -l 0xff -r <rec>``
      USP/F-USP 默认 rec=6，DSP/F-DSP/Fab 默认 rec=1
   5. 某 Switch 串口若回 ``input cmd not support``：仅该片改带内 rxm；有带内任务时默认串行
@@ -725,6 +726,55 @@ def _pick_uart_for_switch(
     return _pick(sw, uart_payload, used_ports)
 
 
+def probe_serial_lm_via_help(
+    uart: str,
+    board: str,
+    serial_py: str,
+    save_path: str,
+    logger: logging.Logger,
+    timeout: int = 12,
+) -> Optional[bool]:
+    """Ask Switch CLI ``help`` whether ``lm`` exists (fast vs full lm probe).
+
+    Returns True/False/None — see ``serial_help_has_lm``.
+    """
+    attempt_timeout = max(8, int(timeout or 12))
+    with _uart_lock(uart):
+        if os.path.isfile(save_path):
+            try:
+                os.remove(save_path)
+            except Exception:
+                pass
+        argv = [
+            "python3", serial_py,
+            "--timeout", str(int(attempt_timeout)),
+            "--early-exit",
+            "--save", save_path,
+            uart, board, "help",
+        ]
+        logger.info(
+            "[%s] probe serial lm via help (timeout=%ss) uart=%s",
+            board, attempt_timeout, uart,
+        )
+        rc, out, err = run_local(argv, timeout=float(attempt_timeout) + 20)
+        raw = ""
+        if os.path.isfile(save_path):
+            with open(save_path, "rb") as f:
+                raw = f.read().decode(errors="ignore").replace("\x00", "")
+        text = raw or (out + "\n" + err)
+        hit = serial_help_has_lm(text)
+        if hit is True:
+            logger.info("[%s] help lists lm → keep serial", board)
+        elif hit is False:
+            logger.warning("[%s] help has no lm → in-band rxm", board)
+        else:
+            logger.warning(
+                "[%s] help probe inconclusive rc=%s; keep serial (collect will decide)",
+                board, rc,
+            )
+        return hit
+
+
 def run_lm_serial(
     uart: str,
     board: str,
@@ -1319,29 +1369,25 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
             write_reports(out_dir, summary, port_rows, logger)
             return 1 if overall_fail else 0
 
-        # 逐片探测串口 lm：不支持则仅该 Switch 改带内（其它片仍可走串口）。
-        probe_timeout = min(40, int(getattr(args, "timeout", 40) or 40))
+        # 逐 UART 用 help 探 lm（秒级）；勿再跑完整 lm（每片可达数十秒）。
+        help_by_uart: Dict[str, Optional[bool]] = {}
         for j in jobs:
             if j.get("inband") or not j.get("uart") or not j.get("targets"):
                 continue
-            t0 = j["targets"][0]
-            recs0 = recs_for_port(t0["type"], args)
-            rec0 = int(recs0[0]) if recs0 else 1
-            probe_path = os.path.join(
-                out_dir, "raw",
-                "lm_probe_idx%s_sid%s.txt" % (j.get("index"), j.get("switch_id")),
-            )
-            os.makedirs(os.path.dirname(probe_path), exist_ok=True)
-            _rc, probe_txt = run_lm_serial(
-                j["uart"], j["board"],
-                int(t0["stn"]), int(t0["portid"]), rec0,
-                serial_py, probe_timeout, probe_path, logger, retries=1,
-            )
-            if parse_lm_output(probe_txt).get("unsupported"):
-                logger.warning(
-                    "[%s] serial lm unsupported; this switch -> in-band rxm",
-                    j.get("board"),
+            uart = str(j.get("uart") or "")
+            if uart in help_by_uart:
+                hit = help_by_uart[uart]
+            else:
+                probe_path = os.path.join(
+                    out_dir, "raw",
+                    "lm_help_%s.txt" % re.sub(r"[^\w.-]+", "_", uart),
                 )
+                os.makedirs(os.path.dirname(probe_path), exist_ok=True)
+                hit = probe_serial_lm_via_help(
+                    uart, j["board"], serial_py, probe_path, logger, timeout=12,
+                )
+                help_by_uart[uart] = hit
+            if hit is False:
                 j["inband"] = True
                 sid = str(j.get("switch_id"))
                 for sw in summary.get("switches") or []:
