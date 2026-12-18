@@ -11,9 +11,11 @@ from flash_fw.inband_flash import (
     parse_fw_version,
     parse_release_stamp,
     pick_latest_svn_rel,
+    prepare_inband_package,
     read_version_from_fw_bin,
     version_str,
 )
+from flash_fw.fw_image_select import _select_fw_images
 
 
 class InbandFwImageTest(unittest.TestCase):
@@ -101,6 +103,43 @@ class InbandFwImageTest(unittest.TestCase):
                 fh.write(b"yunduv.01.00.53.21.c2389.260726\x00")
                 fh.write(b" " * 0x1000)  # noise at all_image offset
             self.assertEqual(_read_version_from_image_local(path), "01.00.53.21")
+
+    def test_prepare_inband_accepts_bare_bin(self):
+        log = logging.getLogger("inband-bin")
+        with tempfile.TemporaryDirectory() as root:
+            src = os.path.join(root, "fw_image.bin")
+            with open(src, "wb") as fh:
+                fh.write(b"yunduv.01.00.72.01.c66106.261207\x00")
+            run_dir = os.path.join(root, "run")
+            os.makedirs(run_dir)
+            fw, ver_s, ver = prepare_inband_package(
+                log, src, run_dir=run_dir, label="new",
+            )
+            self.assertEqual(ver_s, "01.00.72.01")
+            self.assertEqual(ver, (1, 0, 72, 1))
+            self.assertTrue(os.path.isfile(fw))
+            self.assertTrue(fw.endswith("fw_image.bin"))
+
+
+class SelectFwImagesTest(unittest.TestCase):
+    def test_single_all_image_keeps_regardless_of_cfg_arg(self):
+        log = logging.getLogger("cfg-select")
+        # Unified multi-cfg package: one all_image.bin (name may contain multi-cfg).
+        path = (
+            "/tmp/V104_afevalue1-huazhi-single_usp-multi-cfg-01.00.67/"
+            "all_image.bin"
+        )
+        out = _select_fw_images(log, [path], cfg="cfg2")
+        self.assertEqual(out, [path])
+
+    def test_multi_cfg_still_filters(self):
+        log = logging.getLogger("cfg-select")
+        imgs = [
+            "/pkg/cfg0_board/all_image.bin",
+            "/pkg/cfg1_board/all_image.bin",
+        ]
+        out = _select_fw_images(log, imgs, cfg="cfg1")
+        self.assertEqual(out, [imgs[1]])
 
 
 if __name__ == "__main__":

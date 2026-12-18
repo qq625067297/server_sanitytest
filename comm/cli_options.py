@@ -134,7 +134,7 @@ def flash_options(git_or_svn_default=None):
         ),
         click.option(
             "--cfg", default="cfg1", show_default=True,
-            help="多配置机型选 cfgN（默认 cfg1，可 cfg0/cfg1/cfg2/…）；仅一种配置时忽略",
+            help="多配置机型选 cfgN（默认 cfg1）。包内仅一个 all_image（含新版 unified multi-cfg）或仅一种 cfg 时忽略",
         ),
         click.option(
             "--release", default="release", show_default=True,
@@ -146,13 +146,26 @@ def flash_options(git_or_svn_default=None):
         ),
         click.option(
             "--fw-tar", default=None, type=str,
-            help="执行机本地固件压缩包(.tar.gz/.zip)。"
-                 "带内 flashfw_inband_main 不写时从 SVN 拉最新包当新版本",
+            help="执行机本地固件：压缩包(.tar.gz/.zip)或直接 .bin。"
+                 "带内一次烧录各 Switch 共用此镜像；不写时从 SVN 拉最新包。"
+                 "各片不同镜像时用 --fw-image-path1/2…",
         ),
-        click.option("--fw-image-path1", default=None, type=str, help="执行机 .bin/压缩包或 DUT 绝对路径 sw-0"),
-        click.option("--fw-image-path2", default=None, type=str, help="执行机 .bin/压缩包或 DUT 绝对路径 sw-1"),
-        click.option("--fw-image-path3", default=None, type=str, help="执行机 .bin/压缩包或 DUT 绝对路径 sw-2"),
-        click.option("--fw-image-path4", default=None, type=str, help="执行机 .bin/压缩包或 DUT 绝对路径 sw-3"),
+        click.option(
+            "--fw-image-path1", default=None, type=str,
+            help="sw-0/Index0：执行机 .bin/压缩包或 DUT 绝对路径（带内可覆盖共用 --fw-tar）",
+        ),
+        click.option(
+            "--fw-image-path2", default=None, type=str,
+            help="sw-1/Index1：同上",
+        ),
+        click.option(
+            "--fw-image-path3", default=None, type=str,
+            help="sw-2/Index2：同上",
+        ),
+        click.option(
+            "--fw-image-path4", default=None, type=str,
+            help="sw-3/Index3：同上",
+        ),
         click.option("--flash-timeout", type=int, default=1800, show_default=True, help="单路烧录超时秒数"),
         click.option(
             "--compile-timeout", type=int, default=None,
@@ -283,7 +296,7 @@ def flashfw_inband_cli():
             default="once",
             show_default=True,
             help="once=刷待测版本一次；cycle=新旧版本互刷。"
-                 "不写 --fw-tar 时新版本均从 SVN 拉最新包",
+                 "不写 --fw-tar/--fw-image-path* 时新版本从 SVN 拉最新包",
         ),
         click.option(
             "--cycles",

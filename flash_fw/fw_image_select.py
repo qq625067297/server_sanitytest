@@ -59,7 +59,9 @@ def _cfg_ids_in_path(path):
 def _select_fw_images(logger, images, cfg="cfg1"):
     """Pick all_image*.bin by --cfg; compatible with new/old layouts.
 
-    - Only one cfg (or no cfg token) in package → keep all images (no cfg filter).
+    - Exactly one ``all_image*.bin`` (unified multi-cfg / single-cfg) → keep it;
+      ignore path tokens and ``--cfg`` (后续 multi-config 只发一个 all_image).
+    - Only one cfg (or no cfg token) among paths → keep all images (no cfg filter).
     - Multiple cfgs (cfg0/cfg1/cfg2/…) → keep images matching --cfg (default cfg1).
     - encrypt skipped.
     """
@@ -69,6 +71,13 @@ def _select_fw_images(logger, images, cfg="cfg1"):
     ]
     if not images:
         return []
+    # Unified multi-cfg package: one all_image.bin at package root (see screenshot).
+    if len(images) == 1:
+        logger.info(
+            "[flash] single all_image (unified multi-cfg or single); keep %s",
+            images[0],
+        )
+        return images
     cfgs_seen = set()
     for f in images:
         cfgs_seen |= _cfg_ids_in_path(f)

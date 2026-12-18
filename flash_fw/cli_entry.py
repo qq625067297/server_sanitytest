@@ -100,7 +100,8 @@ def register(cli):
         """带内刷写：``dl fw`` + ``toggle fw`` → 重启检查 → 再重启；结束停在新版本。
 
         ``mode=once`` → SERVER_SYS_FUN_010；``mode=cycle`` → SERVER_SYS_FUN_011。
-        使用包内 ``fw_image*.bin``（两路 Switch 共用），不做 UART all_image 烧录。
+        默认各 Switch 共用同一 ``fw_image``：``--fw-tar`` 可为压缩包或直接 ``.bin``；
+        各片不同时用 ``--fw-image-path1/2/...``（对应 Index 0/1/…）。不做 UART all_image。
         """
         _ensure_host(host, username, password)
         ctx = click.get_current_context()
@@ -137,6 +138,8 @@ def register(cli):
             logger, host, username, password,
             mode=mode, cycles=cycles,
             fw_tar=fw_tar, old_fw_tar=old_fw_tar,
+            fw_image_path1=fw_image_path1, fw_image_path2=fw_image_path2,
+            fw_image_path3=fw_image_path3, fw_image_path4=fw_image_path4,
             git_or_svn=git_or_svn or "svn",
             projectname=projectname, platform=platform,
             cfg=cfg, release=release, config=config,

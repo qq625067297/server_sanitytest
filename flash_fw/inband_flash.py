@@ -164,6 +164,10 @@ def _extract_archive_to(logger, archive_path: str, extract_dir: str) -> str:
     return extract_dir
 
 
+def _is_fw_bin_path(path: str) -> bool:
+    return str(path or "").lower().endswith(".bin")
+
+
 def prepare_inband_package(
     logger,
     archive_path: str,
@@ -171,22 +175,63 @@ def prepare_inband_package(
     run_dir: str,
     label: str,
 ) -> Tuple[str, str, Tuple[int, int, int, int]]:
-    """Extract archive → verify md5 → return (local_fw_bin, version_str, version_tuple)."""
+    """Prepare local ``fw_image`` for in-band flash.
+
+    ``archive_path`` may be:
+    - a release archive (``.tar.gz`` / ``.zip`` …) → extract, pick ``fw_image*.bin``;
+    - a bare ``.bin`` (``fw_image*.bin`` / ``fw.bin`` / other) → use as shared image.
+    """
+    src = os.path.abspath(str(archive_path or ""))
+    if not src or not os.path.isfile(src):
+        raise FileNotFoundError("fw package/image not found: %s" % archive_path)
+
+    if _is_fw_bin_path(src):
+        # Same file for all switches; copy into run_dir so later rounds stay stable.
+        dest_dir = os.path.join(run_dir, "inband_%s" % label)
+        os.makedirs(dest_dir, exist_ok=True)
+        fw_bin = os.path.join(dest_dir, os.path.basename(src))
+        if os.path.abspath(src) != os.path.abspath(fw_bin):
+            shutil.copy2(src, fw_bin)
+        else:
+            fw_bin = src
+        ver_text = read_version_from_fw_bin(fw_bin)
+        ver = parse_fw_version(ver_text) or parse_fw_version(os.path.basename(src))
+        if not ver:
+            raise RuntimeError(
+                "cannot parse FW version from bin %s" % src
+            )
+        logger.info(
+            "[inband] bin %s → image=%s version=%s (shared all switches)",
+            src, fw_bin, version_str(ver),
+        )
+        return fw_bin, version_str(ver), ver
+
     extract_dir = os.path.join(run_dir, "inband_%s" % label)
-    _extract_archive_to(logger, archive_path, extract_dir)
+    _extract_archive_to(logger, src, extract_dir)
     fw_bin = find_fw_image_bin(extract_dir)
     ver_text = read_version_from_fw_bin(fw_bin)
-    ver = parse_fw_version(ver_text) or parse_fw_version(os.path.basename(archive_path))
+    ver = parse_fw_version(ver_text) or parse_fw_version(os.path.basename(src))
     if not ver:
         raise RuntimeError(
-            "cannot parse FW version from %s (image=%s)" % (archive_path, fw_bin)
+            "cannot parse FW version from %s (image=%s)" % (src, fw_bin)
         )
     logger.info(
         "[inband] package %s → image=%s version=%s stamp=%s",
-        archive_path, fw_bin, version_str(ver),
-        parse_release_stamp(os.path.basename(archive_path)),
+        src, fw_bin, version_str(ver),
+        parse_release_stamp(os.path.basename(src)),
     )
     return fw_bin, version_str(ver), ver
+
+
+def prepare_inband_path(
+    logger,
+    path: str,
+    *,
+    run_dir: str,
+    label: str,
+) -> Tuple[str, str, Tuple[int, int, int, int]]:
+    """Resolve one ``--fw-image-pathN`` / ``--fw-tar`` entry to a local fw bin."""
+    return prepare_inband_package(logger, path, run_dir=run_dir, label=label)
 
 
 def list_svn_archives(logger, platform: str, projectname: str, release: str) -> List[str]:
@@ -449,13 +494,19 @@ def inband_dl_and_toggle(
     indices: Sequence[int],
     remote_fw: str,
     flash_timeout: int,
+    remote_fw_by_index: Optional[dict] = None,
 ) -> None:
-    """``dl fw`` then ``toggle fw`` on each switch index."""
+    """``dl fw`` then ``toggle fw`` on each switch index.
+
+    ``remote_fw`` is the shared image; ``remote_fw_by_index`` may override per Index.
+    """
     timeout = max(300, int(flash_timeout or 1800))
+    by_idx = remote_fw_by_index or {}
     for idx in indices:
-        logger.info("[inband] dl fw index=%s image=%s", idx, remote_fw)
+        img = by_idx.get(int(idx), remote_fw)
+        logger.info("[inband] dl fw index=%s image=%s", idx, img)
         rc = remotecmd(
-            _diag_cmd(diag_bin, idx, "dl", "fw", remote_fw),
+            _diag_cmd(diag_bin, idx, "dl", "fw", img),
             logger, host, username, password,
             timeout=timeout, cmd_timeout=timeout,
         )
@@ -524,15 +575,34 @@ def flash_inband_round(
     flash_timeout: int,
     bmc_ip=None, bmc_user=None, bmc_pass=None,
     ssh_timeout=120, cmd_timeout=40, wait_os_timeout=900, post_wait=90,
+    local_fw_by_index: Optional[dict] = None,
 ) -> None:
-    """dl+toggle → reboot → check → reboot again."""
+    """dl+toggle → reboot → check → reboot again.
+
+    ``local_fw`` is the shared image (from ``--fw-tar``). Optional
+    ``local_fw_by_index`` (Index → local path) overrides per switch
+    (``--fw-image-path1`` → Index 0, path2 → Index 1, …).
+    """
+    by_local = {int(k): v for k, v in (local_fw_by_index or {}).items() if v}
     remote_fw = _upload_fw_to_dut(
         logger, host, username, password, local_fw, remote_dir,
     )
+    remote_by_idx = {}
+    for idx, loc in by_local.items():
+        if os.path.abspath(loc) == os.path.abspath(local_fw):
+            remote_by_idx[int(idx)] = remote_fw
+            continue
+        remote_by_idx[int(idx)] = _upload_fw_to_dut(
+            logger, host, username, password, loc, remote_dir,
+        )
+        logger.info(
+            "[inband] per-switch image index=%s ← %s", idx, loc,
+        )
     inband_dl_and_toggle(
         logger, host, username, password,
         diag_bin=diag_bin, indices=indices, remote_fw=remote_fw,
         flash_timeout=flash_timeout,
+        remote_fw_by_index=remote_by_idx or None,
     )
     _reboot_wait(
         logger, host, username, password,
@@ -541,10 +611,12 @@ def flash_inband_round(
         wait_os_timeout=wait_os_timeout, post_wait=post_wait,
         label="after toggle",
     )
-    _check_versions(
-        logger, host, username, password,
-        indices=indices, expect_ver=expect_ver, diag_bin=diag_bin, local_fw=local_fw,
-    )
+    for idx in indices:
+        loc = by_local.get(int(idx), local_fw)
+        _check_versions(
+            logger, host, username, password,
+            indices=[idx], expect_ver=expect_ver, diag_bin=diag_bin, local_fw=loc,
+        )
     _reboot_wait(
         logger, host, username, password,
         bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
@@ -575,6 +647,45 @@ def _switch_indices(logger, host, username, password, diag_bin: str, cmd_timeout
     return indices
 
 
+def _resolve_per_switch_bins(
+    logger,
+    *,
+    run_dir: str,
+    fw_image_paths: Sequence[Optional[str]],
+    shared_fw: Optional[str],
+    shared_ver: Optional[Tuple[int, int, int, int]],
+    label: str,
+) -> Tuple[Optional[str], Optional[str], Optional[Tuple[int, int, int, int]], dict]:
+    """Build Index→local bin from ``--fw-image-path1..4`` (pathN → Index N-1).
+
+    Returns ``(shared_fw, ver_s, ver, by_index)``. If only per-path images are
+    given (no ``--fw-tar``), the first resolved path becomes the shared fallback.
+    """
+    by_index = {}
+    first = None
+    first_ver_s = None
+    first_ver = None
+    for i, raw in enumerate(fw_image_paths or []):
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        fw_bin, ver_s, ver = prepare_inband_path(
+            logger, p, run_dir=run_dir, label="%s_sw%s" % (label, i),
+        )
+        by_index[i] = fw_bin
+        if first is None:
+            first, first_ver_s, first_ver = fw_bin, ver_s, ver
+        logger.info(
+            "[inband] fw-image-path%s → Index %s image=%s ver=%s",
+            i + 1, i, fw_bin, ver_s,
+        )
+    if shared_fw:
+        return shared_fw, version_str(shared_ver), shared_ver, by_index
+    if first is None:
+        return None, None, None, {}
+    return first, first_ver_s, first_ver, by_index
+
+
 def flashfw_inband_main(
     logger, host, username, password,
     *,
@@ -582,6 +693,10 @@ def flashfw_inband_main(
     cycles: int = 5,
     fw_tar=None,
     old_fw_tar=None,
+    fw_image_path1=None,
+    fw_image_path2=None,
+    fw_image_path3=None,
+    fw_image_path4=None,
     git_or_svn="svn",
     platform="yunxi",
     projectname="yunduv",
@@ -624,25 +739,45 @@ def flashfw_inband_main(
     diag_bin = resolve_diag_bin(diag_bin) or diag_bin
     remote_dir = os.path.dirname(str(diag_bin).rstrip("/")) or ("/home/%s" % pkg)
 
-    new_archive = resolve_new_archive(
+    path_args = (fw_image_path1, fw_image_path2, fw_image_path3, fw_image_path4)
+    has_paths = any(str(p or "").strip() for p in path_args)
+
+    new_fw = new_ver_s = new_ver = None
+    new_by_index = {}
+    new_archive = None
+    if fw_tar or not has_paths:
+        new_archive = resolve_new_archive(
+            logger,
+            fw_tar=fw_tar,
+            git_or_svn=git_or_svn,
+            platform=platform,
+            projectname=projectname,
+            release=release,
+            run_dir=run_dir,
+        )
+        new_fw, new_ver_s, new_ver = prepare_inband_package(
+            logger, new_archive, run_dir=run_dir, label="new",
+        )
+
+    new_fw, new_ver_s, new_ver, new_by_index = _resolve_per_switch_bins(
         logger,
-        fw_tar=fw_tar,
-        git_or_svn=git_or_svn,
-        platform=platform,
-        projectname=projectname,
-        release=release,
         run_dir=run_dir,
+        fw_image_paths=path_args,
+        shared_fw=new_fw,
+        shared_ver=new_ver,
+        label="new",
     )
-    new_fw, new_ver_s, new_ver = prepare_inband_package(
-        logger, new_archive, run_dir=run_dir, label="new",
-    )
+    if not new_fw or not new_ver:
+        raise RuntimeError(
+            "in-band needs --fw-tar (.bin/.tar.gz) and/or --fw-image-path1.."
+        )
 
     old_fw = old_ver_s = None
     if mode == "cycle":
         old_archive = resolve_old_archive(
             logger,
             new_ver=new_ver,
-            new_archive=new_archive,
+            new_archive=new_archive or new_fw,
             old_fw_tar=old_fw_tar,
             platform=platform,
             projectname=projectname,
@@ -662,7 +797,7 @@ def flashfw_inband_main(
         logger, host, username, password, diag_bin, cmd_timeout,
     )
 
-    def _round(local_fw, ver_s, tag):
+    def _round(local_fw, ver_s, tag, by_index=None):
         logger.info("==== inband round %s expect=%s ====", tag, ver_s)
         flash_inband_round(
             logger, host, username, password,
@@ -673,6 +808,7 @@ def flashfw_inband_main(
             bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
             ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
             wait_os_timeout=wait_os_timeout, post_wait=post_wait,
+            local_fw_by_index=by_index or None,
         )
         logger.info(
             "inband round %s expect=%s --------------------------------------- [Pass]",
@@ -681,21 +817,24 @@ def flashfw_inband_main(
 
     try:
         if mode == "once":
-            _round(new_fw, new_ver_s, "new")
+            _round(new_fw, new_ver_s, "new", by_index=new_by_index)
         else:
             # Start with older version (刷回低版本), then alternate; always finish on new.
             for i in range(cycles):
                 if i % 2 == 0:
                     _round(old_fw, old_ver_s, "cycle%s-old" % (i + 1))
                 else:
-                    _round(new_fw, new_ver_s, "cycle%s-new" % (i + 1))
+                    _round(
+                        new_fw, new_ver_s, "cycle%s-new" % (i + 1),
+                        by_index=new_by_index,
+                    )
             logger.info("[inband] ensure final version is new=%s", new_ver_s)
-            _round(new_fw, new_ver_s, "final-new")
+            _round(new_fw, new_ver_s, "final-new", by_index=new_by_index)
     except Exception as e:
         logger.error("[inband] failed: %s", e)
         try:
             logger.warning("[inband] attempt recover to new=%s", new_ver_s)
-            _round(new_fw, new_ver_s, "recover-new")
+            _round(new_fw, new_ver_s, "recover-new", by_index=new_by_index)
         except Exception as e2:
             logger.error("[inband] recover to new failed: %s", e2)
         return False
