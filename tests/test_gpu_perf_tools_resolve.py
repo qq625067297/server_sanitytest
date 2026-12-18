@@ -64,23 +64,26 @@ class GpuPerfToolsResolveTest(unittest.TestCase):
                 fh.write("#!/bin/sh\n")
             os.chmod(fake, 0o755)
 
-            orig_expand = gp._expand_tool_name
-            orig_search = gp.search_nvb
+            # resolve_tools 与 _expand_tool_name/search_nvb 同模块解析名字；
+            # 抽出到 tool_discovery 后须在该模块上打桩（run_gpu_perf 仅再导出）。
+            owner = sys.modules[gp.resolve_tools.__module__]
+            orig_expand = owner._expand_tool_name
+            orig_search = owner.search_nvb
 
             def _expand(configured, prefer="path"):
                 if configured in ("nvbandwidth", fake):
                     return fake
                 return orig_expand(configured, prefer=prefer)
 
-            gp._expand_tool_name = _expand
-            gp.search_nvb = lambda: (None, [])
+            owner._expand_tool_name = _expand
+            owner.search_nvb = lambda: (None, [])
             try:
                 cfg, out_path, written, amb = gp.resolve_tools(
                     {"nvbandwidth": ""}, path,
                 )
             finally:
-                gp._expand_tool_name = orig_expand
-                gp.search_nvb = orig_search
+                owner._expand_tool_name = orig_expand
+                owner.search_nvb = orig_search
 
             self.assertEqual(cfg["nvbandwidth"], fake)
             self.assertIn("nvbandwidth", written)
