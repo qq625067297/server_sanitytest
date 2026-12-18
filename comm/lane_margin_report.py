@@ -37,12 +37,22 @@ def format_lane_line(lane: Dict[str, Any]) -> str:
 
 
 def _port_kind(ptype: Any) -> str:
-    t = str(ptype or "").strip().upper()
-    if t == "USP":
+    """USP/DSP/Fab；``F-USP``→USP，``F-DSP``→DSP（与 ``lane_margin_ports.port_kind`` 一致）。"""
+    try:
+        from comm.lane_margin_ports import port_kind
+    except ImportError:
+        try:
+            from lane_margin_ports import port_kind  # type: ignore
+        except ImportError:
+            port_kind = None  # type: ignore
+    if port_kind is not None:
+        return port_kind(ptype)
+    t = str(ptype or "").strip().upper().replace("_", "-")
+    if t in ("USP", "F-USP", "FUSP"):
         return "USP"
-    if t == "DSP":
+    if t in ("DSP", "F-DSP", "FDSP"):
         return "DSP"
-    if t in ("FAB", "FABRIC"):
+    if t in ("FAB", "FABRIC", "F-FAB", "F-FABRIC"):
         return "Fab"
     return t or "UNK"
 

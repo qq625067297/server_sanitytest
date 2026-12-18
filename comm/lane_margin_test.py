@@ -8,7 +8,7 @@
      NVIDIA GPU 默认锁频后再测
   3. 有串口：resolve_uart_map 绑定 /dev/ttyUSB*，串口执行 ``lm <stid> <portid> <rec>``
   4. 没有串口（或 UART 映射为空）：带内 ``diagnostics -i N rxm -s <stn> -p <port> -l 0xff -r <rec>``
-     USP 默认 rec=6，DSP/Fab 默认 rec=1
+     USP/F-USP 默认 rec=6，DSP/F-DSP/Fab 默认 rec=1
   5. 某 Switch 串口若回 ``input cmd not support``：仅该片改带内 rxm；有带内任务时默认串行
   6. 串口 portid = port % modulus + 1；带内 rxm 直接用 diagnostics 的 station/port
   7. 判定：timing/voltage 0 轴上下裕量任一侧 < 阈值 → fail
@@ -894,9 +894,11 @@ def select_targets(
     linkdown、``- / Gen5``、Gen3 等一律不采集（硬件无法出有效 lane margin）。
     """
     include_types = include_types or {"DSP", "USP", "Fab"}
+    wanted = {_port_kind(x) for x in include_types}
     targets = []
     for p in ports:
-        if p.get("type") not in include_types:
+        kind = _port_kind(p.get("type"))
+        if kind not in wanted:
             continue
         if only_up and not link_is_up(p.get("state")):
             continue
@@ -910,7 +912,8 @@ def select_targets(
             "stn": stn,
             "port": port,
             "portid": portid,
-            "type": p["type"],
+            # F-USP→USP / F-DSP→DSP：后续 rec 与汇总按归一类型
+            "type": kind,
             "speed": p.get("speed"),
             "state": p.get("state"),
             "gen": nego,
@@ -1701,15 +1704,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--rec", nargs="+", type=int, default=None, choices=LM_REC_CHOICES,
-        help="强制所有端口使用相同 rec；默认不设，按类型：USP=--rec-usp，DSP/Fab=--rec-dsp",
+        help="强制所有端口使用相同 rec；默认：USP/F-USP=--rec-usp，DSP/F-DSP/Fab=--rec-dsp",
     )
     p.add_argument(
         "--rec-usp", type=int, default=6, choices=LM_REC_CHOICES,
-        help="USP 端口 lm rec_num，默认 6",
+        help="USP/F-USP 端口 lm rec_num，默认 6",
     )
     p.add_argument(
         "--rec-dsp", type=int, default=1, choices=LM_REC_CHOICES,
-        help="DSP/Fab 端口 lm rec_num，默认 1",
+        help="DSP/F-DSP/Fab 端口 lm rec_num，默认 1",
     )
     p.add_argument("--min-gen", type=int, default=MIN_GEN, help="最低协商 Gen，默认 4")
     p.add_argument(
@@ -1717,7 +1720,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="最高协商 Gen，默认 5（仅 Gen4/Gen5 可获取 lane margin）",
     )
     p.add_argument("--modulus", type=int, choices=(4, 8), default=None, help="强制 port%%mod；默认自动推断")
-    p.add_argument("--port-types", default="DSP,USP,Fab", help="参测端口类型，逗号分隔")
+    p.add_argument(
+        "--port-types", default="DSP,USP,Fab",
+        help="参测端口类型（逗号分隔）；F-USP 按 USP、F-DSP 按 DSP 纳入",
+    )
     p.add_argument("--stid", type=int, default=None, help="只测指定 station")
     p.add_argument("--port", type=int, default=None, help="只测指定 diagnostics port 号")
     p.add_argument("--no-lock-gpu", action="store_true", help="不锁 NVIDIA GPU 频率")

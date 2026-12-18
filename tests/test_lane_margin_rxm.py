@@ -2,14 +2,18 @@
 """In-band rxm table uses the same timing/voltage thresholds as serial lm."""
 import unittest
 
+from argparse import Namespace
+
 from comm.lane_margin_test import (
     _normalize_count,
+    _port_kind,
     build_parser,
     negotiated_gen,
     parse_diagnostics_list,
     parse_rxm_output,
     parse_rxm_rows,
     port_skip_reason,
+    recs_for_port,
     select_targets,
 )
 
@@ -85,6 +89,26 @@ class TargetFilterTest(unittest.TestCase):
         self.assertIn("gen3", (port_skip_reason(ports[2]) or "").lower())
         targets = select_targets(ports, modulus=4, min_gen=4, max_gen=5)
         self.assertEqual([(t["stn"], t["port"]) for t in targets], [(0, 0), (6, 25)])
+
+    def test_fabric_aliases_as_usp_dsp(self):
+        self.assertEqual(_port_kind("F-USP"), "USP")
+        self.assertEqual(_port_kind("F-DSP"), "DSP")
+        ports = [
+            {"stn": "0", "port": "0", "type": "F-USP", "speed": "Gen5 / Gen5", "state": "UP"},
+            {"stn": "1", "port": "4", "type": "F-DSP", "speed": "Gen5 / Gen5", "state": "UP"},
+            {"stn": "2", "port": "8", "type": "EP", "speed": "Gen5 / Gen5", "state": "UP"},
+        ]
+        self.assertIsNone(port_skip_reason(ports[0]))
+        self.assertIsNone(port_skip_reason(ports[1]))
+        self.assertIn("type=", port_skip_reason(ports[2]) or "")
+        targets = select_targets(ports, modulus=4, min_gen=4, max_gen=5)
+        self.assertEqual([(t["stn"], t["port"], t["type"]) for t in targets], [
+            (0, 0, "USP"),
+            (1, 4, "DSP"),
+        ])
+        args = Namespace(rec=None, rec_usp=6, rec_dsp=1)
+        self.assertEqual(recs_for_port("F-USP", args), [6])
+        self.assertEqual(recs_for_port("F-DSP", args), [1])
 
 
 class CountOptionTest(unittest.TestCase):

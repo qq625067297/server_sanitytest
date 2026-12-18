@@ -23,9 +23,9 @@ __all__ = [
     "negotiated_gen",
     "_SPEED_SIDES_RE",
     "link_is_up",
+    "port_kind",
     "port_skip_reason",
 ]
-
 MIN_GEN = 4
 GEN_RE = re.compile(r"Gen\s*(\d+)", re.I)
 
@@ -118,6 +118,21 @@ def link_is_up(state: Any) -> bool:
     return False
 
 
+def port_kind(ptype: Any) -> str:
+    """Normalize diagnostics Port Type for lm selection / rec / report.
+
+    Fabric aliases: ``F-USP`` → USP（用 ``--rec-usp``），``F-DSP`` → DSP（用 ``--rec-dsp``）。
+    """
+    t = str(ptype or "").strip().upper().replace("_", "-")
+    if t in ("USP", "F-USP", "FUSP"):
+        return "USP"
+    if t in ("DSP", "F-DSP", "FDSP"):
+        return "DSP"
+    if t in ("FAB", "FABRIC", "F-FAB", "F-FABRIC"):
+        return "Fab"
+    return t or "UNK"
+
+
 def port_skip_reason(
     port: Dict[str, Any],
     min_gen: int = MIN_GEN,
@@ -126,8 +141,10 @@ def port_skip_reason(
 ) -> Optional[str]:
     """不可测原因；返回 None 表示可采集。"""
     include_types = include_types or {"DSP", "USP", "Fab"}
+    wanted = {port_kind(x) for x in include_types}
     ptype = port.get("type")
-    if ptype not in include_types:
+    kind = port_kind(ptype)
+    if kind not in wanted:
         return "type=%s" % ptype
     if not link_is_up(port.get("state")):
         return "linkdown/state=%s" % (port.get("state") or "")

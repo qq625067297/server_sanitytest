@@ -286,9 +286,16 @@ def parse_lm_output(
 
 
 def recs_for_port(ptype: str, args: argparse.Namespace) -> List[int]:
-    """USP 默认 rec=6，DSP/Fab 默认 rec=1；``--rec`` 显式指定时对所有类型生效。"""
+    """USP/F-USP 默认 rec=6，DSP/F-DSP/Fab 默认 rec=1；``--rec`` 覆盖全部类型。"""
     if args.rec:
         return [int(x) for x in args.rec]
-    if str(ptype).upper() == "USP":
+    try:
+        from comm.lane_margin_ports import port_kind
+    except ImportError:
+        try:
+            from lane_margin_ports import port_kind  # type: ignore
+        except ImportError:
+            port_kind = lambda t: str(t or "").strip().upper()  # type: ignore
+    if port_kind(ptype) == "USP":
         return [int(args.rec_usp)]
     return [int(args.rec_dsp)]
