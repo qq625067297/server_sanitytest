@@ -1408,13 +1408,21 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
 # remote launcher
 # ---------------------------------------------------------------------------
 
+_SSH_ALIVE = [
+    "-o", "ConnectTimeout=15",
+    "-o", "ServerAliveInterval=15",
+    "-o", "ServerAliveCountMax=3",
+]
+
+
 def _ssh_base(args: argparse.Namespace) -> List[str]:
+    # ServerAlive：host 掉线约 45s 内结束 SSH，避免控制端无限 hang。
     return [
         "sshpass", "-p", args.password,
         "ssh",
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=15",
+        *_SSH_ALIVE,
         "%s@%s" % (args.user, args.host),
     ]
 
@@ -1425,9 +1433,10 @@ def _scp_to(args: argparse.Namespace, local: str, remote: str) -> None:
         "scp",
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
+        *_SSH_ALIVE,
         local, "%s@%s:%s" % (args.user, args.host, remote),
     ]
-    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
     if p.returncode != 0:
         raise RuntimeError("scp failed %s -> %s: %s" % (local, remote, p.stderr))
 
@@ -1632,38 +1641,44 @@ def _emit_dut_line(logger: logging.Logger, line: str) -> None:
         logger.info("[dut] %s", text)
 
 
+def _remote_stream_timeout(args: argparse.Namespace) -> int:
+    """Wall budget for SSH-wrapped DUT lm (covers retries + multi-port)."""
+    to = max(35, int(getattr(args, "timeout", DEFAULT_SERIAL_TIMEOUT) or DEFAULT_SERIAL_TIMEOUT))
+    # per-port ~ timeout+45; up to ~4 ports × 2 retries; parallel still waits on slowest.
+    return max(900, (to + 45) * 8 + 180)
+
+
 def _stream_remote_cmd(
     args: argparse.Namespace, remote_cmd: str, logger: logging.Logger,
 ) -> int:
-    """SSH 跑远端命令并逐行转发 stdout/stderr，避免本地只在结束时才看到进度。"""
-    import select
+    """SSH 跑远端命令并转发输出；带总超时 + ServerAlive，host 断开不会无限 hang。"""
+    try:
+        from comm.remote_run import stream_command
+    except ImportError:
+        from remote_run import stream_command  # type: ignore
 
-    proc = subprocess.Popen(
-        _ssh_base(args) + [remote_cmd],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
-    streams = [proc.stdout, proc.stderr]
-    while streams:
-        try:
-            ready, _, _ = select.select(streams, [], [], 1.0)
-        except (ValueError, InterruptedError):
-            break
-        for pipe in ready:
-            line = pipe.readline()
-            if line == "":
-                streams = [s for s in streams if s is not pipe]
-                continue
-            _emit_dut_line(logger, line)
-        if proc.poll() is not None and not ready:
-            # drain leftovers
-            for pipe in list(streams):
-                for line in pipe.readlines() or []:
-                    _emit_dut_line(logger, line)
-            break
-    return int(proc.wait())
+    overall = _remote_stream_timeout(args)
+    buf = {"line": ""}
+
+    def emit(chunk: str) -> None:
+        text = buf["line"] + (chunk or "")
+        parts = text.split("\n")
+        buf["line"] = parts.pop() if parts else ""
+        for part in parts:
+            _emit_dut_line(logger, part + "\n")
+
+    logger.info("remote stream timeout=%ss (host drop → ServerAlive ~45s)", overall)
+    try:
+        rc = stream_command(_ssh_base(args) + [remote_cmd], overall, emit)
+    except subprocess.TimeoutExpired:
+        logger.error(
+            "remote lane_margin timed out after %ss (DUT hang or host unreachable)",
+            overall,
+        )
+        rc = 124
+    if buf["line"]:
+        _emit_dut_line(logger, buf["line"])
+    return int(rc if rc is not None else 124)
 
 
 def build_parser() -> argparse.ArgumentParser:

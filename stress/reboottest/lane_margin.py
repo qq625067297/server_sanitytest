@@ -9,6 +9,7 @@ Collection failure is logged; it does not fail the reboot iteration.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -159,49 +160,75 @@ def collect_lane_margin(
             pass
         logger.info("[lane-margin] cmd: %s", " ".join(redacted))
 
-    hard_timeout = max(1800, int(timeout or 40) * 60)
+    # Wall budget: cover remote SSH + multi-port lm; do not use readline-only
+    # loops (host drop leaves SSH half-open and readline blocks forever).
+    to = max(35, int(timeout or 40))
+    hard_timeout = max(900, (to + 45) * 8 + 300)
     streamed_table = False
     try:
-        # Stream child output into reboot logger (platform UI often only tails
-        # reboottest_*.log; bare subprocess.run hid the margin table).
-        proc = subprocess.Popen(
-            cmd,
-            cwd=os.path.dirname(script) or ".",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            errors="replace",
-        )
-        deadline = time.time() + hard_timeout
-        assert proc.stdout is not None
-        while True:
-            if time.time() > deadline:
-                proc.kill()
+        from comm.remote_run import stream_command
+    except ImportError:
+        stream_command = None  # type: ignore
+
+    try:
+        if stream_command is not None:
+            line_buf = {"text": ""}
+
+            def _emit_chunk(chunk: str) -> None:
+                nonlocal streamed_table
+                text = line_buf["text"] + (chunk or "")
+                parts = text.split("\n")
+                line_buf["text"] = parts.pop() if parts else ""
+                for part in parts:
+                    line = part + "\n"
+                    if "LANE_MARGIN_BEGIN" in line or "LANE_MARGIN_END" in line:
+                        streamed_table = True
+                    if logger:
+                        _emit_child_line(logger, line)
+
+            if logger:
+                logger.info(
+                    "[lane-margin] stream timeout=%ss (host drop ends via ServerAlive/~budget)",
+                    hard_timeout,
+                )
+            try:
+                rc = int(stream_command(cmd, hard_timeout, _emit_chunk) or 0)
+            except subprocess.TimeoutExpired:
+                if logger:
+                    logger.error(
+                        "[lane-margin] timed out after %ss; dir=%s",
+                        hard_timeout, out_dir,
+                    )
+                return 124
+            if line_buf["text"] and logger:
+                _emit_child_line(logger, line_buf["text"])
+        else:
+            # Fallback without remote_run: still bound wait (no bare readline hang).
+            proc = subprocess.Popen(
+                cmd,
+                cwd=os.path.dirname(script) or ".",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            try:
+                out, _ = proc.communicate(timeout=hard_timeout)
+            except subprocess.TimeoutExpired:
                 try:
-                    proc.wait(timeout=10)
+                    os.killpg(proc.pid, signal.SIGKILL)
                 except Exception:
-                    pass
+                    proc.kill()
                 if logger:
                     logger.error("[lane-margin] timed out; dir=%s", out_dir)
                 return 124
-            line = proc.stdout.readline()
-            if line:
+            for line in (out or "").splitlines():
                 if "LANE_MARGIN_BEGIN" in line or "LANE_MARGIN_END" in line:
                     streamed_table = True
                 if logger:
                     _emit_child_line(logger, line)
-                continue
-            if proc.poll() is not None:
-                # drain remainder
-                for rest in proc.stdout:
-                    if "LANE_MARGIN_BEGIN" in rest or "LANE_MARGIN_END" in rest:
-                        streamed_table = True
-                    if logger:
-                        _emit_child_line(logger, rest)
-                break
-            time.sleep(0.05)
-        rc = int(proc.returncode if proc.returncode is not None else 0)
+            rc = int(proc.returncode if proc.returncode is not None else 0)
     except Exception as e:
         if logger:
             logger.error("[lane-margin] failed to launch: %s", e)
