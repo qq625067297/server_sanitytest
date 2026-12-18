@@ -21,10 +21,12 @@
 
 远端调试（默认 192.168.10.175）：
   python3 sanitytest.py lane_margin_main HOST USER PASS
+  python3 sanitytest.py lane_margin_main HOST USER PASS --count 5
   python3 comm/lane_margin_test.py --host 192.168.10.175 --user root --password 1
   bash scripts/run_lane_margin.sh HOST USER PASS
 
-reboot 压测内：``--lane-margin`` 每轮自动收集。
+``--count N``：独立入口重复测 N 次（默认 1；N>1 时结果在 ``iter_1..iter_N/``）。
+reboot 压测内：``--lane-margin`` 每轮自动收集（次数跟 reboot ``--count``）。
 外置 ``/autotest/lane_margin_test`` 为独立副本，与本文件互不影响。
 """
 from __future__ import annotations
@@ -1688,11 +1690,68 @@ def build_parser() -> argparse.ArgumentParser:
         "--jobs", type=int, default=4,
         help="并发时最大 Switch 数，默认 4（仅串口默认并发 / --parallel 时生效）",
     )
+    p.add_argument(
+        "--count", type=int, default=1,
+        help="重复测试次数，默认 1；>1 时结果写入 output/iter_1..iter_N/",
+    )
     return p
+
+
+def _normalize_count(raw: Any) -> int:
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return n if n >= 1 else 1
+
+
+def _run_once(args: argparse.Namespace, logger: logging.Logger, use_local: bool) -> int:
+    if use_local:
+        logger.info("mode=local")
+        return run_on_dut(args, logger)
+    logger.info("mode=remote host=%s", args.host)
+    return run_remote(args, logger)
+
+
+def _write_multi_round_summary(
+    parent_dir: str,
+    rounds: List[Dict[str, Any]],
+    logger: logging.Logger,
+) -> None:
+    """Parent-dir summary when ``--count`` > 1 (each round keeps its own summary.json)."""
+    n_ok = sum(1 for r in rounds if int(r.get("rc") or 0) == 0)
+    n_fail = len(rounds) - n_ok
+    payload = {
+        "count": len(rounds),
+        "rounds_pass": n_ok,
+        "rounds_fail": n_fail,
+        "result": "PASS" if n_fail == 0 and rounds else "FAIL",
+        "overview": {
+            "result": "PASS" if n_fail == 0 and rounds else "FAIL",
+            "rounds_total": len(rounds),
+            "rounds_pass": n_ok,
+            "rounds_fail": n_fail,
+        },
+        "rounds": rounds,
+        "run_dir": parent_dir,
+    }
+    path = os.path.join(parent_dir, "summary.json")
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        logger.info(
+            "multi-round summary  pass=%s/%s  %s",
+            n_ok, len(rounds), path,
+        )
+    except OSError as e:
+        logger.warning("write multi-round summary failed: %s", e)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    count = _normalize_count(getattr(args, "count", 1))
+    args.count = count
 
     # 先判定 local/remote，远程目录名带上 DUT IP
     use_local = bool(args.local) or (
@@ -1708,15 +1767,40 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.run_dir = run_dir
     args.output = run_dir
     logger = setup_logger(run_dir)
-    logger.info("lane_margin_test  run_dir=%s", run_dir)
+    logger.info("lane_margin_test  run_dir=%s  count=%s", run_dir, count)
 
-    # 默认：在开发机上对 175 做远端调试；DUT 上显式 --local
-    if use_local:
-        logger.info("mode=local")
-        return run_on_dut(args, logger)
+    # 默认 1 次：结果仍直接落在 run_dir（不套 iter_1，兼容旧路径）
+    if count == 1:
+        return _run_once(args, logger, use_local)
 
-    logger.info("mode=remote host=%s", args.host)
-    return run_remote(args, logger)
+    import copy
+
+    rounds: List[Dict[str, Any]] = []
+    worst_rc = 0
+    for i in range(1, count + 1):
+        iter_dir = os.path.join(run_dir, "iter_%d" % i)
+        os.makedirs(os.path.join(iter_dir, "raw"), exist_ok=True)
+        iter_args = copy.copy(args)
+        iter_args.count = 1
+        iter_args.output = iter_dir
+        iter_args.run_dir = iter_dir
+        iter_logger = setup_logger(iter_dir)
+        logger.info("===== lane_margin round %s/%s  dir=%s =====", i, count, iter_dir)
+        rc = int(_run_once(iter_args, iter_logger, use_local) or 0)
+        rounds.append({"iter": i, "rc": rc, "dir": iter_dir})
+        if rc != 0 and worst_rc == 0:
+            worst_rc = rc
+        logger.info("===== lane_margin round %s/%s done rc=%s =====", i, count, rc)
+
+    _write_multi_round_summary(run_dir, rounds, logger)
+    logger.info(
+        "lane_margin_test multi-round done  pass=%s/%s  worst_rc=%s  dir=%s",
+        sum(1 for r in rounds if r["rc"] == 0),
+        count,
+        worst_rc,
+        run_dir,
+    )
+    return worst_rc
 
 
 if __name__ == "__main__":

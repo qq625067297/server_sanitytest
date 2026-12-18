@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 
 def resolve_lane_margin_script():
@@ -30,6 +31,57 @@ def resolve_lane_margin_script():
     return None
 
 
+def _emit_child_line(logger, line: str) -> None:
+    """Forward one child stdout/stderr line into reboottest log."""
+    text = (line or "").rstrip("\n")
+    if not text:
+        return
+    # Drop nested timestamp/level from lane_margin logger lines when present.
+    try:
+        from comm.ssh import unwrap_remote_log_line
+    except ImportError:
+        unwrap_remote_log_line = None  # type: ignore
+    if unwrap_remote_log_line is not None:
+        text = unwrap_remote_log_line(text) or text
+    if text:
+        logger.info("[lane-margin] %s", text)
+
+
+def _log_console_result(logger, out_dir: str) -> None:
+    """Ensure console_result overview lands in reboottest log (stdout may be lost)."""
+    path = os.path.join(out_dir, "console_result.txt")
+    if not os.path.isfile(path):
+        summary = os.path.join(out_dir, "summary.json")
+        if os.path.isfile(summary):
+            try:
+                import json
+                with open(summary, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                overview = data.get("overview") or {}
+                logger.info(
+                    "[lane-margin] summary result=%s ports=%s pass=%s fail=%s",
+                    overview.get("result") or data.get("result"),
+                    overview.get("ports_total"),
+                    overview.get("ports_pass"),
+                    overview.get("ports_fail"),
+                )
+            except Exception as e:
+                logger.warning("[lane-margin] read summary.json failed: %s", e)
+        return
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as e:
+        logger.warning("[lane-margin] read console_result failed: %s", e)
+        return
+    if not text.strip():
+        return
+    logger.info("[lane-margin] ----- console_result begin -----")
+    for line in text.splitlines():
+        logger.info("[lane-margin] %s", line)
+    logger.info("[lane-margin] ----- console_result end -----")
+
+
 def collect_lane_margin(
     logger,
     host,
@@ -44,6 +96,10 @@ def collect_lane_margin(
 
     Returns process rc (0=ok). Missing tool → -1 and warning.
     ``timeout`` 默认 70：lm 常先 Please wait ~30s 再打 lane 表，40s 易 NO_DATA。
+
+    Child stdout/stderr is streamed into ``logger`` so reboottest_*.log shows
+    progress and the final margin table (``console_result`` also written under
+    ``out_dir``).
     """
     script = resolve_lane_margin_script()
     if not script:
@@ -55,8 +111,9 @@ def collect_lane_margin(
         return -1
 
     os.makedirs(out_dir, exist_ok=True)
+    # -u：管道下也行缓冲，进度/[dut] 才能实时进 reboot 日志，避免空等 10 分钟才刷一坨
     cmd = [
-        sys.executable, script,
+        sys.executable, "-u", script,
         "--host", str(host),
         "--user", str(username),
         "--password", str(password),
@@ -80,25 +137,52 @@ def collect_lane_margin(
             pass
         logger.info("[lane-margin] cmd: %s", " ".join(redacted))
 
+    hard_timeout = max(1800, int(timeout or 40) * 60)
     try:
-        # Long: many ports × ~30s; do not use short reboot cmd_timeout.
-        proc = subprocess.run(
+        # Stream child output into reboot logger (platform UI often only tails
+        # reboottest_*.log; bare subprocess.run hid the margin table).
+        proc = subprocess.Popen(
             cmd,
             cwd=os.path.dirname(script) or ".",
-            check=False,
-            timeout=max(1800, int(timeout or 40) * 60),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            errors="replace",
         )
-        rc = int(proc.returncode)
-    except subprocess.TimeoutExpired:
-        if logger:
-            logger.error("[lane-margin] timed out; dir=%s", out_dir)
-        return 124
+        deadline = time.time() + hard_timeout
+        assert proc.stdout is not None
+        while True:
+            if time.time() > deadline:
+                proc.kill()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    pass
+                if logger:
+                    logger.error("[lane-margin] timed out; dir=%s", out_dir)
+                return 124
+            line = proc.stdout.readline()
+            if line:
+                if logger:
+                    _emit_child_line(logger, line)
+                continue
+            if proc.poll() is not None:
+                # drain remainder
+                for rest in proc.stdout:
+                    if logger:
+                        _emit_child_line(logger, rest)
+                break
+            time.sleep(0.05)
+        rc = int(proc.returncode if proc.returncode is not None else 0)
     except Exception as e:
         if logger:
             logger.error("[lane-margin] failed to launch: %s", e)
         return 255
 
     if logger:
+        # Always dump console_result into reboot log (authoritative human table).
+        _log_console_result(logger, out_dir)
         if rc == 0:
             logger.info("[lane-margin] done rc=0 dir=%s", out_dir)
         else:

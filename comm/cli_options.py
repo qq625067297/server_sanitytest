@@ -336,6 +336,10 @@ def lane_margin_cli():
             help="lm 串口单次超时秒（建议 >=35）",
         ),
         click.option(
+            "--count", type=int, default=1, show_default=True,
+            help="独立 lane margin 测试次数；>1 时结果落在当次目录 iter_1..iter_N/",
+        ),
+        click.option(
             "--output", default=None,
             help="结果目录（默认 artifacts/logs/lane_margin/lane_margin[_<ip>]_<stamp>/）",
         ),

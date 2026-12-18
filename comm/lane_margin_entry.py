@@ -13,13 +13,14 @@ def register(cli):
     @cli.command("lane_margin_main")
     @lane_margin_cli()
     def lane_margin_main(
-        host, username, password, tool, local, timeout, output,
+        host, username, password, tool, local, timeout, count, output,
         parallel, stid, port,
     ):
         """独立跑 PCIe lane margin（工程内 comm/lane_margin_test.py）。
 
         ``--tool`` 与 reboot/flashfw 相同；远端会先上传/解压该 diagnostics，
         再固定用 ``/home/<pkg>/diagnostics``，不自动挑选其它版本。
+        ``--count`` 指定重复次数（默认 1；>1 时子目录 ``iter_N/``）。
         """
         from comm.lane_margin_test import main as lm_main
         from stress.reboottest.remote_checks import resolve_diag_bin
@@ -93,6 +94,13 @@ def register(cli):
 
         if timeout is not None:
             argv.extend(["--timeout", str(int(timeout))])
+        try:
+            n = int(count) if count is not None else 1
+        except (TypeError, ValueError):
+            n = 1
+        if n < 1:
+            n = 1
+        argv.extend(["--count", str(n)])
         if parallel is True:
             argv.append("--parallel")
         elif parallel is False:
@@ -108,7 +116,7 @@ def register(cli):
             argv.extend(["--port-bdf-json", snap])
             logger.info("lane margin reuses port↔bdf %s", snap)
 
-        logger.info("lane_margin_main run_dir=%s", out_dir)
+        logger.info("lane_margin_main run_dir=%s count=%s", out_dir, n)
         try:
             rc = int(lm_main(argv) or 0)
         except SystemExit as e:
@@ -122,6 +130,7 @@ def register(cli):
         summary_path = os.path.join(out_dir, "summary.json")
         console_path = os.path.join(out_dir, "console_result.txt")
         overview = ""
+        rounds_line = "count: %s" % n
         if os.path.isfile(summary_path):
             try:
                 import json
@@ -132,6 +141,10 @@ def register(cli):
                     or data.get("result")
                     or ""
                 )
+                rounds = data.get("rounds")
+                if isinstance(rounds, list) and rounds:
+                    ok = sum(1 for r in rounds if int(r.get("rc") or 0) == 0)
+                    rounds_line = "count: %s  rounds_pass: %s/%s" % (n, ok, len(rounds))
             except Exception:
                 overview = ""
         passed = rc == 0
@@ -139,6 +152,7 @@ def register(cli):
             logger, "lane_margin_main", passed,
             lines=[
                 "host: %s" % (host or "local"),
+                rounds_line,
                 "rc: %s" % rc,
                 "summary: %s" % (overview or "n/a"),
                 "log: %s" % (get_log_dir(logger) or out_dir),

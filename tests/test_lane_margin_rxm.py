@@ -3,6 +3,8 @@
 import unittest
 
 from comm.lane_margin_test import (
+    _normalize_count,
+    build_parser,
     negotiated_gen,
     parse_diagnostics_list,
     parse_rxm_output,
@@ -83,6 +85,22 @@ class TargetFilterTest(unittest.TestCase):
         self.assertIn("gen3", (port_skip_reason(ports[2]) or "").lower())
         targets = select_targets(ports, modulus=4, min_gen=4, max_gen=5)
         self.assertEqual([(t["stn"], t["port"]) for t in targets], [(0, 0), (6, 25)])
+
+
+class CountOptionTest(unittest.TestCase):
+    def test_normalize_count(self):
+        self.assertEqual(_normalize_count(1), 1)
+        self.assertEqual(_normalize_count(5), 5)
+        self.assertEqual(_normalize_count(0), 1)
+        self.assertEqual(_normalize_count(-3), 1)
+        self.assertEqual(_normalize_count(None), 1)
+        self.assertEqual(_normalize_count("2"), 2)
+
+    def test_parser_default_count(self):
+        args = build_parser().parse_args([])
+        self.assertEqual(args.count, 1)
+        args = build_parser().parse_args(["--count", "3"])
+        self.assertEqual(args.count, 3)
 
 
 if __name__ == "__main__":
