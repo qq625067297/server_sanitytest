@@ -110,14 +110,7 @@ def register(cli):
             argv.extend(["--stid", str(int(stid))])
         if port is not None:
             argv.extend(["--port", str(int(port))])
-        try:
-            from comm.port_bdf_snapshot import find_port_bdf_for_reuse
-            snap = find_port_bdf_for_reuse(os.path.join(out_dir, "port_bdf.json"))
-        except Exception:
-            snap = None
-        if snap:
-            argv.extend(["--port-bdf-json", snap])
-            logger.info("lane margin reuses port↔bdf %s", snap)
+        # lm 口表用当次 port all，不传 port_bdf（避免 init 快照丢掉 crosslink fabric）。
         try:
             from comm.uart_map_snapshot import find_uart_map_for_reuse
             uart_snap = find_uart_map_for_reuse(os.path.join(out_dir, "uart_map.json"))

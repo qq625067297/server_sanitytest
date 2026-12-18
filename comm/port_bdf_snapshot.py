@@ -163,10 +163,14 @@ def ports_for_switch(payload: Optional[dict], switch_index: int) -> Optional[Lis
 
 
 def overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> List[Dict[str, str]]:
-    """Keep station/port/type from the snapshot. Speed and state come only from a fresh port all.
+    """Merge snapshot identity with a fresh ``port all``.
 
-    A port missing from the live table gets an empty state, so callers that
-    require UP will skip it instead of trusting the baseline link.
+    - Known ports: station/port from snapshot; speed/state from live.
+      Live ``F-USP``/``F-DSP`` overrides snapshot type (crosslink fabric).
+    - Live-only ports (e.g. fabric after crosslink): append with live fields.
+      Init-time port_bdf often lacks these; without append they never appear.
+
+    A snapshot port missing from live gets an empty state so UP-gated callers skip it.
     """
     live_by: Dict[int, dict] = {}
     for row in live_ports or []:
@@ -175,17 +179,38 @@ def overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> Lis
         except (TypeError, ValueError):
             continue
     out: List[Dict[str, str]] = []
+    seen = set()
     for row in identity_ports or []:
         try:
             port_n = int(row.get("port"))
         except (TypeError, ValueError):
             continue
+        seen.add(port_n)
         live = live_by.get(port_n) or {}
         stn = row.get("stn")
+        snap_type = str(row.get("type") or "")
+        live_type = str(live.get("type") or "")
+        # Crosslink 后类型会变成 F-USP/F-DSP；以现场为准。
+        use_type = live_type if live_type.upper().startswith("F-") else snap_type
+        if not use_type:
+            use_type = live_type or snap_type
         out.append({
             "stn": "" if stn is None else str(stn),
             "port": str(port_n),
-            "type": str(row.get("type") or ""),
+            "type": use_type,
+            "speed": str(live.get("speed") or ""),
+            "pbus": str(live.get("pbus") or ""),
+            "state": str(live.get("state") or ""),
+        })
+    for port_n in sorted(live_by.keys()):
+        if port_n in seen:
+            continue
+        live = live_by[port_n]
+        stn = live.get("stn")
+        out.append({
+            "stn": "" if stn is None else str(stn),
+            "port": str(port_n),
+            "type": str(live.get("type") or ""),
             "speed": str(live.get("speed") or ""),
             "pbus": str(live.get("pbus") or ""),
             "state": str(live.get("state") or ""),

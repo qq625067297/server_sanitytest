@@ -239,7 +239,35 @@ def _snapshot_ports(payload: Optional[dict], switch_index: int) -> Optional[List
 
 
 def _overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> List[Dict[str, str]]:
-    """Identity from the snapshot; speed and state only from the live port all."""
+    """Snapshot identity + live speed/state; append live-only ports (fabric after crosslink)."""
+    try:
+        from comm.port_bdf_snapshot import overlay_live_link as _shared
+    except ImportError:
+        try:
+            from port_bdf_snapshot import overlay_live_link as _shared  # type: ignore
+        except ImportError:
+            _shared = None  # type: ignore
+    if _shared is not None:
+        out = _shared(identity_ports, live_ports)
+        # Preserve lt_his_modulus from snapshot rows when present.
+        mod_by = {}
+        for row in identity_ports or []:
+            try:
+                port_n = int(row.get("port"))
+                mod = int(row.get("lt_his_modulus"))
+            except (TypeError, ValueError):
+                continue
+            if mod in (4, 8):
+                mod_by[port_n] = mod
+        for item in out:
+            try:
+                port_n = int(item.get("port"))
+            except (TypeError, ValueError):
+                continue
+            if port_n in mod_by:
+                item["lt_his_modulus"] = mod_by[port_n]
+        return out
+    # Minimal fallback if snapshot helper missing on DUT.
     live_by: Dict[int, dict] = {}
     for row in live_ports or []:
         try:
@@ -247,17 +275,22 @@ def _overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> Li
         except (TypeError, ValueError):
             continue
     out: List[Dict[str, str]] = []
+    seen = set()
     for row in identity_ports or []:
         try:
             port_n = int(row.get("port"))
         except (TypeError, ValueError):
             continue
+        seen.add(port_n)
         live = live_by.get(port_n) or {}
         stn = row.get("stn")
+        snap_type = str(row.get("type") or "")
+        live_type = str(live.get("type") or "")
+        use_type = live_type if live_type.upper().startswith("F-") else snap_type
         item = {
             "stn": "" if stn is None else str(stn),
             "port": str(port_n),
-            "type": str(row.get("type") or ""),
+            "type": use_type or live_type or snap_type,
             "speed": str(live.get("speed") or ""),
             "pbus": str(live.get("pbus") or ""),
             "state": str(live.get("state") or ""),
@@ -269,6 +302,19 @@ def _overlay_live_link(identity_ports: List[dict], live_ports: List[dict]) -> Li
         if mod in (4, 8):
             item["lt_his_modulus"] = mod
         out.append(item)
+    for port_n in sorted(live_by.keys()):
+        if port_n in seen:
+            continue
+        live = live_by[port_n]
+        stn = live.get("stn")
+        out.append({
+            "stn": "" if stn is None else str(stn),
+            "port": str(port_n),
+            "type": str(live.get("type") or ""),
+            "speed": str(live.get("speed") or ""),
+            "pbus": str(live.get("pbus") or ""),
+            "state": str(live.get("state") or ""),
+        })
     return out
 
 
@@ -1169,19 +1215,14 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
             "switches": [],
         }
 
-        # 身份（switch/station/port/type）用当次 port_bdf.json。速率和 UP/DOWN 仍读现场 port all。
-        # 本脚本会单独拷到 DUT 执行，这里不依赖控制器上的 comm 包。
-        frozen_payload = None
+        # lm/rxm 只认当次 port all（UP/速率/类型含 F-USP/F-DSP）。
+        # 不复用 port_bdf：init 快照常在 crosslink 前，会丢 fabric 口。
         snap = str(getattr(args, "port_bdf_json", "") or "").strip()
         if snap:
-            try:
-                frozen_payload = _read_port_bdf(snap)
-                if frozen_payload is None:
-                    raise ValueError("not a json object")
-                logger.info("port↔bdf identity from %s", snap)
-            except Exception as e:
-                logger.warning("port_bdf snapshot unreadable (%s); use live port all", e)
-                frozen_payload = None
+            logger.info(
+                "ignore --port-bdf-json for target select (lm uses live port all); snap=%s",
+                snap,
+            )
 
         # diagnostics 非并发安全：先串行建图，再按「不同 UART」并发跑 lm
         jobs: List[Dict[str, Any]] = []
@@ -1212,18 +1253,7 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
                 logger.info("Switch ID %s 无 UART，该片改用带内 rxm", sid)
                 inband = True
 
-            live_ports = get_switch_ports(diag, idx)
-            ports = live_ports
-            if frozen_payload is not None:
-                identity = _snapshot_ports(frozen_payload, idx)
-                if identity:
-                    ports = _overlay_live_link(identity, live_ports)
-                    logger.info(
-                        "[%s] station/port/type from snapshot; speed/state from live port all",
-                        board,
-                    )
-                else:
-                    logger.warning("[%s] snapshot has no switch %s; use live port all", board, idx)
+            ports = get_switch_ports(diag, idx)
             pairs = []
             for p in ports:
                 try:
@@ -1553,6 +1583,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
     )
     for name in (
         "serial_check.py", "resolve_uart_map.py", "uart_map_snapshot.py",
+        "port_bdf_snapshot.py",
         "lane_margin_test.py",
         "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",
     ):
@@ -1603,11 +1634,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         remote_args += ["--timing-threshold", str(args.timing_threshold)]
     if args.voltage_threshold is not None:
         remote_args += ["--voltage-threshold", str(args.voltage_threshold)]
-    snap = str(getattr(args, "port_bdf_json", "") or "").strip()
-    if snap and os.path.isfile(snap):
-        _scp_to(args, snap, "/home/port_bdf.json")
-        remote_args += ["--port-bdf-json", "/home/port_bdf.json"]
-        logger.info("uploaded port↔bdf snapshot -> /home/port_bdf.json")
+    # --port-bdf-json：兼容保留在 argv，但 DUT 侧选口只用 live port all，不必再上传。
     uart_snap = str(getattr(args, "uart_map_json", "") or "").strip()
     if uart_snap and os.path.isfile(uart_snap):
         _scp_to(args, uart_snap, "/home/uart_map.json")
@@ -1731,7 +1758,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", default="", help="结果目录")
     p.add_argument(
         "--port-bdf-json", default="",
-        help="当次 workflow 的 port_bdf.json。station/port/type 用这份，速率和状态仍读 port all",
+        help="兼容保留；lm 目标口只用当次 port all，不再按 port_bdf 身份筛选",
     )
     p.add_argument(
         "--uart-map-json", default="",

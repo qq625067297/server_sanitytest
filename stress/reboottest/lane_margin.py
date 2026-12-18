@@ -111,8 +111,8 @@ def collect_lane_margin(
     progress and the final margin table (``console_result`` also written under
     ``out_dir``).
 
-    Prefer ``port_bdf_json`` / ``uart_map_json`` from the same reboot run so DUT
-    does not rebuild maps.
+    Prefer ``uart_map_json`` from the same reboot run so DUT skips a second UART
+    probe. Port targets always come from live ``port all`` (not port_bdf).
     """
     script = resolve_lane_margin_script()
     if not script:
@@ -135,11 +135,9 @@ def collect_lane_margin(
     ]
     if diagnostics:
         cmd.extend(["--diagnostics", str(diagnostics)])
-    pb = str(port_bdf_json or "").strip()
-    if pb and os.path.isfile(pb):
-        cmd.extend(["--port-bdf-json", os.path.abspath(pb)])
-        if logger:
-            logger.info("[lane-margin] reuse port_bdf %s", pb)
+    # port_bdf_json kept in signature for callers; lm no longer selects by it.
+    if port_bdf_json and logger:
+        logger.info("[lane-margin] skip port_bdf for targets (use live port all)")
     um = str(uart_map_json or "").strip()
     if um and os.path.isfile(um):
         cmd.extend(["--uart-map-json", os.path.abspath(um)])

@@ -45,6 +45,24 @@ class PortBdfSnapshotTest(unittest.TestCase):
         self.assertEqual(overlaid[0]["state"], "")
         self.assertEqual(overlaid[0]["port"], "0")
 
+    def test_overlay_appends_live_only_fabric_ports(self):
+        """crosslink 后 port all 才有的 F-USP/F-DSP 必须并入，不能被旧 port_bdf 丢掉。"""
+        identity = _ports([(0, 0), (2, 8)], state="UP")
+        identity[1]["type"] = "USP"
+        live = _ports([(0, 0), (2, 8), (5, 20)], state="UP")
+        live[2]["type"] = "F-USP"
+        live[2]["speed"] = "Gen5 / Gen5"
+        overlaid = overlay_live_link(identity, live)
+        by_port = {int(p["port"]): p for p in overlaid}
+        self.assertIn(20, by_port)
+        self.assertEqual(by_port[20]["type"], "F-USP")
+        self.assertEqual(by_port[20]["state"], "UP")
+        # live fabric type overrides snapshot on shared ports
+        identity_p4 = _ports([(1, 4)], state="UP")
+        live_p4 = [{"stn": 1, "port": 4, "type": "F-DSP", "speed": "Gen5 / Gen5", "state": "UP"}]
+        merged = overlay_live_link(identity_p4, live_p4)
+        self.assertEqual(merged[0]["type"], "F-DSP")
+
     def test_publish_once_keeps_the_first_file(self):
         with tempfile.TemporaryDirectory() as wf:
             first = os.path.join(wf, "first.json")
