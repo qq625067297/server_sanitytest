@@ -1,0 +1,6 @@
+# 平台生成任务时将下列三个值替换为所选 DUT 的连接信息。
+dut: {host: example.invalid, username: example_user, password: "example_only"}
+
+# 顺序即执行顺序。独立功能和 LT 套件别名均可用。
+workflow:
+  steps: [switchinfo_baseline, gpu_perf, multi_stress]

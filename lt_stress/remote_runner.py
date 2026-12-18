@@ -2,10 +2,15 @@
 """Run embedded lt_stress suites locally or on DUT."""
 from __future__ import annotations
 
+import codecs
+import io
+import locale
 import os
+import selectors
 import shlex
 import subprocess
 import sys
+import time
 
 from lt_stress.diag_resolve import diag_env_exports, normalize_diag_home
 
@@ -489,6 +494,36 @@ def _append_port_bdf(argv, suite, port_bdf_json):
     return out
 
 
+def _stream_ssh(cmd, timeout, console_fp):
+    """从启动计时；静默、半行输出和已关闭 stdout 的进程都受同一截止时间约束。"""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            decoder = io.IncrementalNewlineDecoder(
+                codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors="replace"),
+                translate=True,
+            )
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not selector.select(left):
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    data = os.read(proc.stdout.fileno(), 65536)
+                    text = decoder.decode(data, final=not data)
+                    if text:
+                        print(text, end="", flush=True)
+                        if console_fp is not None:
+                            console_fp.write(text)
+                            console_fp.flush()
+                    if not data:
+                        break
+            return proc.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def _run_one_remote(
     ssh, remote_dir, suite, extra_argv, diag_home, run_timeout, logger,
     console_log_path=None, port_bdf_json=None, remote_log_root=None,
@@ -526,33 +561,10 @@ def _run_one_remote(
                 logger.warning("open console log failed: %s", e)
             console_fp = None
     try:
-        p = subprocess.Popen(
-            ssh + [remote_cmd],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        assert p.stdout is not None
-        for line in p.stdout:
-            text = line.rstrip("\n")
-            # Live console (not only logger FileHandler) + optional suite file
-            print(text, flush=True)
-            if console_fp is not None:
-                console_fp.write(text + "\n")
-                console_fp.flush()
-        try:
-            rc = p.wait(timeout=max(600, int(run_timeout or 86400)))
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait(timeout=30)
-            if logger:
-                logger.error("lt_stress remote timed out (%s)", suite)
-            return 124
-        return int(rc or 0)
+        return _stream_ssh(ssh + [remote_cmd], max(600, int(run_timeout or 86400)), console_fp)
     except subprocess.TimeoutExpired:
         if logger:
-            logger.error("lt_stress remote timed out (%s)", suite)
+            logger.error("LT 套件超时 (%s)：本地 SSH 已结束，DUT 负载状态未确认", suite)
         return 124
     finally:
         if console_fp is not None:

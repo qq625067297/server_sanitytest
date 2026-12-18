@@ -4,6 +4,34 @@
 
 相关：`docs/IMPORT_FEATURE.md`（如何导入功能）、`comm/result_contract.py`（写结果的实现）。
 
+### 平台最小串行任务
+
+平台选定 DUT 后，只在顶层写一次 `dut`，再按执行顺序写功能名。使用各功能原有默认值；
+需要工具、固件、BMC 或其它前置条件的项目仍须满足其原有要求。示例中不包含真实凭据。
+
+```yaml
+dut: {host: example.invalid, username: example_user, password: "example_only"}
+workflow:
+  steps:
+    - switchinfo_baseline
+    - gpu_perf
+    - entry: multi_stress
+      extra: "--duration 300"
+      case_id: PLATFORM_CASE_001
+```
+
+没有覆盖项时，`steps: [switchinfo_baseline, gpu_perf, multi_stress]` 即可。
+顶层公共参数由各步继承，详细步骤可覆盖；简写使用功能名作为步骤 ID，重名时追加
+`_2`、`_3` 等后缀，并避开详细步骤的 ID。平台需要固定 ID 时使用原有 `id` / `entry` 写法。
+失败停止规则与详细写法相同。先预览，再由平台决定是否执行：
+
+```bash
+python3 sanitytest.py run --job comm/config/workflow.minimal.example.yaml --list-steps
+python3 sanitytest.py run --job /path/to/platform-generated-job.yaml
+```
+
+预览只检查步骤解析，不验证 DUT、固件或工具是否就绪；不会执行门禁或硬件测试。
+
 ---
 
 ## 1. 命名与目录（强制）

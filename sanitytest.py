@@ -76,7 +76,8 @@ def cli(ctx, job):
     help="入口名；省略或 workflow/pipeline/all 且 job 含 workflow.steps 时跑工程级串行流水线",
 )
 @click.pass_context
-def run_cmd(ctx, job, entry):
+@click.option("--list-steps", is_flag=True, help="仅预览 workflow 步骤，不连接 DUT、不执行测试")
+def run_cmd(ctx, job, entry, list_steps):
     """平台入口：读共用 --job，按 --entry 调度；或执行 YAML 内 workflow 串行全工程能力。
 
     单入口::
@@ -110,6 +111,20 @@ def run_cmd(ctx, job, entry):
     entry_key = (entry or "").strip().lower().replace("-", "_")
     want_workflow = (not entry_key) or entry_key in ("workflow", "pipeline", "all")
     wf = extract_workflow(job_data)
+
+    if list_steps:
+        from comm.workflow import normalize_workflow_steps
+        if not want_workflow or not wf:
+            raise click.UsageError("--list-steps 需要包含 workflow.steps 的任务，不能指定单入口")
+        try:
+            steps = normalize_workflow_steps(wf)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+        for i, step in enumerate(steps, 1):
+            suite = step["flat"].get("suite") or flat.get("suite")
+            suffix = " suite=%s" % suite if suite and step["entry"] == "lt_stress_main" else ""
+            click.echo("%d. [%s] %s%s" % (i, step["id"], step["entry"], suffix))
+        return
 
     if want_workflow and wf:
         ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")

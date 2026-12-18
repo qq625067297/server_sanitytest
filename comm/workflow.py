@@ -84,9 +84,13 @@ def _step_enabled(raw: dict) -> bool:
 def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
     """Return enabled steps: id, entry, flat overrides, extra."""
     out: List[Dict[str, Any]] = []
+    compact = []
     for i, raw in enumerate(workflow.get("steps") or []):
+        short = isinstance(raw, str)
+        if short:
+            raw = {"entry": raw.strip(), "id": raw.strip().lower().replace("-", "_")}
         if not isinstance(raw, dict):
-            raise ValueError("workflow step[%s] must be a mapping" % i)
+            raise ValueError("workflow step[%s] must be an entry name or a mapping" % i)
         if not _step_enabled(raw):
             continue
         entry_raw = raw.get("entry") or raw.get("command") or raw.get("cmd")
@@ -116,6 +120,7 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
         case_ids = parse_case_ids(raw.get("case_id"), raw.get("case_ids"))
         case_map = parse_case_map(raw.get("case_map"))
 
+        compact.append(short)
         out.append(
             {
                 "id": step_id,
@@ -131,6 +136,17 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
         )
     if not out:
         raise ValueError("workflow has no enabled steps")
+    # 详细写法的 ID 是平台已有的日志契约；简写让位，即使详细步骤排在后面。
+    used = {_safe_step_dirname(s["id"]) for s, short in zip(out, compact) if not short}
+    for step, short in zip(out, compact):
+        if not short:
+            continue
+        base = step["id"]
+        n = 1
+        while _safe_step_dirname(step["id"]) in used:
+            n += 1
+            step["id"] = "%s_%d" % (base, n)
+        used.add(_safe_step_dirname(step["id"]))
     return out
 
 
