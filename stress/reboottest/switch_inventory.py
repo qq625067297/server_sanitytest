@@ -5,7 +5,6 @@ Extracted from ``runner.py`` so the controller-side orchestrator stays smaller.
 ``runner`` re-exports these names, so existing ``from .runner import
 collect_switch_inventory`` call sites keep working.
 """
-import json
 import os
 import shlex
 import time
@@ -58,14 +57,38 @@ def log_switch_inventory(logger, rows):
         )
 
 
+def _persist_inventory(logger, host, diag_tool_name, rows):
+    """Save + publish switch_inventory.json for same-boot reuse."""
+    if not rows:
+        return None
+    try:
+        from comm.switch_inventory_snapshot import (
+            build_inventory_payload, publish_inventory, save_inventory,
+        )
+    except Exception as e:
+        logger.warning("[switch] inventory snapshot helper missing: %s", e)
+        return None
+    log_dir = get_log_dir_path(logger)
+    payload = build_inventory_payload(rows, host=host, diag_tools=diag_tool_name)
+    saved = save_inventory(payload, log_dir, logger=logger)
+    wf = (os.environ.get("WORKFLOW_RUN_DIR") or "").strip()
+    if saved and wf:
+        publish_inventory(saved, wf, logger=logger)
+    return saved
+
+
 def collect_switch_inventory(
     logger, host, username, password, diag_tool_name, cmd_timeout=120,
-    retries=3, retry_delay=10, require_rows=False,
+    retries=3, retry_delay=10, require_rows=False, prefer_snapshot=True,
 ):
     """Collect switch SN / FW version via diagnostics --list; save + log for later review.
 
     Call only AFTER switchinfo baseline collection: diagnostics may bind/load EP
     drivers (e.g. nvme) and would poison the switchinfo snapshot used for stress.
+
+    prefer_snapshot: reuse workflow switch_inventory.json when present
+    (gate → flash / reboot init → later steps). Survives host reboot
+    (unlike uart_map); only tty remap is forced after reboot.
 
     Reboot path (default): informational only — failure after retries is warning,
     does not abort init; success keyed on rc==0 (unchanged).
@@ -82,6 +105,31 @@ def collect_switch_inventory(
             raise RuntimeError(msg)
         logger.warning(msg)
         return None
+
+    if prefer_snapshot:
+        try:
+            from comm.switch_inventory_snapshot import (
+                find_inventory_for_reuse, install_inventory,
+                load_inventory, rows_from_inventory,
+            )
+            log_dir = get_log_dir_path(logger)
+            snap = find_inventory_for_reuse(
+                os.path.join(log_dir, "switch_inventory.json") if log_dir else "",
+            )
+            if snap:
+                payload = load_inventory(snap)
+                rows = rows_from_inventory(payload)
+                if rows:
+                    install_inventory(snap, log_dir, logger=logger)
+                    logger.info(
+                        "[switch] reuse inventory snapshot %s (switches=%s)",
+                        snap, len(rows),
+                    )
+                    log_switch_inventory(logger, rows)
+                    return rows
+        except Exception as e:
+            logger.warning("[switch] inventory snapshot reuse failed (%s); --list live", e)
+
     attempts = max(1, int(retries or 1))
     delay = max(0, float(retry_delay or 0))
     diag_bin = resolve_diag_bin(diag_tool_name)
@@ -129,15 +177,7 @@ def collect_switch_inventory(
         logger.warning(f"[switch] diagnostics --list failed after {attempts} attempts, skip inventory")
         return None
     log_switch_inventory(logger, rows)
-    log_dir = get_log_dir_path(logger)
-    if log_dir and rows:
-        try:
-            path = os.path.join(log_dir, "switch_inventory.json")
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"host": host, "diag_tools": diag_tool_name, "switches": rows}, f, indent=2)
-            logger.info(f"[switch] inventory saved to {path}")
-        except Exception as e:
-            logger.warning(f"[switch] inventory save failed: {e}")
+    _persist_inventory(logger, host, diag_tool_name, rows)
     return rows
 
 

@@ -1153,7 +1153,7 @@ def do_iteration(logger, tag, host, username, password, i, ssh_timeout, ssh_retr
             )
         boot_id_post = boot_id_settle
 
-    # tty 可能变号：清掉旧 uart_map；本轮 serial_check 强制 remap 一次，同 boot 内再复用。
+    # 仅 uart_map：tty 可能变号；本轮 serial_check 强制 remap。port_bdf/inventory 保留。
     try:
         from stress.reboottest.remote_checks import invalidate_uart_map_after_reboot
         invalidate_uart_map_after_reboot(logger, host, username, password)

@@ -185,10 +185,13 @@ def _bmc_power_cycle(logger, bmc_ip, bmc_user, bmc_pass, cmd_timeout):
 
 
 def invalidate_uart_map_after_reboot(logger, host, username, password):
-    """tty 可能变号：清掉本机/DUT 旧 uart_map，强制本 boot 再 remap 一次。"""
+    """Host reboot 后只清 uart_map：tty 可能变号，必须强制 remap。
+
+    port_bdf / switch_inventory 是板级身份，不随主机 reboot 清掉。
+    """
+    log_dir = get_log_dir_path(logger) if logger else ""
     try:
         from comm.uart_map_snapshot import invalidate_uart_map_snapshots
-        log_dir = get_log_dir_path(logger) if logger else ""
         extra = []
         if log_dir:
             extra.append(os.path.join(log_dir, "uart_map.json"))
@@ -219,7 +222,7 @@ def reboot_and_wait_os(
     - after_flash=True: 烧录后 SW 重启可能导致设备树紊乱、软关机挂死；
       有 BMC 时优先 IPMI power cycle；无 BMC 时再软 reboot 并举证 SSH 掉线 + boot_id。
 
-    On success: invalidate uart_map snapshots (force remap once this boot).
+    On success: invalidate uart_map only (force tty remap once this boot).
     """
     if not after_flash:
         ret = reboot_host(logger, host, username, password)

@@ -58,6 +58,31 @@ def _push_workflow_uart_map(logger, host, username, password):
     return remote
 
 
+def _workflow_inventory(logger):
+    from comm.switch_inventory_snapshot import find_inventory_for_reuse
+    path = find_inventory_for_reuse()
+    if path and logger:
+        logger.info("lt_loop will reuse switch inventory %s", path)
+    return path
+
+
+def _push_workflow_inventory(logger, host, username, password):
+    """Put switch_inventory.json on the DUT so lt_loop skips a second --list."""
+    src = _workflow_inventory(logger)
+    if not src:
+        return None
+    from comm.ssh_ops import remotecp
+    remote = "/home/switch_inventory.json"
+    rc = remotecp(
+        src, remote, logger, action="put",
+        ip=host, username=username, password=password,
+    )
+    if rc != 0:
+        logger.warning("upload switch_inventory.json failed rc=%s; lt_loop will --list", rc)
+        return None
+    return remote
+
+
 def register(cli):
     class _LtStressCommand(click.Command):
         """Append suite passthrough help without subprocess(script --help).
@@ -289,6 +314,7 @@ def register(cli):
             pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "lt_stress")
             port_bdf_json = _push_workflow_port_bdf(logger, host, username, password)
             _push_workflow_uart_map(logger, host, username, password)
+            _push_workflow_inventory(logger, host, username, password)
             results = run_remote_many(
                 logger, host, username, password, suites,
                 remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,

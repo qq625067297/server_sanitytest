@@ -134,20 +134,46 @@ def log_switch_info(
     diagnostics: str = "",
     out_json: Optional[Path] = None,
 ) -> List[Dict[str, str]]:
-    """测试前收集 diagnostics --list 并打印；失败只告警不抛出。"""
+    """测试前收集 diagnostics --list 并打印；失败只告警不抛出。
+
+    同 boot 已有 switch_inventory.json 时直接复用（workflow / /home）。
+    """
     try:
         diag = find_diagnostics(diagnostics)
     except Exception as e:
         logger.warning("收集 Switch 信息失败(找不到 diagnostics): %s", e)
         return []
+
+    switches: List[Dict[str, str]] = []
+    reused = False
     try:
-        switches = list_switches(diag)
+        from comm.switch_inventory_snapshot import (
+            find_inventory_for_reuse, load_inventory,
+            rows_as_lt_list, rows_from_inventory,
+        )
+        cand = ""
+        if out_json is not None:
+            cand = str(Path(out_json).parent / "switch_inventory.json")
+        snap = find_inventory_for_reuse(cand)
+        if snap:
+            payload = load_inventory(snap)
+            switches = rows_as_lt_list(rows_from_inventory(payload))
+            if switches:
+                reused = True
+                logger.info("复用当次 Switch inventory: %s", snap)
     except Exception as e:
-        logger.warning("收集 Switch 信息失败(diagnostics --list): %s", e)
-        return []
+        logger.warning("inventory 快照复用失败，改为现场 --list: %s", e)
+        switches = []
+
+    if not switches:
+        try:
+            switches = list_switches(diag)
+        except Exception as e:
+            logger.warning("收集 Switch 信息失败(diagnostics --list): %s", e)
+            return []
 
     logger.info("========== Switch Info (diagnostics --list) ==========")
-    logger.info("diagnostics=%s", diag)
+    logger.info("diagnostics=%s%s", diag, " (reused)" if reused else "")
     if not switches:
         logger.warning("未发现 Switch（--list 为空）")
     else:
@@ -177,6 +203,37 @@ def log_switch_info(
             logger.info("Switch 信息已写入: %s", out_json)
         except Exception as e:
             logger.warning("写入 Switch 信息失败: %s", e)
+
+    # Live --list → also drop switch_inventory.json for same-boot reuse.
+    if switches and not reused:
+        try:
+            from comm.switch_inventory_snapshot import (
+                build_inventory_payload, publish_inventory, save_inventory,
+            )
+            rows = []
+            for sw in switches:
+                try:
+                    idx = int(sw.get("index"))
+                except (TypeError, ValueError):
+                    continue
+                rows.append({
+                    "index": idx,
+                    "name": sw.get("name") or "",
+                    "switch_id": sw.get("switch_id") or "",
+                    "sn": sw.get("sn") or "",
+                    "fw_version": sw.get("fw") or "",
+                    "nvme_name": sw.get("nvme") or "",
+                    "pci_addr": sw.get("mep_bdf") or "",
+                    "type": sw.get("type") or "",
+                })
+            dest_dir = str(out_json.parent) if out_json is not None else None
+            payload = build_inventory_payload(rows, diag_tools=str(diag))
+            saved = save_inventory(payload, dest_dir, logger=logger)
+            wf = (os.environ.get("WORKFLOW_RUN_DIR") or "").strip()
+            if saved and wf:
+                publish_inventory(saved, wf, logger=logger)
+        except Exception as e:
+            logger.warning("switch_inventory snapshot save skipped: %s", e)
     return switches
 
 
