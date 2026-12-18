@@ -13,6 +13,7 @@ from flash_fw.inband_flash import (
     pick_latest_svn_rel,
     prepare_inband_package,
     read_version_from_fw_bin,
+    remote_fw_upload_name,
     version_str,
 )
 from flash_fw.fw_image_select import _select_fw_images
@@ -119,6 +120,22 @@ class InbandFwImageTest(unittest.TestCase):
             self.assertEqual(ver, (1, 0, 72, 1))
             self.assertTrue(os.path.isfile(fw))
             self.assertTrue(fw.endswith("fw_image.bin"))
+
+    def test_remote_name_uses_basename_plus_md5(self):
+        with tempfile.TemporaryDirectory() as root:
+            a = os.path.join(root, "fw_image.bin")
+            b = os.path.join(root, "other", "fw_image.bin")
+            os.makedirs(os.path.dirname(b))
+            with open(a, "wb") as fh:
+                fh.write(b"content-a")
+            with open(b, "wb") as fh:
+                fh.write(b"content-b")
+            na = remote_fw_upload_name(a)
+            nb = remote_fw_upload_name(b)
+            self.assertTrue(na.startswith("fw_image_"))
+            self.assertTrue(na.endswith(".bin"))
+            self.assertNotEqual(na, nb)  # same basename, different content
+            self.assertEqual(remote_fw_upload_name(a), na)  # stable
 
 
 class SelectFwImagesTest(unittest.TestCase):

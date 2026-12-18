@@ -7,6 +7,7 @@ Uses package-root ``fw_image*.bin`` shared by all switches. Out-of-band
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -471,16 +472,42 @@ def _diag_cmd(diag_home_or_bin: str, index: int, *parts: str) -> str:
     )
 
 
+def _md5_file_short(path: str, n: int = 8) -> str:
+    digest = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()[: max(4, int(n))]
+
+
+def remote_fw_upload_name(local_bin: str) -> str:
+    """``fw_image.bin`` + content → ``fw_image_<md5>.bin``，同名不同内容可区分。"""
+    base = os.path.basename(str(local_bin) or "fw.bin")
+    stem, ext = os.path.splitext(base)
+    if not ext:
+        ext = ".bin"
+    try:
+        digest = _md5_file_short(local_bin)
+    except OSError:
+        digest = "unknown"
+    return "%s_%s%s" % (stem or "fw", digest, ext)
+
+
 def _upload_fw_to_dut(
     logger, host, username, password, local_bin: str, remote_dir: str,
+    *,
+    remote_name: Optional[str] = None,
 ) -> str:
-    remote = "%s/%s" % (remote_dir.rstrip("/"), os.path.basename(local_bin))
+    """Upload local bin; default remote name is ``basename_md5.bin`` (no clash)."""
+    name = str(remote_name or "").strip() or remote_fw_upload_name(local_bin)
+    remote = "%s/%s" % (remote_dir.rstrip("/"), name)
     rc = remotecp(
         local_bin, remote, logger, action="put",
         ip=host, username=username, password=password,
     )
     if rc != 0:
         raise RuntimeError("upload fw image failed: %s -> %s rc=%s" % (local_bin, remote, rc))
+    logger.info("[inband] uploaded %s -> %s", local_bin, remote)
     return remote
 
 
@@ -584,19 +611,26 @@ def flash_inband_round(
     (``--fw-image-path1`` → Index 0, path2 → Index 1, …).
     """
     by_local = {int(k): v for k, v in (local_fw_by_index or {}).items() if v}
+    # Cache by abspath: same file / same md5 → one remote object.
+    uploaded = {}  # type: dict
     remote_fw = _upload_fw_to_dut(
         logger, host, username, password, local_fw, remote_dir,
     )
+    uploaded[os.path.abspath(local_fw)] = remote_fw
     remote_by_idx = {}
     for idx, loc in by_local.items():
-        if os.path.abspath(loc) == os.path.abspath(local_fw):
-            remote_by_idx[int(idx)] = remote_fw
+        ap = os.path.abspath(loc)
+        if ap in uploaded:
+            remote_by_idx[int(idx)] = uploaded[ap]
             continue
-        remote_by_idx[int(idx)] = _upload_fw_to_dut(
+        remote = _upload_fw_to_dut(
             logger, host, username, password, loc, remote_dir,
         )
+        uploaded[ap] = remote
+        remote_by_idx[int(idx)] = remote
         logger.info(
-            "[inband] per-switch image index=%s ← %s", idx, loc,
+            "[inband] per-switch image index=%s ← %s (%s)",
+            idx, loc, os.path.basename(remote),
         )
     inband_dl_and_toggle(
         logger, host, username, password,
