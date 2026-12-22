@@ -26,11 +26,19 @@ from typing import Optional, Tuple, Sequence
 _REMOTE_LOG_PREFIX_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\s+-\s+(\S+)\s+-\s+\w+\s+-\s+\d+\s+-\s+(.*)$"
 )
+# PTY ONLCR turns a written CRLF into CRCRLF. Treat CR+LF as one newline so
+# SOL/UART lines survive; leave a bare CR for in-place progress collapse.
+_PTY_CRLF_RE = re.compile(r"\r+\n")
+
+
+def _normalize_pty_newlines(text):
+    """Map CRLF and PTY-doubled CR to ``\\n``; keep bare ``\\r`` progress marks."""
+    return _PTY_CRLF_RE.sub("\n", str(text or ""))
 
 
 def _sanitize_remote_line(line):
     """Drop PTY carriage-return progress junk; keep text after the last ``\\r``."""
-    text = str(line or "").replace("\r\n", "\n").rstrip("\r\n")
+    text = _normalize_pty_newlines(line).rstrip("\r\n")
     if "\r" in text:
         text = text.split("\r")[-1]
     return text.strip()
@@ -169,9 +177,9 @@ def read_exec_output(
     def take(raw, buf, level, chunks):
         if not raw:
             return buf, False
-        # PTY diag tools refresh status with bare ``\r`` (no ``\n``). Keep CRLF as
-        # one newline; collapse in-line ``\r`` progress so logger rows stay clean.
-        text = raw.decode(encoding, errors="ignore").replace("\r\n", "\n")
+        # PTY diag tools refresh status with bare ``\r`` (no ``\n``). Keep CRLF
+        # and PTY-doubled CR as one newline; collapse in-line ``\r`` progress.
+        text = _normalize_pty_newlines(raw.decode(encoding, errors="ignore"))
         if collect:
             chunks.append(text)
         if stdio_echo:
@@ -190,6 +198,8 @@ def read_exec_output(
             file_handle.flush()
         buf += text
         if real_time:
+            # A previous chunk may end with ``\r`` and the next start with ``\n``.
+            buf = _normalize_pty_newlines(buf)
             # ``\r`` with text after it = in-place progress refresh; drop the stale
             # prefix. A trailing ``\r`` alone is kept until ``\n`` / flush so the
             # final status line (e.g. ``toggle success!!\\r``) is not discarded.
