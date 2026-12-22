@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import shlex
 import time
 
 from .result_model import (
@@ -758,7 +759,8 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
     failure_result = None
 
     if crosslink_arg:
-        crosslink_command = f"cd /home/{diag_tools};./diagnostics -i 0 cs set {crosslink_arg}"
+        quoted = " ".join(shlex.quote(part) for part in str(crosslink_arg).split())
+        crosslink_command = f"cd /home/{diag_tools};./diagnostics -i 0 cs set {quoted}"
         failure_result = run_remote_check_step(
             logger, "crosslink", f"crosslink set {crosslink_arg}", crosslink_command, host, username, password, ssh_timeout, ssh_retry, retry_delay, cmd_timeout
         )

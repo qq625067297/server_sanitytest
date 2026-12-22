@@ -7,10 +7,13 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from unittest import mock
+
 from comm.crosslink_fun import (
     CROSSLINK_AUTO,
     CROSSLINK_JSON,
     CROSSLINK_NONE,
+    CROSSLINK_REMOTE_TMP,
     CROSSLINK_SIX,
     _ensure_fabric_link,
     auto_cs_set_six,
@@ -20,6 +23,7 @@ from comm.crosslink_fun import (
     parse_crosslink_spec,
     parse_cs_get,
     parse_fabric_ports,
+    prepare_dut_crosslink_json,
 )
 from comm.workflow import merge_step_flat
 
@@ -102,6 +106,35 @@ class CrosslinkFunTest(unittest.TestCase):
         six2, path = parse_crosslink_spec([0, 20, 0, 1, 4, 0])
         self.assertEqual(six2, ["0", "20", "0", "1", "4", "0"])
         self.assertIsNone(path)
+
+    def test_prepare_dut_uploads_local_json_to_tmp(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "crosslink.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            with mock.patch("comm.ssh_ops.remotecp", return_value=0) as put:
+                with mock.patch("comm.ssh_ops.remotecmd") as remote_cmd:
+                    got = prepare_dut_crosslink_json(
+                        None, "192.168.10.220", "root", "1", path,
+                    )
+        self.assertEqual(got, CROSSLINK_REMOTE_TMP)
+        put.assert_called_once()
+        self.assertEqual(put.call_args[0][0], os.path.abspath(path))
+        self.assertEqual(put.call_args[0][1], CROSSLINK_REMOTE_TMP)
+        remote_cmd.assert_not_called()
+
+    def test_prepare_dut_uses_specified_path_when_local_missing(self):
+        remote = "/home/diagnostics_release/crosslink.json"
+        with mock.patch("comm.ssh_ops.remotecp") as put:
+            with mock.patch("comm.ssh_ops.remotecmd", return_value=0) as remote_cmd:
+                got = prepare_dut_crosslink_json(
+                    None, "192.168.10.220", "root", "1", remote,
+                )
+        self.assertEqual(got, remote)
+        put.assert_not_called()
+        self.assertEqual(remote_cmd.call_count, 1)
+        self.assertIn(remote, remote_cmd.call_args[0][0])
+        self.assertNotIn("find ", remote_cmd.call_args[0][0])
 
     def test_workflow_crosslink_only(self):
         m = merge_step_flat({"crosslink": "0 20 0 1 4 0"}, {"crosslink": "/tmp/c.json"})

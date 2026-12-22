@@ -190,11 +190,76 @@ def parse_crosslink_spec(
     parts = text.replace(",", " ").split()
     if kind == CROSSLINK_SIX:
         return parts, None
-    path = os.path.abspath(text)
-    if os.path.isfile(path):
-        return None, path
+    local_path = local_crosslink_json(text)
+    if local_path:
+        return None, local_path
     # Leave as remote path hint (DUT-side file).
     return None, text
+
+
+CROSSLINK_REMOTE_TMP = "/tmp/crosslink.json"
+
+
+def local_crosslink_json(spec) -> str:
+    """Return abspath of the specified local json. No directory search."""
+    text = str(spec or "").strip()
+    if not text:
+        return ""
+    path = os.path.abspath(text)
+    if os.path.isfile(path):
+        return path
+    return ""
+
+
+def remote_crosslink_json_exists(logger, host, username, password, path) -> bool:
+    """True when the specified DUT path is a regular file."""
+    from comm.ssh_ops import remotecmd
+
+    return remotecmd(
+        "test -f %s" % shlex.quote(str(path)),
+        logger, host, username, password,
+        timeout=30, connect_timeout=30, cmd_timeout=30,
+        quiet=True, get_pty=False,
+    ) == 0
+
+
+def prepare_dut_crosslink_json(
+    logger, host, username, password, spec,
+    *,
+    remote_tmp: str = CROSSLINK_REMOTE_TMP,
+) -> str:
+    """Resolve json for remote ``cs set``.
+
+    Controller looks up only the specified path. If the local file exists,
+    upload it to DUT ``remote_tmp`` and return that path. If the controller
+    does not have the file, use the specified path only when it exists on DUT.
+    """
+    text = str(spec or "").strip()
+    if not text:
+        raise RuntimeError("crosslink.json path is empty")
+    local_path = local_crosslink_json(text)
+    remote_tmp = str(remote_tmp or CROSSLINK_REMOTE_TMP).strip() or CROSSLINK_REMOTE_TMP
+    if local_path:
+        from comm.ssh_ops import remotecp
+
+        rc = remotecp(
+            local_path, remote_tmp, logger, action="put",
+            ip=host, username=username, password=password,
+        )
+        if rc != 0:
+            raise RuntimeError(
+                "upload crosslink.json failed rc=%s: %s" % (rc, remote_tmp)
+            )
+        if logger:
+            logger.info("[crosslink] uploaded %s -> DUT %s", local_path, remote_tmp)
+        return remote_tmp
+    if host and remote_crosslink_json_exists(logger, host, username, password, text):
+        if logger:
+            logger.info("[crosslink] use DUT json %s", text)
+        return text
+    raise RuntimeError(
+        "crosslink.json 控制端不存在，DUT 上也没有指定路径: %s" % text
+    )
 
 
 def resolve_crosslink_set_target(
@@ -534,25 +599,18 @@ def crosslink_set_clear_main(
         ends = endpoints_from_spec(six)
         logger.info("[crosslink] set args=%s endpoints=%s", " ".join(six), ends)
     elif json_path:
-        if os.path.isfile(json_path):
-            with open(json_path, "r", encoding="utf-8", errors="replace") as fh:
+        spec = str(crosslink or "").strip() or str(json_path)
+        local_path = local_crosslink_json(spec)
+        if local_path:
+            with open(local_path, "r", encoding="utf-8", errors="replace") as fh:
                 local_json_text = fh.read()
-            remote_set_arg = "/tmp/crosslink_fun023.json"
-            from comm.ssh_ops import remotecp
-            rc = remotecp(
-                json_path, remote_set_arg, logger, action="put",
-                ip=host, username=username, password=password,
-            )
-            if rc != 0:
-                raise RuntimeError("upload crosslink.json failed rc=%s" % rc)
-            logger.info("[crosslink] uploaded %s -> %s", json_path, remote_set_arg)
-        else:
-            remote_set_arg = json_path
-            logger.info("[crosslink] use DUT-side json %s", remote_set_arg)
+        remote_set_arg = prepare_dut_crosslink_json(
+            logger, host, username, password, spec,
+        )
         set_argv = ["-i", "0", "cs", "set", remote_set_arg]
         ends = endpoints_from_spec(
             None,
-            json_path=json_path if os.path.isfile(json_path) else None,
+            json_path=local_path or None,
             json_text=local_json_text,
         )
         if not ends:

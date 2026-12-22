@@ -36,10 +36,13 @@ def resolve_crosslink_arg(logger, host, username, password, diag_tool_name, cros
     """Return space-separated ``cs set`` args, or None to skip fabric.
 
     统一三种写法：``auto`` / ``crosslink.json`` / ``"0 20 0 1 4 0"``。
+    json 路径与 FUN_023 共用 ``prepare_dut_crosslink_json``。
     """
     if not crosslink_path or not str(crosslink_path).strip():
         return None
-    from comm.crosslink_fun import resolve_crosslink_set_target
+    from comm.crosslink_fun import (
+        CROSSLINK_JSON, prepare_dut_crosslink_json, resolve_crosslink_set_target,
+    )
     from .remote_checks import resolve_diag_bin
 
     diag = resolve_diag_bin(diag_tool_name) or (
@@ -56,7 +59,11 @@ def resolve_crosslink_arg(logger, host, username, password, diag_tool_name, cros
     )
     if target.get("skip"):
         return None
-    return " ".join(str(x) for x in (target.get("argv_tail") or []))
+    if target.get("kind") != CROSSLINK_JSON:
+        return " ".join(str(x) for x in (target.get("argv_tail") or []))
+    return prepare_dut_crosslink_json(
+        logger, host, username, password, str(crosslink_path).strip(),
+    )
 
 
 def validate_mode_inputs(mode, host, username, password, bmc_ip=None, bmc_user=None, bmc_pass=None, pdu_ip=None, pdu_ports=None):
