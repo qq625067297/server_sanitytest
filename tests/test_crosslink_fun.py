@@ -13,6 +13,7 @@ from comm.crosslink_fun import (
     CROSSLINK_AUTO,
     CROSSLINK_JSON,
     CROSSLINK_NONE,
+    CROSSLINK_REMOTE_JSON,
     CROSSLINK_REMOTE_TMP,
     CROSSLINK_SIX,
     _ensure_fabric_link,
@@ -107,7 +108,7 @@ class CrosslinkFunTest(unittest.TestCase):
         self.assertEqual(six2, ["0", "20", "0", "1", "4", "0"])
         self.assertIsNone(path)
 
-    def test_prepare_dut_uploads_local_json_to_tmp(self):
+    def test_prepare_dut_uploads_local_json_to_var_tmp(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "crosslink.json")
             with open(path, "w", encoding="utf-8") as fh:
@@ -117,10 +118,12 @@ class CrosslinkFunTest(unittest.TestCase):
                     got = prepare_dut_crosslink_json(
                         None, "192.168.10.220", "root", "1", path,
                     )
-        self.assertEqual(got, CROSSLINK_REMOTE_TMP)
+        self.assertEqual(got, CROSSLINK_REMOTE_JSON)
+        self.assertEqual(CROSSLINK_REMOTE_JSON, "/var/tmp/crosslink.json")
+        self.assertEqual(CROSSLINK_REMOTE_TMP, CROSSLINK_REMOTE_JSON)
         put.assert_called_once()
         self.assertEqual(put.call_args[0][0], os.path.abspath(path))
-        self.assertEqual(put.call_args[0][1], CROSSLINK_REMOTE_TMP)
+        self.assertEqual(put.call_args[0][1], CROSSLINK_REMOTE_JSON)
         remote_cmd.assert_not_called()
 
     def test_prepare_dut_uses_specified_path_when_local_missing(self):

@@ -302,7 +302,7 @@ python3 stress/reboottest_asic.py \
 
 `reboot_main` 已暴露：`--uart-cmd` / `--uart1`..`--uart4`、`--fail-policy`、`--ssh-timeout` / `--cmd-timeout` / `--wait-os-timeout` 等。
 
-`--crosslink` 指向 json 时与 FUN_023 共用同一套路径：控制端按指定路径查找 `.json`，找到则上传到 DUT `/tmp/crosslink.json`，DUT 对该 `/tmp` 路径 `cs set`。控制端没有、但 DUT 上该指定路径存在，则直接用 DUT 上的文件。不搜索其它目录。
+`--crosslink` 指向 json 时与 FUN_023 共用同一套路径：控制端按指定路径查找 `.json`，找到则上传到 DUT `/var/tmp/crosslink.json`，DUT 对该路径 `cs set`。`/var/tmp` 重启后仍保留。控制端没有、但 DUT 上该指定路径存在，则直接用 DUT 上的文件。不搜索其它目录。
 
 ### 4. `lane_margin_main`（仅 lane margin）
 

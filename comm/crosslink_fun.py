@@ -197,7 +197,9 @@ def parse_crosslink_spec(
     return None, text
 
 
-CROSSLINK_REMOTE_TMP = "/tmp/crosslink.json"
+# DUT /tmp is wiped on reboot; /var/tmp survives and diagnostics can open it.
+CROSSLINK_REMOTE_JSON = "/var/tmp/crosslink.json"
+CROSSLINK_REMOTE_TMP = CROSSLINK_REMOTE_JSON
 
 
 def local_crosslink_json(spec) -> str:
@@ -231,8 +233,9 @@ def prepare_dut_crosslink_json(
     """Resolve json for remote ``cs set``.
 
     Controller looks up only the specified path. If the local file exists,
-    upload it to DUT ``remote_tmp`` and return that path. If the controller
-    does not have the file, use the specified path only when it exists on DUT.
+    upload it to DUT ``/var/tmp/crosslink.json`` and return that path. If the
+    controller does not have the file, use the specified path only when it
+    exists on DUT.
     """
     text = str(spec or "").strip()
     if not text:

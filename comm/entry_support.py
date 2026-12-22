@@ -136,12 +136,9 @@ def _prepare_tool(logger, tool):
     if not text:
         return _resolve_tool(logger, tool)
     # Absolute path to diagnostics binary on DUT (not a zip archive).
-    if (
-        text.startswith("/")
-        and not text.lower().endswith(".zip")
-        and text.rstrip("/").endswith("diagnostics")
-    ):
-        return text, None
+    from stress.reboottest.remote_checks import is_dut_diag_bin
+    if is_dut_diag_bin(text):
+        return text.rstrip("/"), None
     return _resolve_tool(logger, tool)
 
 

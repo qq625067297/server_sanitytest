@@ -615,35 +615,57 @@ def collect_switchinfo_baseline(logger, host, username, password, swvendor=None,
 
 
 def prepare_host_support_files(logger, host, username, password, diag_tool_name, diag_zip=None):
-    zip_path = diag_zip or diag_tools_zip
-    if not zip_path:
-        zip_path = os.path.join("comm", "tools", f"{diag_tool_name}.zip")
-    zip_path = os.path.abspath(zip_path)
-    remote_zip_name = os.path.basename(zip_path)
-    pkg = remote_zip_name[:-4] if remote_zip_name.lower().endswith(".zip") else diag_tool_name
+    from .remote_checks import is_dut_diag_bin
+
     switch_scripts = switchinfo_script_pairs("comm")
     cleanup_commands = [
         "rm -rf /home/switchinfo.json /home/switchinfo.std /home/switchinfo_std.json /home/error_info.json; echo 'switchinfo cleaned' >/dev/null 2>&1",
         "rm -rf %s;echo 'switchinfo.py cleaned' > /dev/null 2>&1"
         % " ".join(remote for _, remote in switch_scripts),
     ]
-    upload_pairs = [
+    helper_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
         ("comm/resolve_uart_map.py", "/home/resolve_uart_map.py"),
         *switch_scripts,
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
-        (zip_path, f"/home/{remote_zip_name}"),
     ]
 
-    logger.info(f"[diag] upload {zip_path} -> /home/{remote_zip_name} (dir /home/{pkg})")
+    def _upload_pairs(pairs):
+        for local_file, remote_file in pairs:
+            if not os.path.exists(local_file):
+                raise IterationFailure("diag_tools_missing", "init", f"local file not found: {local_file}", rc=1, detail={"local_file": local_file})
+            cp_ret = remotecp(local_file, remote_file, logger, action="put", ip=host, username=username, password=password)
+            if cp_ret != 0:
+                raise IterationFailure("remote_copy_failed", "init", f"upload failed: {local_file} -> {remote_file}, rc={cp_ret}", rc=cp_ret, detail={"local_file": local_file, "remote_file": remote_file})
+
     for command in cleanup_commands:
         remotecmd(command, logger, host, username, password)
-    for local_file, remote_file in upload_pairs:
-        if not os.path.exists(local_file):
-            raise IterationFailure("diag_tools_missing", "init", f"local file not found: {local_file}", rc=1, detail={"local_file": local_file})
-        cp_ret = remotecp(local_file, remote_file, logger, action="put", ip=host, username=username, password=password)
-        if cp_ret != 0:
-            raise IterationFailure("remote_copy_failed", "init", f"upload failed: {local_file} -> {remote_file}, rc={cp_ret}", rc=cp_ret, detail={"local_file": local_file, "remote_file": remote_file})
+    _upload_pairs(helper_pairs)
+
+    if is_dut_diag_bin(diag_tool_name):
+        diag_bin = str(diag_tool_name).strip().rstrip("/")
+        logger.info("[diag] use DUT diagnostics %s (skip zip upload)", diag_bin)
+        chk = remotecmd(
+            "test -f %s && test -x %s" % (shlex.quote(diag_bin), shlex.quote(diag_bin)),
+            logger, host, username, password,
+        )
+        if chk != 0:
+            raise IterationFailure(
+                "diag_tools_missing_binary", "init",
+                "DUT diagnostics not found or not executable: %s" % diag_bin,
+                rc=chk,
+                detail={"diag_tool_name": diag_bin},
+            )
+        return diag_bin
+
+    zip_path = diag_zip or diag_tools_zip
+    if not zip_path:
+        zip_path = os.path.join("comm", "tools", f"{diag_tool_name}.zip")
+    zip_path = os.path.abspath(zip_path)
+    remote_zip_name = os.path.basename(zip_path)
+    pkg = remote_zip_name[:-4] if remote_zip_name.lower().endswith(".zip") else diag_tool_name
+    logger.info(f"[diag] upload {zip_path} -> /home/{remote_zip_name} (dir /home/{pkg})")
+    _upload_pairs([(zip_path, f"/home/{remote_zip_name}")])
     unzip_ret = remotecmd(f"cd /home/; unzip -oq {remote_zip_name}", logger, host, username, password)
     if unzip_ret != 0:
         raise IterationFailure("diag_tools_unzip_failed", "init", f"unzip failed for {remote_zip_name}, rc={unzip_ret}", rc=unzip_ret, detail={"diag_tool_name": pkg, "zip": zip_path})
@@ -760,7 +782,15 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
 
     if crosslink_arg:
         quoted = " ".join(shlex.quote(part) for part in str(crosslink_arg).split())
-        crosslink_command = f"cd /home/{diag_tools};./diagnostics -i 0 cs set {quoted}"
+        from .remote_checks import is_dut_diag_bin, resolve_diag_bin
+        if is_dut_diag_bin(diag_tools):
+            diag_bin = resolve_diag_bin(diag_tools)
+            diag_dir = os.path.dirname(diag_bin) or "."
+            crosslink_command = "cd %s && %s -i 0 cs set %s" % (
+                shlex.quote(diag_dir), shlex.quote(diag_bin), quoted,
+            )
+        else:
+            crosslink_command = f"cd /home/{diag_tools};./diagnostics -i 0 cs set {quoted}"
         failure_result = run_remote_check_step(
             logger, "crosslink", f"crosslink set {crosslink_arg}", crosslink_command, host, username, password, ssh_timeout, ssh_retry, retry_delay, cmd_timeout
         )

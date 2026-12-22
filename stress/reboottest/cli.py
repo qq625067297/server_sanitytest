@@ -18,7 +18,7 @@ from .runner import (
 )
 from .power import clear_bmc_sel, check_power_status
 from .logs import setup_logger, log_final_run_summary, log_error_message_summary, log_run_header
-from comm.config_loader import resolve_diagnostics_zip
+from comm.entry_support import _prepare_tool
 
 
 def _cfg(key, fallback):
@@ -327,7 +327,7 @@ def main():
         "--lane-margin", action=argparse.BooleanOptionalAction, default=False,
         help="每轮 reboot 后收集 PCIe lane margin（comm/lane_margin_test.py；默认关闭）",
     )
-    parser.add_argument("--diag-tools", type=str, default=DIAGNOSTICS_TOOLS_DEFAULT, help="diagnostics 压缩包：comm/tools 下的包名，或 zip 路径。传 zip 时解压目录名取文件名")
+    parser.add_argument("--diag-tools", type=str, default=DIAGNOSTICS_TOOLS_DEFAULT, help="diagnostics：comm/tools 下的包名、zip 路径，或 DUT 上 diagnostics 绝对路径")
     parser.add_argument("--switch-vendor", type=str, default=None, help=f"switchinfo switch vendor id，默认 {SWITCHINFO_VENDOR}")
     parser.add_argument("--shutdown-grace", type=int, default=int(_cfg("shutdown_grace", 600)), help="OS 软关机 + BMC 硬关总宽限（秒）")
     parser.add_argument("--shutdown-hardoff-at", type=int, default=_cfg("shutdown_hardoff_at", None), help="从第几秒开始允许触发 IPMI 硬关")
@@ -348,12 +348,7 @@ def main():
     args = parser.parse_args()
     logger = setup_logger(f"{args.host}_{args.mode}")
     timings = build_timings_dict(args)
-    try:
-        diag_tools, diag_zip = resolve_diagnostics_zip(name=args.diag_tools)
-    except (ValueError, FileNotFoundError) as e:
-        logger.error(str(e))
-        sys.exit(1)
-    logger.info(f"diagnostics tool: {diag_tools} ({diag_zip})")
+    diag_tools, diag_zip = _prepare_tool(logger, args.diag_tools)
     try:
         sys.exit(execute_reboottest(
             logger, args.mode, args.host, args.username, args.password, args.count, args.fail_policy,

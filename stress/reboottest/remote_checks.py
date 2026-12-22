@@ -438,13 +438,23 @@ def parse_serial_commands(uart_cmd, default_timeout=DEFAULT_SERIAL_TIMEOUT):
     return commands
 
 
+def is_dut_diag_bin(tool):
+    """True when ``--tool`` is a DUT absolute diagnostics binary path."""
+    text = str(tool or "").strip()
+    return bool(
+        text.startswith("/")
+        and not text.lower().endswith(".zip")
+        and text.rstrip("/").endswith("diagnostics")
+    )
+
+
 def resolve_diag_bin(diag_tool_name):
     """Resolve DUT diagnostics binary path from package name or absolute path."""
     tool = str(diag_tool_name or "").strip()
     if not tool:
         return ""
     if tool.startswith("/"):
-        return tool
+        return tool.rstrip("/")
     if os.path.basename(tool) == "diagnostics":
         return tool if tool.startswith("/") else "/home/%s" % tool.lstrip("/")
     return "/home/%s/diagnostics" % tool

@@ -17,9 +17,21 @@ if _comm_dir not in __import__("sys").path:
 
 from comm.ssh_ops import remotecp, remotecmd
 
-from .remote_checks import get_log_dir_path
+from .remote_checks import get_log_dir_path, is_dut_diag_bin, resolve_diag_bin
 from .switch_inventory import log_port_bdf_map
 from .utils import remote_capture_output
+
+
+def _diag_cwd_and_bin(tool):
+    """Return ``(cwd, diagnostics_cmd)`` for package name or DUT absolute path."""
+    import shlex
+
+    text = str(tool or "").strip()
+    if is_dut_diag_bin(text):
+        diag_bin = resolve_diag_bin(text)
+        diag_dir = os.path.dirname(diag_bin) or "."
+        return shlex.quote(diag_dir), shlex.quote(diag_bin)
+    return "/home/%s" % text, "./diagnostics"
 
 # Link / CE / card-loss anomalies that warrant in-band diagnostics capture.
 _DIAG_CAPTURE_ERROR_KEYS = (
@@ -246,7 +258,7 @@ def capture_diag_on_link_anomaly(
 
     logger.warning(
         f"[diag-capture] anomaly capture start: switches={sorted(switches)} "
-        f"bdfs={sorted(bdfs)} out={out_dir} tool=/home/{tool}"
+        f"bdfs={sorted(bdfs)} out={out_dir} tool={resolve_diag_bin(tool) or tool}"
     )
 
     try:
@@ -358,8 +370,9 @@ def capture_diag_on_link_anomaly(
         idx, port = int(t["switch_index"]), int(t["port"])
         bdf = t.get("bdf") or "unknown"
         remote_out = f"/tmp/ltssm_sw{idx}_p{port}_{_sanitize_bdf_name(bdf)}.txt"
+        diag_cwd, diag_bin = _diag_cwd_and_bin(tool)
         cmd = (
-            f"cd /home/{tool} && ./diagnostics -i {idx} ltssm -p {port} -c 1 "
+            f"cd {diag_cwd} && {diag_bin} -i {idx} ltssm -p {port} -c 1 "
             f"> {remote_out} 2>&1; echo __RC=$?__"
         )
         logger.info(
@@ -400,10 +413,11 @@ def capture_diag_on_link_anomaly(
     # 2) fwlog cur — keep .bin only (txt is the same content shown by the tool)
     for idx in fwlog_indices:
         remote_bin = f"/tmp/fwlog_sw{idx}_cur.bin"
+        diag_cwd, diag_bin = _diag_cwd_and_bin(tool)
         cmd = (
-            f"cd /home/{tool} && "
+            f"cd {diag_cwd} && "
             f"rm -f fwlog_serial_current.bin {remote_bin}; "
-            f"./diagnostics -i {idx} fwlog cur >/dev/null 2>&1; ec=$?; "
+            f"{diag_bin} -i {idx} fwlog cur >/dev/null 2>&1; ec=$?; "
             f"if [ -f fwlog_serial_current.bin ]; then mv -f fwlog_serial_current.bin {remote_bin}; fi; "
             f"echo __RC=$ec__; ls -l {remote_bin} 2>/dev/null || true"
         )
@@ -450,9 +464,10 @@ def collect_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_t
         idx_csv = ",".join(str(int(i)) for i in switch_indices)
         idx_arg = f" --indices {idx_csv}"
         logger.info(f"[switch] port↔bdf map using switch indices from inventory: {idx_csv}")
+    diag_cwd, diag_bin = _diag_cwd_and_bin(diag_tool_name)
     cmd = (
-        f"cd /home/{diag_tool_name} && "
-        f"python3 /home/map_port_bdf.py --diagnostics ./diagnostics "
+        f"cd {diag_cwd} && "
+        f"python3 /home/map_port_bdf.py --diagnostics {diag_bin} "
         f"-o {remote_json} --quiet -j 1 --probe-max 8{idx_arg}"
     )
     rc = 1
@@ -493,8 +508,8 @@ def collect_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_t
         try:
             rc2, out2, err2 = remote_capture_output(
                 logger, host, username, password,
-                f"cd /home/{diag_tool_name} && python3 /home/map_port_bdf.py "
-                f"--diagnostics ./diagnostics --json -j 1 --probe-max 8{idx_arg}",
+                f"cd {diag_cwd} && python3 /home/map_port_bdf.py "
+                f"--diagnostics {diag_bin} --json -j 1 --probe-max 8{idx_arg}",
                 timeout=cmd_timeout,
             )
             if rc2 in (0, 2) and out2:

@@ -9,6 +9,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from comm.crosslink_fun import CROSSLINK_REMOTE_JSON
 from stress.reboottest.cli import resolve_crosslink_arg
 
 
@@ -33,10 +34,10 @@ class RebootCrosslinkPathTest(unittest.TestCase):
                             _Log(), "192.168.10.220", "root", "1",
                             "diagnostics_release", path,
                         )
-            self.assertEqual(got, "/tmp/crosslink.json")
+            self.assertEqual(got, CROSSLINK_REMOTE_JSON)
             put.assert_called_once()
             self.assertEqual(put.call_args[0][0], os.path.abspath(path))
-            self.assertEqual(put.call_args[0][1], "/tmp/crosslink.json")
+            self.assertEqual(put.call_args[0][1], CROSSLINK_REMOTE_JSON)
             remote_cmd.assert_not_called()
 
     def test_missing_local_uses_dut_path(self):
