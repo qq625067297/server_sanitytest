@@ -405,6 +405,10 @@ def gpu_perf_cli():
             help='fabric：auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"',
         ),
         click.option(
+            "--pcie-theory-pct", type=float, default=65.0, show_default=True,
+            help="合格线占该卡协商链路理论带宽的百分比，如 65",
+        ),
+        click.option(
             "--remote-dir", default="/home/gpu_perf", show_default=True,
             help="远端部署目录（非 --local）",
         ),

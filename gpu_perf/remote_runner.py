@@ -72,7 +72,10 @@ def patch_tools_diag_home(tools_path, diag_home):
         fh.write("\n")
 
 
-def build_argv(quick=False, scenarios=None, vendor=None, no_fabric=False, crosslink=None):
+def build_argv(
+    quick=False, scenarios=None, vendor=None, no_fabric=False, crosslink=None,
+    pcie_theory_pct=None,
+):
     argv = []
     if quick:
         argv.append("--quick")
@@ -84,6 +87,8 @@ def build_argv(quick=False, scenarios=None, vendor=None, no_fabric=False, crossl
         argv.append("--no-fabric")
     if crosslink:
         argv.extend(["--crosslink", str(crosslink)])
+    if pcie_theory_pct is not None:
+        argv.extend(["--pcie-theory-pct", str(pcie_theory_pct)])
     return argv
 
 

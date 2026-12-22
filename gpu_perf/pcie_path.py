@@ -269,6 +269,47 @@ def host_pairs(gpus, samples, matrix=None):
     return None
 
 
+def resolve_theory_ratio(theory_pct=None, eff_min=None):
+    """Return a 0..1 ratio. Values > 1 are treated as percent.
+
+    Explicit --pcie-eff-min wins when set, so older command lines keep working.
+    """
+    raw = eff_min if eff_min is not None else theory_pct
+    if raw is None:
+        raw = 65.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if value > 1.0:
+        value = value / 100.0
+    if value < 0:
+        return 0.0
+    return value
+
+
+def min_card_floor(post_rows, gpus, mps, eff_min, fallback):
+    """Lowest per-card floor in this GPU set, for D2D/P2P pair samples."""
+    by_idx = _by_index(post_rows)
+    needs = []
+    theos = []
+    sources = []
+    for gpu in gpus or []:
+        need, theo, source = card_floor(by_idx.get(int(gpu)) or {}, mps, eff_min, fallback)
+        needs.append(need)
+        if theo is not None:
+            theos.append(theo)
+        sources.append(source)
+    if not needs:
+        try:
+            return float(fallback), None, "fallback"
+        except (TypeError, ValueError):
+            return 40.0, None, "fallback"
+    source = "theory" if sources and all(item == "theory" for item in sources) else "fallback"
+    theo = min(theos) if theos and source == "theory" else None
+    return min(needs), theo, source
+
+
 def card_floor(row, mps, eff_min, fallback):
     """Per-card GB/s floor from negotiated link theory, else fallback."""
     try:

@@ -120,6 +120,23 @@ class GpuPciePathTest(unittest.TestCase):
         runner.judge_host_bw("sw4", "单switch 4GPU", "H2D", [50.0, 20.0], 40.0)
         self.assertTrue(any((not ok) and "40.00" in text for ok, text in runner.checks))
 
+    def test_theory_pct_and_gen4_pair_floor(self):
+        self.assertAlmostEqual(pcie_path.resolve_theory_ratio(65, None), 0.65)
+        self.assertAlmostEqual(pcie_path.resolve_theory_ratio(70, None), 0.70)
+        self.assertAlmostEqual(pcie_path.resolve_theory_ratio(65, 0.80), 0.80)
+        post = [
+            {"index": 0, "cur_gen": 4, "cur_width": 16, "mps": 256},
+            {"index": 1, "cur_gen": 4, "cur_width": 16, "mps": 256},
+        ]
+        need, theo, source = pcie_path.min_card_floor(post, [0, 1], 256, 0.65, 40.0)
+        self.assertEqual(source, "theory")
+        self.assertGreater(26.34, need)
+        self.assertLess(need, 40.0)
+        args = run_gpu_perf.build_parser().parse_args(["--pcie-theory-pct", "70"])
+        self.assertEqual(args.pcie_theory_pct, 70.0)
+        self.assertIsNone(args.d2d_min)
+        self.assertIsNone(args.p2p_min)
+
     def test_efficiency_uses_negotiated_link(self):
         post = [{
             "index": 0, "bdf": "0000:01:00.0",

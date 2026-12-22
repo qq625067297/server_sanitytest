@@ -1370,9 +1370,8 @@ class Runner(object):
                     if rec.get("value") is None or not samples:
                         self.check(False, "%s %s 没有同 Switch 数据" % (title, label))
                         continue
-                    low = [v for v in samples if v < self.args.d2d_min]
+                    self.judge_pair_bw(key, title, label, samples, self.args.d2d_min)
                     gap = spread_pct(samples)
-                    self.check(not low, "%s %s 同 Switch >= %.0f GB/s，最低 %.2f" % (title, label, self.args.d2d_min, min(samples)))
                     self.check(gap <= dev, "%s %s 同 Switch 偏差 %.2f%%" % (title, label, gap))
             meta = self.results[key].get("p2p_meta") or {}
             if not meta:
@@ -1390,7 +1389,7 @@ class Runner(object):
                 else:
                     uni_s = spread_set(meta.get("uni_samples") or [])
                     place = "同 Switch"
-                    self.check(uni is not None and uni >= self.args.p2p_min, "%s %s 单向 %.2f GB/s" % (title, place, uni or 0))
+                    self.judge_p2p_uni(key, title, place, uni)
                 if uni_s:
                     self.check(spread_pct(uni_s) <= dev, "%s %s 单向偏差 %.2f%%" % (title, place, spread_pct(uni_s)))
                 if uni and bi and meta.get("bi_supported", True):
@@ -1440,10 +1439,7 @@ class Runner(object):
         metric = "h2d" if label == "H2D" else "d2h"
         matrix = (rec.get(metric) or {}).get("matrix")
         pairs = pcie_path.host_pairs(gpus, samples, matrix)
-        try:
-            ratio = float(self.args.pcie_eff_min)
-        except (TypeError, ValueError):
-            ratio = 0.0
+        ratio = self.theory_ratio()
         use_theory = (
             abs_floor is None
             and ratio > 0
@@ -1483,6 +1479,53 @@ class Runner(object):
                     title, label, gpu, float(sample), need,
                 )
             self.check(ok, text)
+
+    def theory_ratio(self):
+        return pcie_path.resolve_theory_ratio(
+            getattr(self.args, "pcie_theory_pct", None),
+            getattr(self.args, "pcie_eff_min", None),
+        )
+
+    def scenario_floor(self, key, abs_floor, fallback):
+        rec = self.results.get(key) or {}
+        gpus = rec.get("gpus") or []
+        post = (rec.get("pcie_path") or {}).get("post") or []
+        ratio = self.theory_ratio()
+        use_theory = (
+            abs_floor is None
+            and ratio > 0
+            and self.vendor != "enflame"
+            and not getattr(self.args, "skip_pcie_path", False)
+            and post
+            and gpus
+        )
+        if not use_theory:
+            floor = float(fallback) if abs_floor is None else float(abs_floor)
+            return floor, None, "absolute" if abs_floor is not None else "fallback", ratio
+        need, theo, source = pcie_path.min_card_floor(post, gpus, self.mps, ratio, fallback)
+        return need, theo, source, ratio
+
+    def judge_pair_bw(self, key, title, label, samples, abs_floor):
+        need, theo, source, ratio = self.scenario_floor(key, abs_floor, 40.0)
+        low = [v for v in samples if float(v) + 1e-9 < need]
+        if source == "theory":
+            text = "%s %s 同 Switch >= 协商链路理论 %.2f x %.0f%% = %.2f，最低 %.2f" % (
+                title, label, theo, ratio * 100.0, need, min(samples),
+            )
+        else:
+            text = "%s %s 同 Switch >= %.2f GB/s，最低 %.2f" % (title, label, need, min(samples))
+        self.check(not low, text)
+
+    def judge_p2p_uni(self, key, title, place, uni):
+        need, theo, source, ratio = self.scenario_floor(key, self.args.p2p_min, 40.0)
+        ok = uni is not None and float(uni) + 1e-9 >= need
+        if source == "theory":
+            text = "%s %s 单向 %.2f GB/s >= 协商链路理论 %.2f x %.0f%% = %.2f" % (
+                title, place, uni or 0, theo, ratio * 100.0, need,
+            )
+        else:
+            text = "%s %s 单向 %.2f GB/s" % (title, place, uni or 0)
+        self.check(ok, text)
 
     def scenario_ran(self, key):
         rec = self.results.get(key) or {}
@@ -1794,15 +1837,19 @@ def build_parser():
     parser.add_argument("--baseline", default="", help="上一轮 summary.json，用于持平或更优")
     parser.add_argument(
         "--h2d-min", type=float, default=None,
-        help="H2D 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-eff-min，算不出时回退 40",
+        help="H2D 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-theory-pct，算不出时回退 40",
     )
     parser.add_argument(
         "--d2h-min", type=float, default=None,
-        help="D2H 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-eff-min，算不出时回退 40",
+        help="D2H 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-theory-pct，算不出时回退 40",
     )
     parser.add_argument(
-        "--pcie-eff-min", type=float, default=0.65,
-        help="H2D/D2H 相对协商链路理论带宽的下限，默认 0.65；0 表示回退绝对门限 40",
+        "--pcie-theory-pct", type=float, default=65.0,
+        help="合格线占该卡协商链路理论带宽的百分比，默认 65；H2D/D2H/D2D/同Switch P2P 共用",
+    )
+    parser.add_argument(
+        "--pcie-eff-min", type=float, default=None,
+        help="兼容旧参数：理论带宽比例，如 0.65 或 65；给出时覆盖 --pcie-theory-pct",
     )
     parser.add_argument(
         "--replay-max", type=int, default=10,
@@ -1810,10 +1857,16 @@ def build_parser():
     )
     parser.add_argument(
         "--skip-pcie-path", action="store_true",
-        help="跳过负载后 Gen/Width、链路稳定性和 replay 检查；H2D/D2H 回退每卡 40 GB/s",
+        help="跳过负载后 Gen/Width、链路稳定性和 replay 检查；带宽回退 40 GB/s",
     )
-    parser.add_argument("--d2d-min", type=float, default=40.0)
-    parser.add_argument("--p2p-min", type=float, default=40.0)
+    parser.add_argument(
+        "--d2d-min", type=float, default=None,
+        help="D2D 绝对下限 GB/s；不设则按理论带宽百分比，算不出时回退 40",
+    )
+    parser.add_argument(
+        "--p2p-min", type=float, default=None,
+        help="同 Switch P2P 绝对下限 GB/s；不设则按理论带宽百分比，算不出时回退 40",
+    )
     parser.add_argument("--dev-pct", type=float, default=5.0, help="卡间或同 Switch 对偏差上限")
     parser.add_argument("--repeat-pct", type=float, default=3.0, help="NCCL 三次偏差上限")
     parser.add_argument("--bidi-ratio", type=float, default=1.6, help="双向不低于单向的倍数")

@@ -13,7 +13,7 @@ def register(cli):
     @gpu_perf_cli()
     def gpu_perf_main(
         host, username, password, tool, local, quick, scenarios, vendor,
-        no_fabric, crosslink, remote_dir,
+        no_fabric, crosslink, remote_dir, pcie_theory_pct,
     ):
         """独立跑 GPU 性能测试（工程内 gpu_perf/）。
 
@@ -34,6 +34,7 @@ def register(cli):
         extra = build_argv(
             quick=quick, scenarios=scenarios, vendor=vendor or None,
             no_fabric=no_fabric, crosslink=crosslink,
+            pcie_theory_pct=pcie_theory_pct,
         )
         # 仅拉到当次 gpu_perf 日志目录，禁止扫 LOGS_ROOT/gpu_perf 或其它历史
         pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "gpu_perf")
