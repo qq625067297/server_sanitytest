@@ -32,6 +32,7 @@ UPLOAD_NAMES = (
     "run_gpu_perf.sh",
     "enflame.py",
     "platform_info.py",
+    "pcie_path.py",
     "tools.json",
     "tools_enflame.json",
     "nccl_busbw_theory.html",

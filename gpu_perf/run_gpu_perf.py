@@ -44,6 +44,11 @@ try:
 except ImportError:
     from gpu_log import *  # noqa: F401,F403
 
+try:
+    from gpu_perf import pcie_path
+except ImportError:
+    import pcie_path
+
 
 # 不默认改通道数。NCCL_P2P_LEVEL=SYS 只在 fabric 场景加上，否则跨 Switch 不走 fabric。
 NCCL_ENV_DEFAULTS = {}
@@ -1297,8 +1302,10 @@ class Runner(object):
         self.note("开始 %s  GPU %s" % (key, gpu_csv(gpus)))
         self.results[key]["gpus"] = gpus
         self.warmup(key, gpus)
+        self.snapshot_pcie(key, gpus, "pre")
         self.run_nvb(key, gpus, "d2h")
         self.run_nvb(key, gpus, "h2d")
+        self.snapshot_pcie(key, gpus, "post")
         self.run_d2d(key, gpus)
         self.run_p2p(key, gpus)
         if self.vendor == "enflame":
@@ -1307,6 +1314,26 @@ class Runner(object):
             self.warmup_nccl(key, gpus)
             for name in self.nccl_tests:
                 self.run_nccl(key, gpus, name)
+
+    def snapshot_pcie(self, scenario, gpus, phase):
+        # NVIDIA only. Warmup 之后链路应已离开空闲 Gen1。
+        if self.vendor == "enflame" or getattr(self.args, "skip_pcie_path", False):
+            return
+        rows = pcie_path.snapshot_gpus(gpus)
+        self.results[scenario].setdefault("pcie_path", {})[phase] = rows
+        for row in rows:
+            self.logger.info(
+                "[%s] pcie %s GPU %s %s Gen%s x%s / cap Gen%s x%s replay=%s",
+                scenario,
+                phase,
+                row.get("index"),
+                row.get("bdf") or "-",
+                row.get("cur_gen"),
+                row.get("cur_width"),
+                row.get("max_gen"),
+                row.get("max_width"),
+                row.get("replay"),
+            )
 
     def value(self, scenario, key):
         rec = self.results.get(scenario, {}).get(key) or {}
@@ -1330,13 +1357,10 @@ class Runner(object):
                 if not samples:
                     self.check(False, "%s %s 没有带宽数据" % (title, label))
                     continue
-                low = [v for v in samples if v < floor]
-                self.check(
-                    not low,
-                    "%s %s 每卡 >= %.0f GB/s，最低 %.2f" % (title, label, floor, min(samples)),
-                )
+                self.judge_host_bw(key, title, label, samples, floor)
                 gap = spread_pct(samples)
                 self.check(gap <= dev, "%s %s 卡间偏差 %.2f%%（门限 %.0f%%）" % (title, label, gap, dev))
+            self.judge_pcie_path(key, title)
             if self.vendor != "enflame" and not self.args.skip_d2d:
                 for metric, label in (("d2d_write", "D2D 写"), ("d2d_read", "D2D 读")):
                     rec = self.results[key].get(metric) or {}
@@ -1394,6 +1418,71 @@ class Runner(object):
                     self.check(gap <= self.args.repeat_pct, "%s %s 三次偏差 %.2f%%（门限 %.0f%%）" % (title, name, gap, self.args.repeat_pct))
         self.compare_fabric()
         self.compare_baseline()
+
+    def judge_pcie_path(self, key, title):
+        if self.vendor == "enflame" or getattr(self.args, "skip_pcie_path", False):
+            return
+        rec = self.results.get(key) or {}
+        path = rec.get("pcie_path") or {}
+        pre = path.get("pre") or []
+        post = path.get("post") or []
+        if not pre or not post:
+            self.check(False, "%s 没有负载前后 PCIe 快照" % title)
+            return
+        for ok, text in pcie_path.evaluate_link(pre, post, replay_max=self.args.replay_max):
+            self.check(ok, "%s %s" % (title, text))
+
+    def judge_host_bw(self, key, title, label, samples, abs_floor):
+        # 显式 --h2d-min/--d2h-min 仍按绝对 GB/s。默认按该卡协商链路理论带宽动态判定。
+        rec = self.results.get(key) or {}
+        gpus = rec.get("gpus") or []
+        post = (rec.get("pcie_path") or {}).get("post") or []
+        metric = "h2d" if label == "H2D" else "d2h"
+        matrix = (rec.get(metric) or {}).get("matrix")
+        pairs = pcie_path.host_pairs(gpus, samples, matrix)
+        try:
+            ratio = float(self.args.pcie_eff_min)
+        except (TypeError, ValueError):
+            ratio = 0.0
+        use_theory = (
+            abs_floor is None
+            and ratio > 0
+            and self.vendor != "enflame"
+            and not getattr(self.args, "skip_pcie_path", False)
+            and post
+            and pairs
+        )
+        if not use_theory:
+            floor = 40.0 if abs_floor is None else float(abs_floor)
+            low = [v for v in samples if v < floor]
+            self.check(
+                not low,
+                "%s %s 每卡 >= %.2f GB/s，最低 %.2f" % (title, label, floor, min(samples)),
+            )
+            return
+        by_idx = {}
+        for row in post:
+            try:
+                by_idx[int(row.get("index"))] = row
+            except (TypeError, ValueError):
+                continue
+        for gpu, sample in pairs:
+            need, theo, source = pcie_path.card_floor(
+                by_idx.get(int(gpu)) or {},
+                self.mps,
+                ratio,
+                40.0,
+            )
+            ok = float(sample) + 1e-9 >= need
+            if source == "theory":
+                text = "%s %s GPU %s %.2f GB/s >= 协商链路理论 %.2f x %.0f%% = %.2f" % (
+                    title, label, gpu, float(sample), theo, ratio * 100.0, need,
+                )
+            else:
+                text = "%s %s GPU %s %.2f GB/s >= 回退 %.2f GB/s（读不到该卡理论带宽）" % (
+                    title, label, gpu, float(sample), need,
+                )
+            self.check(ok, text)
 
     def scenario_ran(self, key):
         rec = self.results.get(key) or {}
@@ -1502,6 +1591,9 @@ class Runner(object):
                     "bi_samples_gbps": meta.get("bi_samples") or [],
                     "access_bad": meta.get("access_bad") or [],
                 }
+            path = rec.get("pcie_path") or {}
+            if path:
+                entry["pcie_path"] = path
             d2d = rec.get("d2d") or {}
             if d2d:
                 entry["d2d"] = {
@@ -1700,8 +1792,26 @@ def build_parser():
     )
     parser.add_argument("--no-toggle", action="store_true", help="不调用 diagnostics 切换 crosslink")
     parser.add_argument("--baseline", default="", help="上一轮 summary.json，用于持平或更优")
-    parser.add_argument("--h2d-min", type=float, default=40.0)
-    parser.add_argument("--d2h-min", type=float, default=40.0)
+    parser.add_argument(
+        "--h2d-min", type=float, default=None,
+        help="H2D 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-eff-min，算不出时回退 40",
+    )
+    parser.add_argument(
+        "--d2h-min", type=float, default=None,
+        help="D2H 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-eff-min，算不出时回退 40",
+    )
+    parser.add_argument(
+        "--pcie-eff-min", type=float, default=0.65,
+        help="H2D/D2H 相对协商链路理论带宽的下限，默认 0.65；0 表示回退绝对门限 40",
+    )
+    parser.add_argument(
+        "--replay-max", type=int, default=10,
+        help="负载前后 PCIe replay 增量上限，默认 10",
+    )
+    parser.add_argument(
+        "--skip-pcie-path", action="store_true",
+        help="跳过负载后 Gen/Width、链路稳定性和 replay 检查；H2D/D2H 回退每卡 40 GB/s",
+    )
     parser.add_argument("--d2d-min", type=float, default=40.0)
     parser.add_argument("--p2p-min", type=float, default=40.0)
     parser.add_argument("--dev-pct", type=float, default=5.0, help="卡间或同 Switch 对偏差上限")

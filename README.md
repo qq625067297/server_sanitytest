@@ -316,7 +316,7 @@ bash scripts/run_job.sh /path/job.yaml --entry lane_margin_main
 
 ### 5. `gpu_perf_main`（GPU 性能测试）
 
-工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。完整跑约 1–2 小时，调试加 `--quick`。
+工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。完整跑约 1–2 小时，调试加 `--quick`。NVIDIA 在 warmup 之后、H2D/D2H 前后采 PCIe 快照：负载后 Gen/Width 须达到能力值，前后链路不能跳变，replay 增量默认不超过 10；H2D/D2H 默认按该卡负载后协商链路的理论带宽 × 65% 作为每卡标准；读不到链路或 MPS 时回退 `40 GB/s`。显式 `--h2d-min` / `--d2h-min` 仍按绝对 GB/s。`--skip-pcie-path` 可关掉链路检查，带宽回退 40 GB/s。
 
 ```bash
 python3 sanitytest.py gpu_perf_main 192.168.10.175 root 1 --quick
