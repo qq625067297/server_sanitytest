@@ -22,14 +22,19 @@ def _ensure_host(host, username, password):
 
 def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
                         exit_code=None, host=None, artifacts=None, metrics=None,
-                        cases=None, case_map=None, case_ids=None, diagnostics=None):
+                        cases=None, case_map=None, case_ids=None, diagnostics=None,
+                        skipped=False):
     """Loud end-of-run block + ``result.json``（平台 / 人可读，见 docs/PLATFORM_CONTRACT.md）。"""
     import logging
     from comm.result_contract import (
         build_entry_result, normalize_status, write_entry_result,
     )
 
-    status = "PASSED" if passed else "FAILED"
+    if skipped:
+        status = "SKIPPED"
+        passed = True
+    else:
+        status = "PASSED" if passed else "FAILED"
     bar = "=" * 72
     block = [bar, "  FINAL RESULT  |  %s  |  %s" % (entry, status), bar]
     for line in lines or []:
@@ -65,7 +70,10 @@ def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
         )
         payload = build_entry_result(
             entry=entry,
-            status=normalize_status(passed=passed, exit_code=rc),
+            status=normalize_status(
+                status="SKIP" if skipped else None,
+                passed=passed, exit_code=rc,
+            ),
             exit_code=rc,
             host=host,
             message=msg,
@@ -83,7 +91,7 @@ def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
         if logger is not None:
             logger.warning("write result.json skipped: %s", e)
 
-    color = "green" if passed else "red"
+    color = "yellow" if skipped else ("green" if passed else "red")
     try:
         click.secho(text, fg=color, bold=True, err=False)
     except Exception:

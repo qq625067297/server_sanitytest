@@ -269,10 +269,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--iperf-time", type=int, default=200, help="iperf3 单次时长(秒)(-t)")
     parser.add_argument("--iperf-interval", type=int, default=1, help="iperf3 每轮间隔(秒)")
     parser.add_argument("--iperf", dest="no_iperf", action="store_false",
-                        help="开启 iperf（覆盖配置/默认的 --no-iperf）")
+                        help="保留参数。套件内打流已去掉，传入也不会启动 iperf")
     parser.add_argument("--no-iperf", dest="no_iperf", action="store_true",
-                        help="关闭 iperf 打流（scenario 下跳过 iperf）")
-    parser.set_defaults(no_iperf=False)
+                        help="保留参数。套件内打流已去掉")
+    parser.set_defaults(no_iperf=True)
 
     parser.add_argument(
         "--phase-duration", type=float, default=7200.0,

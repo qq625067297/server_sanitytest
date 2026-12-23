@@ -39,13 +39,14 @@ SUITES = {
         "cwd": os.path.join(HERE, "mixed_stress"),
         "script": "gpu_mixed_stress_auto.py",
         # 默认跟配置走（含 burn）；要关 burn 请显式 --no-burn
-        "default_args": ["--config", "mixed_stress_config.json", "--no-iperf"],
+        "default_args": ["--config", "mixed_stress_config.json"],
         "pass_diagnostics_cli": False,
         # Light help via argparse builder (avoid importing heavy ms_runners)
         "help_parser": ("core.ms_types", "_build_parser"),
         "help_hint": (
             "以下为全部可透传参数，写在命令末尾或 workflow 的 extra 里。\n"
-            "入口默认还会带上: --config mixed_stress_config.json --no-iperf\n"
+            "入口默认还会带上: --config mixed_stress_config.json\n"
+            "套件内不再打流。GPU 压测期间的网络压测由并行 net_perf 负责。\n"
             "正常 scenario（无杀进程，默认会跑 burn）。--no-burn 可关掉 burn。\n"
             "杀进程变体: --suite mixed_stress_kill；两者串行: --suite mixed_stress_all"
         ),
@@ -53,16 +54,16 @@ SUITES = {
     "mixed_stress_kill": {
         "cwd": os.path.join(HERE, "mixed_stress"),
         "script": "gpu_mixed_stress_auto.py",
-        # kill 配置自带 kill_in_scenario / no_burn；仍加 --no-iperf 与正常项一致
+        # kill 配置自带 kill_in_scenario / no_burn。套件内不打流。
         "default_args": [
             "--config", "mixed_stress_config_kill.json",
-            "--no-iperf",
         ],
         "pass_diagnostics_cli": False,
         "help_parser": ("core.ms_types", "_build_parser"),
         "help_hint": (
             "以下为全部可透传参数，写在命令末尾或 workflow 的 extra 里。\n"
-            "入口默认还会带上: --config mixed_stress_config_kill.json --no-iperf\n"
+            "入口默认还会带上: --config mixed_stress_config_kill.json\n"
+            "套件内不再打流。GPU 压测期间的网络压测由并行 net_perf 负责。\n"
             "scenario + 杀进程。配置默认 no_burn；命令行加 --burn 可重新打开。\n"
             "与正常项串行: --suite mixed_stress_all"
         ),
@@ -303,8 +304,15 @@ def _shared_upload_members():
         "comm/port_bdf_snapshot.py",  # reuse port_bdf.json on DUT
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
+        "comm/switch_endpoints.py",
         "lt_stress/__init__.py",
         "lt_stress/diag_resolve.py",
+        "lt_stress/companion_stress.py",
+        "nvme_perf/run_nvme_perf.py",
+        "net_perf/perf_test.sh",
+        "net_perf/net_perf_test.sh",
+        "net_perf/ib_perf_test.sh",
+        "net_perf/platform_info.py",
     ):
         if os.path.isfile(os.path.join(REBOOT_ROOT, rel)):
             members.append(rel)
@@ -498,15 +506,41 @@ def _run_one_remote(
             argv = list(argv or []) + ["--log-dir", str(remote_log_root)]
     env_prefix, _ = _remote_env_prefix(remote_dir, diag_home)
     remote_cwd = "%s/%s" % (remote_dir, local_suite)
-    remote_cmd = (
-        "cd %s && %s python3 -u %s %s"
-        % (
-            shlex.quote(remote_cwd),
-            env_prefix,
-            shlex.quote(info["script"]),
-            " ".join(shlex.quote(a) for a in argv),
-        )
+    gpu_cmd = "%s python3 -u %s %s" % (
+        env_prefix,
+        shlex.quote(info["script"]),
+        " ".join(shlex.quote(a) for a in argv),
     )
+    from lt_stress.companion_stress import GPU_SUITES
+    if suite in GPU_SUITES and remote_log_root:
+        companion_dir = "%s/companion" % remote_log_root.rstrip("/")
+        switchinfo = "%s/switchinfo_std.json" % remote_dir.rstrip("/")
+        remote_cmd = (
+            "cd %s && chmod +x %s/net_perf/perf_test.sh %s/net_perf/net_perf_test.sh "
+            "%s/net_perf/ib_perf_test.sh && mkdir -p %s && "
+            "%s python3 -u %s/lt_stress/companion_stress.py "
+            "--suite %s --suite-argv %s --log-dir %s --repo %s --switchinfo %s "
+            "--cwd %s -- python3 -u %s %s"
+            % (
+                shlex.quote(remote_cwd),
+                shlex.quote(remote_dir),
+                shlex.quote(remote_dir),
+                shlex.quote(remote_dir),
+                shlex.quote(companion_dir),
+                env_prefix,
+                shlex.quote(remote_dir),
+                shlex.quote(suite),
+                shlex.quote(json_argv(argv)),
+                shlex.quote(companion_dir),
+                shlex.quote(remote_dir),
+                shlex.quote(switchinfo),
+                shlex.quote(remote_cwd),
+                shlex.quote(info["script"]),
+                " ".join(shlex.quote(a) for a in argv),
+            )
+        )
+    else:
+        remote_cmd = "cd %s && %s" % (shlex.quote(remote_cwd), gpu_cmd)
     if logger:
         logger.info("lt_stress remote: %s", remote_cmd)
     console_fp = None
@@ -531,7 +565,12 @@ def _run_one_remote(
             console_fp.close()
 
 
-def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None) -> int:
+def json_argv(argv) -> str:
+    import json
+    return json.dumps(list(argv or []), ensure_ascii=False)
+
+
+def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None) -> int:
     info = SUITES.get(suite)
     if not info:
         raise ValueError("unknown suite %r (allow: %s)" % (suite, ", ".join(SUITES)))
@@ -554,7 +593,29 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
     # Prefer project root so `import lt_stress.diag_resolve` works locally
     pp = run_env.get("PYTHONPATH", "")
     run_env["PYTHONPATH"] = REBOOT_ROOT + ((":" + pp) if pp else "")
+    from lt_stress.companion_stress import GPU_SUITES, run_gpu_with_companions
+    from comm.switch_endpoints import workflow_switchinfo_path
+
+    if suite in GPU_SUITES:
+        companion_dir = os.path.join(log_dir or cwd, "companion")
+        return run_gpu_with_companions(
+            cmd, suite=suite, suite_argv=argv, log_dir=companion_dir,
+            repo_root=REBOOT_ROOT, switchinfo=workflow_switchinfo_path(),
+            cwd=cwd, env=run_env, logger=logger,
+        )
     return int(subprocess.run(cmd, cwd=cwd, env=run_env, check=False).returncode)
+
+
+def _upload_workflow_switchinfo(host, username, password, remote_dir, logger=None):
+    from comm.switch_endpoints import workflow_switchinfo_path
+
+    path = workflow_switchinfo_path()
+    if not path:
+        return
+    remote = "%s/switchinfo_std.json" % remote_dir.rstrip("/")
+    _scp(host, username, password, path, remote)
+    if logger:
+        logger.info("uploaded switchinfo for companion stress: %s", remote)
 
 
 def run_remote(
@@ -602,6 +663,7 @@ def run_remote_many(
     extra_argv = _prepare_remote_crosslink_argv(
         host, username, password, remote_dir, extra_argv, logger=logger,
     )
+    _upload_workflow_switchinfo(host, username, password, remote_dir, logger=logger)
 
     if not diag_home:
         diag_home = _probe_diag_home(ssh)

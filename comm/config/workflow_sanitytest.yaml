@@ -215,6 +215,7 @@ workflow:
       case_map:   # case_id → item_id；未映射的跑出项仍进 cases[]（无 case_id）
         TC-NET-TCP-UNI: net.bandwidth.tcp-uni
       net_mode: net
+      # 不写 bdf：脚本按网线自动配对整机网卡。需要时再指定：
       # bdf: "16:00.0,16:00.1"
       # 5s 窗口偏短，平均带宽易抖；15s 更稳，整体仍可接受
       duration: 15
@@ -226,7 +227,8 @@ workflow:
       enabled: true
       suite: mixed_stress
       # 不写则用顶层 crosslink；本步可覆盖
-      extra: "--duration 300 --burn --no-iperf"
+      extra: "--duration 300 --burn"
+      # mixed 期间：switch 下有 NVMe 则同时多盘压测；switch 下网卡连通则同时网络压测
 
     - id: multi
       entry: lt_stress_main
@@ -234,6 +236,7 @@ workflow:
       suite: multi_stress
       # 不写则用顶层 crosslink；本步可覆盖
       extra: "--duration 3600 --item-duration 600"
+      # multi 期间同样并行盘压测和网络压测，条件与 mixed 相同
 
     - id: lt_loop
       entry: lt_loop

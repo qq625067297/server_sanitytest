@@ -100,6 +100,8 @@ def main() -> int:
         parser.set_defaults(**filtered)
 
     args = parser.parse_args()
+    if "--iperf" in sys.argv:
+        print("mixed 套件已去掉内部打流，忽略 --iperf", file=sys.stderr)
     workdir = Path(args.workdir).resolve()
     press_script = (workdir / args.press).resolve() if not os.path.isabs(args.press) else Path(args.press).resolve()
     iperf_script = (workdir / args.iperf_script).resolve() if not os.path.isabs(args.iperf_script) else Path(args.iperf_script).resolve()
@@ -259,7 +261,7 @@ def main() -> int:
         iperf_parallel=int(args.iperf_parallel),
         iperf_time_s=int(args.iperf_time),
         iperf_interval_s=int(args.iperf_interval),
-        enable_iperf=not bool(getattr(args, "no_iperf", False)),
+        enable_iperf=False,
         plan=str(args.plan),
         phase_p2p_nccl_repeats=int(args.phase_p2p_nccl_repeats),
         phase_burn_repeats=int(args.phase_burn_repeats),
@@ -404,12 +406,7 @@ def main() -> int:
     if args.only_kill:
         root_logger.info("only-kill 模式：不启动压测命令")
     elif cfg.plan == "scenario":
-        if cfg.enable_iperf and ((not cfg.iperf_bdf1) or (not cfg.iperf_bdf2)):
-            root_logger.error("scenario 模式启用 iperf 时需要指定 --iperf-bdf1/--iperf-bdf2")
-            _write_result_file(log_dir, "FAIL", ["exit_code=1", "reason=missing_iperf_bdf", f"log_dir={log_dir}"])
-            return 1
-        if not cfg.enable_iperf:
-            root_logger.warning("已关闭 iperf（--no-iperf）：scenario 将跳过打流")
+        root_logger.info("mixed 套件不再打流；网络压测由并行的 net_perf 负责")
         stress_thread = threading.Thread(
             target=_scenario_loop, args=(cfg, press_logger, stop_event, stop_state, _cmd_error_stop), daemon=True
         )

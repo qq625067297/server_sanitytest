@@ -1,12 +1,11 @@
 # GPU 混合压测脚本说明
 
-本目录提供 GPU 混合压测自动化脚本，用于在同一台机器上同时执行 GPU 压测、网口 iperf 打流、周期性 kill（可选），并通过 `nvidia-smi` + `dmesg` 监控掉卡，满足条件后自动退出并保存日志。
+本目录提供 GPU 混合压测自动化脚本，用于执行 GPU 压测和周期性 kill（可选），并通过 `nvidia-smi` + `dmesg` 监控掉卡。套件内不再做网口打流；GPU 压测期间的网络压测由工程并行拉起的 `net_perf` 负责。
 
 ## 脚本
 
 - `gpu_mixed_stress_auto.py`：主控脚本
 - `gpu_press.sh`：脚本压测模式示例（可选）
-- `iperf_press.sh`：同机双口直连的 iperf3 打流脚本（netns 方式，保证流量走物理口）
 - `gpu-burn/`：内置 gpu-burn 源码与构建文件（如需用 GPU Burn 压测）
 
 ## 依赖与权限
@@ -16,8 +15,6 @@
   - `nvidia-smi`
   - `dmesg`（使用 `dmesg -w` 跟随）
   - `fuser`（killer 模式使用：`fuser -kv /dev/nvidia*`）
-  - `iperf3`（当启用 iperf 打流时）
-  - `ip`、`ss`（iperf_press.sh 依赖）
   - （可选）`ipmitool`（如启用 SEL 采集相关逻辑）
 
 ## 日志输出

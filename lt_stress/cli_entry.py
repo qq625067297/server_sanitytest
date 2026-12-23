@@ -295,6 +295,7 @@ def register(cli):
                 rc = run_local(
                     name, extra_argv=extra_argv, logger=logger, env=env,
                     port_bdf_json=port_bdf_json,
+                    log_dir=get_log_dir(logger),
                 )
                 results.append((name, rc))
                 logger.info("suite %s finished rc=%s", name, rc)

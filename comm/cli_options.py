@@ -477,7 +477,11 @@ def net_perf_cli():
         ),
         click.option(
             "--bdf", default=None,
-            help="BDF：单口、或一对 a,b；多对用分号 a,b;c,d",
+            help="指定 BDF：单口、或一对 a,b；多对用分号 a,b;c,d。不写则按网线自动配对整机网卡",
+        ),
+        click.option(
+            "--require-switch-link/--no-require-switch-link", default=False, show_default=True,
+            help="仅当 switch 下至少两块网卡链路连通时才开跑，否则 SKIP。开跑后仍由脚本扫整机网卡",
         ),
         click.option("--duration", type=int, default=None, help="功能测试带宽秒数"),
         click.option("--stress", type=int, default=None, help="压测秒数；0 不压测"),

@@ -188,6 +188,7 @@ from comm.crosslink_cli_entry import register as _reg_crosslink
 from stress.reboottest.cli_entry import register as _reg_reboot
 from lt_stress.cli_entry import register as _reg_lt
 from net_perf.cli_entry import register as _reg_net
+from nvme_perf.cli_entry import register as _reg_nvme
 from gpu_perf.cli_entry import register as _reg_gpu
 from switch_stress.cli_entry import register as _reg_switch_stress
 from comm.lane_margin_entry import register as _reg_lane
@@ -198,6 +199,7 @@ _reg_crosslink(cli)
 _reg_reboot(cli)
 _reg_lt(cli)
 _reg_net(cli)
+_reg_nvme(cli)
 _reg_gpu(cli)
 _reg_switch_stress(cli)
 _reg_lane(cli)

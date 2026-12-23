@@ -282,6 +282,24 @@ def attach_step_log_dir(
     return src_abs
 
 
+def _step_status(step_dir, rc):
+    """Prefer the step result.json status so SKIP stays SKIP."""
+    if step_dir:
+        path = os.path.join(step_dir, "result.json")
+        if os.path.isfile(path):
+            try:
+                import json as _json
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = _json.load(fh)
+                status = str((data or {}).get("status") or "").strip().upper()
+                if status in ("PASS", "FAIL", "ERROR", "SKIP"):
+                    return status
+            except (OSError, ValueError, TypeError):
+                pass
+    from comm.result_contract import normalize_status as _normalize_status
+    return _normalize_status(exit_code=rc)
+
+
 def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional[str]:
     """Why this step must abort the rest of the workflow.
 
@@ -778,7 +796,7 @@ def run_workflow(
             step_records.append({
                 "step_id": label,
                 "entry": entry,
-                "status": normalize_status(exit_code=rc),
+                "status": _step_status(step_dir, rc),
                 "exit_code": int(rc),
                 "case_id": (cids[0] if len(cids) == 1 else None),
                 "case_ids": cids,

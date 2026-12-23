@@ -58,6 +58,10 @@ ENTRIES: Tuple[Entry, ...] = (
         ("switchstress", None),
         ("fabric_stress", None),
     )),
+    Entry("nvme_perf_main", "nvme_perf", (
+        ("nvme_perf", None),
+        ("nvme", None),
+    )),
     Entry("net_perf_main", "net_perf", (
         ("net_perf", None),
         ("netperf", None),

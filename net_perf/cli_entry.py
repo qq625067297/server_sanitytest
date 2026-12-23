@@ -1,13 +1,92 @@
 """CLI: net_perf_main."""
-import datetime
 import os
 import sys
 import click
 
 from comm.cli_options import net_perf_cli
 from comm.entry_support import _emit_final_verdict, _ensure_host
-from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
+from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 from stress.reboottest.logs import log_run_header
+
+
+def _switch_nics_connected(logger, host, username, password, local):
+    """True when at least two switch NICs have carrier. Used only to decide whether to run."""
+    from comm.switch_endpoints import discover, workflow_switchinfo_path
+
+    std = workflow_switchinfo_path()
+    if local or std:
+        bdfs = discover("net", std)
+    else:
+        bdfs = _remote_switch_nics(logger, host, username, password)
+    if logger:
+        logger.info("switch NICs from switchinfo/scan: %s", ",".join(bdfs) or "(none)")
+    if len(bdfs) < 2:
+        return False
+    live = 0
+    for bdf in bdfs:
+        if _carrier_up(bdf, host, username, password, local):
+            live += 1
+    if logger:
+        logger.info("switch NICs with carrier: %s", live)
+    return live >= 2
+
+
+def _remote_switch_nics(logger, host, username, password):
+    import shlex
+    import subprocess
+    from comm.remote_run import scp, ssh_base
+
+    remote_dir = "/tmp/switch_endpoints_scan"
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ssh = ssh_base(host, username, password)
+    subprocess.run(ssh + ["mkdir -p %s/comm" % remote_dir], check=False, timeout=30)
+    scp(host, username, password, os.path.join(here, "comm", "switch_endpoints.py"),
+        remote_dir + "/comm/switch_endpoints.py")
+    init_py = os.path.join(here, "comm", "__init__.py")
+    if os.path.isfile(init_py):
+        scp(host, username, password, init_py, remote_dir + "/comm/__init__.py")
+    cmd = (
+        "PYTHONPATH=%s python3 -c %s"
+        % (shlex.quote(remote_dir), shlex.quote(
+            "from comm.switch_endpoints import scan_live; print('\\n'.join(scan_live('net')))"
+        ))
+    )
+    proc = subprocess.run(ssh + [cmd], capture_output=True, text=True, timeout=120, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError("scan switch NICs failed: %s" % ((proc.stderr or "")[:300]))
+    return [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+
+
+def _carrier_up(bdf, host, username, password, local):
+    if local:
+        base = "/sys/bus/pci/devices/%s/net" % bdf
+        if not os.path.isdir(base):
+            return False
+        for name in os.listdir(base):
+            path = os.path.join(base, name, "carrier")
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    if fh.read().strip() == "1":
+                        return True
+            except OSError:
+                continue
+        return False
+    import shlex
+    import subprocess
+    from comm.remote_run import ssh_base
+
+    cmd = (
+        "for n in /sys/bus/pci/devices/%s/net/*; do "
+        "cat \"$n/carrier\" 2>/dev/null; done"
+    ) % shlex.quote(bdf)
+    proc = subprocess.run(
+        ssh_base(host, username, password) + [cmd],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("read NIC carrier failed for %s: %s" % (bdf, (proc.stderr or "")[:200]))
+    return "1" in (proc.stdout or "").split()
+
 
 def register(cli):
     @cli.command("net_perf_main")
@@ -15,20 +94,37 @@ def register(cli):
     def net_perf_main(
         host, username, password, net_mode, local, bdf, duration, stress, mps,
         mtu, parallel, proto, size, remote_dir, extra, run_timeout,
+        require_switch_link,
     ):
         """网卡带宽/时延（工程内 net_perf/，源自 /autotest/net_perf_test）。
 
-        ``--mode net|ib``；远端需 root（DUT 账号一般为 root）。结果拉回当次日志目录。
+        不写 ``--bdf`` 时由脚本按网线自动配对整机网卡。``--require-switch-link``
+        只决定要不要开跑：switch 下网卡未连通则 SKIP，开跑后仍按脚本扫整机。
         """
         from net_perf.remote_runner import (
             build_argv, find_latest_summary, load_summary_pass, run_local, run_remote,
         )
 
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         _log_dir, _sub = resolve_run_log_dirs("net_perf", "net_perf_%s_%s" % (net_mode, ts))
         logger = setup_logger(log_name="net_perf", sub_dir=_sub, log_dir=_log_dir)
+        skipped = False
+        skip_reason = ""
+        inspect_failed = False
+        if require_switch_link and not bdf:
+            if not local:
+                _ensure_host(host, username, password)
+            try:
+                connected = _switch_nics_connected(logger, host, username, password, local)
+            except Exception as exc:
+                logger.error("switch NIC link check failed: %s", exc)
+                inspect_failed = True
+                connected = False
+            if not inspect_failed and not connected:
+                skipped = True
+                skip_reason = "switch 下网卡未连通"
         try:
-            argv = build_argv(
+            argv = [] if skipped or inspect_failed else build_argv(
                 mode=net_mode, extra=extra or None, bdf=bdf, duration=duration,
                 stress=stress, mtu=mtu, parallel=parallel, proto=proto, mps=mps, size=size,
             )
@@ -39,12 +135,20 @@ def register(cli):
             title="net_perf_main start",
             mode=net_mode,
             host=host if not local else "local",
-            argv=" ".join(argv),
+            argv=" ".join(argv) if argv else "(skip)",
         )
         pull_to = get_log_dir(logger) or _log_dir
         pulled = None
         diagnostics = []
-        if local:
+        if inspect_failed:
+            rc = 1
+            host_disp = "local" if local else host
+            skip_reason = "switch 下网卡连通检查失败"
+        elif skipped:
+            logger.info("net_perf skip: %s", skip_reason)
+            rc = 0
+            host_disp = "local" if local else host
+        elif local:
             rc = run_local(argv, logger=logger)
             host_disp = "local"
         else:
@@ -58,7 +162,7 @@ def register(cli):
         from comm.result_contract import cases_from_net_summary
 
         # 拉取失败时目录可能只有半份归档，不从中读取通过/失败结论。
-        summary = None if any(d["stage"] == "collect" for d in diagnostics) else (
+        summary = None if skipped or inspect_failed or any(d["stage"] == "collect" for d in diagnostics) else (
             find_latest_summary([pulled, pull_to, get_log_dir(logger)])
         )
         summary_pass, fail_lines = load_summary_pass(summary)
@@ -68,6 +172,8 @@ def register(cli):
             if rc == 0:
                 rc = 1
         extras = []
+        if skip_reason:
+            extras.append(skip_reason)
         if fail_lines:
             extras.append("failures (%s):" % len(fail_lines))
             extras.extend(fail_lines)
@@ -81,7 +187,8 @@ def register(cli):
                 if os.path.isfile(p):
                     arts.append(p)
         _emit_final_verdict(
-            logger, "net_perf_main", rc == 0,
+            logger, "net_perf_main", rc == 0 and not skipped,
+            skipped=skipped,
             lines=[
                 "host: %s" % host_disp,
                 "mode: %s" % net_mode,
@@ -89,9 +196,9 @@ def register(cli):
             ],
             extras=extras + ["[%s/%s] %s" % (d["stage"], d["code"], d["detail"]) for d in diagnostics],
             diagnostics=diagnostics,
-            exit_code=rc,
+            exit_code=0 if skipped else rc,
             host=host_disp,
             artifacts=arts,
             cases=cases_from_net_summary(summary),
         )
-        sys.exit(rc)
+        sys.exit(0 if skipped else rc)

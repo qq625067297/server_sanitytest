@@ -25,8 +25,9 @@
 - `stress/`：重启压测核心（`reboottest_asic.py` / `reboottest/`）
 - `gpu_perf/`：GPU 性能测试（自 `/autotest/gpu_perf` 纳入；外置目录仍独立）。入口 `gpu_perf_main`
 - `switch_stress/`：双 Switch 八卡 fabric 相对门禁压测（自 `/autotest/switch_stress` 纳入；外置仍独立）。入口 `switch_stress_main`
-- `net_perf/`：网卡带宽/时延（自 `/autotest/net_perf_test` 纳入；外置仍独立）。入口 `net_perf_main --mode net|ib`
-- `lt_stress/`：LT loop / mixed / multi 压测（自 `/autotest/lt_loop_mix_stress/stress` 纳入；外置仍独立）。入口 `lt_stress_main --suite …`
+- `net_perf/`：网卡带宽/时延（自 `/autotest/net_perf_test` 纳入；外置仍独立）。入口 `net_perf_main --mode net|ib`。不写 `--bdf` 时脚本按网线自动配对整机网卡，也可再指定 BDF
+- `nvme_perf/`：switch 下 NVMe 单盘/多盘读写，含性能和数据校验。入口 `nvme_perf_main`。默认按 switchinfo 选盘，可用 `--disk` / `--disks` 指定。未挂载盘默认只测前 256MB，系统盘不测
+- `lt_stress/`：LT loop / mixed / multi 压测（自 `/autotest/lt_loop_mix_stress/stress` 纳入；外置仍独立）。入口 `lt_stress_main --suite …`。GPU 压测套件运行期间，按 switchinfo 决定是否并行 switch 下的盘压测和网络压测
 - `docs/IMPORT_FEATURE.md`：**第三方功能导入规范**（对照 gpu_perf/net_perf，约半天可挂上 CLI + workflow）
 - `docs/PLATFORM_CONTRACT.md`：**命名 / result.json / case_id / case_map**（平台与人解析契约；细节以本文为准）
 - `comm/config/case_item_catalog.yaml`：脚本稳定 `item_id` 目录（写 `case_map` 前查表，不必先跑一遍）
@@ -389,7 +390,7 @@ python3 sanitytest.py run --entry reboot_main
 
 ### 8. workflow 编排 + 平台用例映射（`case_map`）
 
-多入口串联用 `comm/config/workflow_sanitytest.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / LT / 压测。`crosslink` 写在顶层作为默认；某一步写了 `crosslink` 则该步覆盖顶层。基线在按该步生效值 `cs set` 之后采集；reboot 每轮起来后再次 `cs set`，再和基线比较。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。GPU 及其父 DSP 的空闲降速不记为链路故障，掉 lane 仍失败。入口：
+多入口串联用 `comm/config/workflow_sanitytest.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / 网卡 / LT / 压测。`mixed_stress` 和 `multi_stress` 跑 GPU 压测时，switch 下有 NVMe 就同时做多盘压测和数据校验；switch 下网卡连通就同时做网络压测。套外盘压测或网络压测失败、掉盘或已测网卡掉线时，整场 GPU 压测立即停止。GPU 掉卡仍按各套件原来的掉卡规则处理。网络脚本仍按网线自动配对整机网卡。`crosslink` 写在顶层作为默认；某一步写了 `crosslink` 则该步覆盖顶层。基线在按该步生效值 `cs set` 之后采集；reboot 每轮起来后再次 `cs set`，再和基线比较。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。GPU 及其父 DSP 的空闲降速不记为链路故障，掉 lane 仍失败。入口：
 
 ```bash
 python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml

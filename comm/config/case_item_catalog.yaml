@@ -37,6 +37,13 @@ net_perf:
     具体 item_id 随拓扑/用例名变化；可先跑一遍看 result.json 里未映射项，
     再把需要入库的写进 case_map。已入库的 id 尽量不改。
 
+nvme_perf:
+  item_id_patterns:
+    - "nvme.single.perf"
+    - "nvme.multi.perf"
+    - "nvme.single.stress"
+    - "nvme.multi.stress"
+
 gpu_stab:
   # lt_stress --suite gpu_stab --scenario h2d --case-id SERVER_SYS_STAB_008
   # item_id 稳定：gpu.stab.<scenario>；平台编号只进 case_map / --case-id

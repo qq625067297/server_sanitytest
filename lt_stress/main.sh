@@ -10,8 +10,8 @@ MIXED_STRESS_DIR="${SCRIPT_DIR}/mixed_stress"
 # 配置文件已更名，避免与 diagnostics 的 CWD config.json 冲突；
 # kill 场景通过 extends 继承基配置路径，无需再配两套工具路径。
 LT_LOOP_CMD=(python3 pcie_lt_test.py --config lt_loop_config.json --auto-devices --min-auto-dsp 1)
-MIXED_STRESS_CMD=(python3 gpu_mixed_stress_auto.py --config mixed_stress_config.json --gpu-count 6 --no-iperf --no-burn)
-MIXED_STRESS_WITH_KILL_CMD=(python3 gpu_mixed_stress_auto.py --config mixed_stress_config_kill.json --gpu-count 6 --no-iperf --no-burn)
+MIXED_STRESS_CMD=(python3 gpu_mixed_stress_auto.py --config mixed_stress_config.json --gpu-count 6 --no-burn)
+MIXED_STRESS_WITH_KILL_CMD=(python3 gpu_mixed_stress_auto.py --config mixed_stress_config_kill.json --gpu-count 6 --no-burn)
 
 UID_CMD=(ipmitool raw 0x3c 0x36 0x00 0xE5 0xAA 0x04)
 QICK_BLINK='0x04'
