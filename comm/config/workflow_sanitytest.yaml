@@ -1,17 +1,17 @@
 # 工程级串行流水线（workflow.name = server_test）
 #
 # 整条流水线：
-#   python3 sanitytest.py run --job comm/config/workflow.yaml
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 #
 # 单独跑某入口（同一份配置，dut/reboot/… 共用）：
-#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry reboot_main
-#   python3 sanitytest.py --job comm/config/workflow.yaml reboot_main
-#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry flashfw_main
-#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry gpu_perf_main
-#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry lt_loop
-#   python3 sanitytest.py run --job comm/config/workflow.yaml --entry lt_stress_main
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry reboot_main
+#   python3 sanitytest.py --job comm/config/workflow_sanitytest.yaml reboot_main
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry flashfw_main
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry gpu_perf_main
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry lt_loop
+#   python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry lt_stress_main
 #
-# 顶层 dut/bmc/pdu/tool/timings/reboot 为各步共用；steps 内可覆盖。
+# 顶层 dut/bmc/pdu/tool/timings/crosslink/reboot 为各步共用；steps 内可覆盖。
 # reboot 参数写在 reboot: 下（勿用 extra）；step 里 reboot: 覆盖同名字段。
 
 dut:
@@ -48,6 +48,17 @@ timings:
   switchinfo_speed_retries: 3
   switchinfo_speed_retry_delay: 30
 
+# Crosslink 全局默认。步骤不写则用这一份；步骤里写了 crosslink 则覆盖全局。
+#   auto | crosslink.json | "0 20 0 1 4 0"
+# 基线在按该步生效值 cs set 之后采集。FUN_023 结束会 cs clear，随后恢复基线 fabric。
+# reboot 每轮起来后按本步生效值再 cs set，再做 switchinfo。
+crosslink: auto
+# crosslink: /path/crosslink.json
+# crosslink: "0 20 0 1 4 0"
+# crosslink: [0, 20, 0, 1, 4, 0]
+# expect_speed: Gen5          # F-USP/F-DSP 协商速率
+# expect_width: x16           # F-USP/F-DSP 协商宽度
+
 # diagnostics 包只在 comm/config/lab_config.yaml 的 diagnostics_tools 和 comm/tools/ 维护。
 # 这里不写 tool 即用那一处。要给本次任务单独换包时再写 tool: <包名或 zip 路径>。
 
@@ -74,17 +85,6 @@ flash:
   release: release
   flash_timeout: 1800
 
-# Crosslink（全局，step 可覆盖）：各入口共用 --crosslink 三种写法
-#   auto | crosslink.json | "0 20 0 1 4 0"
-# 发布线默认 auto：FUN_023 验证 set/clear；后续 switch_stress / gpu_perf / 压测继承并重新 cs set。
-# 单步不配 fabric 时在该 step 写 crosslink: "" 或 --no-fabric。
-crosslink: auto
-# crosslink: /path/crosslink.json
-# crosslink: "0 20 0 1 4 0"
-# crosslink: [0, 20, 0, 1, 4, 0]
-# expect_speed: Gen5          # F-USP/F-DSP 协商速率
-# expect_width: x16           # F-USP/F-DSP 协商宽度
-
 # reboot_main 共用默认（各 reboot_* step 可覆盖 mode/count 等）
 reboot:
   mode: warm               # 各 reboot_* step 用自己的 mode 覆盖
@@ -92,7 +92,7 @@ reboot:
   fail_policy: continue    # stop | continue
   # uart_cmd: "aer all 5"  # 多个用逗号分隔；末尾数字为超时
   # script: null
-  # 不在这里再写一份；用顶层 crosslink，step 需要时再覆盖 crosslink
+  # 不写则用顶层 crosslink；本段或 reboot step 可覆盖。每轮起来后 cs set，再和基线比
   lane_margin: false       # 每轮起来后采 PCIe lane margin（失败只告警）
   ignore_mep_driver: false
   ignore_gpu_link_speed: true   # 默认忽略 GPU 组 current_speed
@@ -141,7 +141,7 @@ workflow:
       entry: switchinfo_baseline_main
       enabled: true
 
-    # Crosslink 设置与清除（cs get/set/clear + port all F-USP）；继承顶层 crosslink，可本步覆盖
+    # Crosslink 设置与清除（cs get/set/clear + port all F-USP）；不写则用顶层，本步可覆盖
     - id: crosslink_fun
       entry: crosslink_fun_main
       enabled: true
@@ -194,11 +194,12 @@ workflow:
       enabled: true
       priority: P0
       case_id: TC-SW-FABRIC-P0
-      # 继承顶层 crosslink: auto
+      # 不写则用顶层 crosslink；本步可覆盖
 
     - id: gpu_perf
       entry: gpu_perf_main
       enabled: true
+      # 不写则用顶层 crosslink；本步可覆盖
       # 先制定：case_id → item_id（目录见 comm/config/case_item_catalog.yaml）
       case_map:
         TC-GPU-SW4-D2H: gpu.sw4.d2h
@@ -224,14 +225,14 @@ workflow:
       entry: lt_stress_main
       enabled: true
       suite: mixed_stress
-      # 继承顶层 crosslink（auto/json/六整数）→ 注入套件 --crosslink；显式则自动开 diag-profile
+      # 不写则用顶层 crosslink；本步可覆盖
       extra: "--duration 300 --burn --no-iperf"
 
     - id: multi
       entry: lt_stress_main
       enabled: true
       suite: multi_stress
-      # 继承顶层 crosslink；未写则 multi 默认不设 fabric（仅 cs get 查看）
+      # 不写则用顶层 crosslink；本步可覆盖
       extra: "--duration 3600 --item-duration 600"
 
     - id: lt_loop

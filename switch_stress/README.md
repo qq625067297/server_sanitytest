@@ -10,7 +10,7 @@ python3 sanitytest.py switch_stress_main HOST USER PASS --case TC-P0-08 --soak 4
 python3 sanitytest.py switch_stress_main HOST USER PASS --local --priority P0 --no-fabric
 ```
 
-`--tool` 解析为 DUT 上 `--diag`；`--crosslink` 可继承 workflow 顶层 `crosslink`。
+`--tool` 解析为 DUT 上 `--diag`。`--crosslink` 默认用 workflow 顶层值，本入口或对应 step 写了则覆盖。
 
 ## 日志契约
 

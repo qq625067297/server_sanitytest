@@ -171,7 +171,7 @@ def register(cli):
 
         工程级串行（flash/reboot/perf/stress）请用::
 
-            sanitytest.py run --job comm/config/workflow.yaml
+            sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 
         查看套件全部可透传参数::
 
@@ -250,8 +250,10 @@ def register(cli):
 
         extra_argv = list(recovered) if recovered else []
         # workflow / CLI --crosslink → 套件透传（避免 flat 字段被 Click 丢弃）
+        # lt_loop 的 argparse 不接受 --crosslink，注入会导致该套件直接退出。
         xl = str(crosslink or "").strip()
-        if xl:
+        crosslink_suites = {"mixed_stress", "mixed_stress_kill", "multi_stress"}
+        if xl and suites and all(name in crosslink_suites for name in suites):
             has_xl = any(
                 t == "--crosslink" or str(t).startswith("--crosslink=")
                 for t in extra_argv
@@ -259,10 +261,15 @@ def register(cli):
             if not has_xl:
                 extra_argv = ["--crosslink", xl] + extra_argv
                 logger.info("inject --crosslink %s into suite passthrough", xl)
+        elif xl:
+            logger.info(
+                "skip --crosslink %s for suites %s (only mixed/multi accept it)",
+                xl, ",".join(suites),
+            )
         if len(suites) > 1 and extra_argv and not suites_share_script(suites):
             logger.warning(
                 "collection mode: ignore passthrough %s (suites use different scripts; "
-                "re-run with a single --suite, or use run --job workflow.yaml)",
+                "re-run with a single --suite, or use run --job workflow_sanitytest.yaml)",
                 " ".join(extra_argv),
             )
             extra_argv = None

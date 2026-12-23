@@ -38,11 +38,13 @@ def resolve_crosslink_arg(logger, host, username, password, diag_tool_name, cros
     统一三种写法：``auto`` / ``crosslink.json`` / ``"0 20 0 1 4 0"``。
     json 路径与 FUN_023 共用 ``prepare_dut_crosslink_json``。
     """
-    if not crosslink_path or not str(crosslink_path).strip():
-        return None
     from comm.crosslink_fun import (
-        CROSSLINK_JSON, prepare_dut_crosslink_json, resolve_crosslink_set_target,
+        CROSSLINK_JSON, crosslink_spec_text, prepare_dut_crosslink_json,
+        resolve_crosslink_set_target,
     )
+    crosslink_path = crosslink_spec_text(crosslink_path)
+    if not crosslink_path:
+        return None
     from .remote_checks import resolve_diag_bin
 
     diag = resolve_diag_bin(diag_tool_name) or (

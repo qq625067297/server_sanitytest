@@ -11,7 +11,7 @@ cd "${PROJECT_ROOT}"
 if [[ $# -lt 1 ]]; then
   echo "usage: $0 JOB.yaml [--entry flashfw_main|reboot_main|…]" >&2
   echo "example: $0 comm/config/job.example.yaml --entry reboot_main" >&2
-  echo "workflow: python3 sanitytest.py run --job comm/config/workflow.yaml" >&2
+  echo "workflow: python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml" >&2
   exit 2
 fi
 JOB="$1"

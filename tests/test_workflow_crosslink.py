@@ -1,0 +1,76 @@
+# -*- coding: utf-8 -*-
+"""Workflow crosslink: global default, step override."""
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from comm import workflow
+from comm.job_config import flatten_job
+
+
+class WorkflowCrosslinkTest(unittest.TestCase):
+    def test_global_default_and_step_override_are_applied(self):
+        job = {
+            "dut": {"host": "dut-a", "username": "u", "password": "p"},
+            "crosslink": "auto",
+            "workflow": {
+                "switchinfo_gate": False,
+                "steps": [
+                    {"id": "flash", "entry": "flashfw_main"},
+                    {"id": "base", "entry": "switchinfo_baseline_main"},
+                    {"id": "fun", "entry": "crosslink_fun_main"},
+                    {
+                        "id": "gpu",
+                        "entry": "gpu_perf_main",
+                        "crosslink": "0 20 0 1 4 0",
+                    },
+                    {"id": "mixed", "entry": "lt_stress_main", "suite": "mixed_stress"},
+                ],
+            },
+        }
+        seen = []
+        applied = []
+
+        def fake_invoke(ctx, entry, flat, extra=None):
+            seen.append((entry, flat.get("crosslink")))
+            return 0
+
+        def fake_resolve(logger, host, username, password, tool, spec):
+            text = str(spec).strip()
+            if text == "auto":
+                return "1 2 0 3 4 0"
+            return text
+
+        def fake_apply(logger, host, username, password, tool, arg, timeout=180):
+            applied.append(str(arg))
+
+        with mock.patch.object(workflow, "invoke_entry", side_effect=fake_invoke), \
+                mock.patch.object(workflow, "_fabric_tool", return_value="diagnostics"), \
+                mock.patch("stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve), \
+                mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
+                mock.patch("comm.crosslink_fun.clear_environment_crosslink"), \
+                mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
+            workflow.run_workflow(None, job_data=job, base_flat=flatten_job(job))
+
+        by_entry = {entry: spec for entry, spec in seen}
+        self.assertEqual(by_entry["flashfw_main"], "auto")
+        self.assertEqual(by_entry["switchinfo_baseline_main"], "1 2 0 3 4 0")
+        self.assertEqual(by_entry["crosslink_fun_main"], "auto")
+        self.assertEqual(by_entry["gpu_perf_main"], "0 20 0 1 4 0")
+        self.assertEqual(by_entry["lt_stress_main"], "1 2 0 3 4 0")
+        self.assertEqual(
+            applied,
+            [
+                "1 2 0 3 4 0",
+                "1 2 0 3 4 0",
+                "0 20 0 1 4 0",
+                "1 2 0 3 4 0",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

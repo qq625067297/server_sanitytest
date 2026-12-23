@@ -515,7 +515,7 @@ def lt_stress_cli():
             "--suite", default="lt_loop", show_default=True,
             help=f"压测套件：{' / '.join(SUITES)}；"
                  f"mixed_stress_all=正常+杀进程串行；逗号分隔集合；all={'+'.join(SUITE_ORDER)}。"
-                 "工程级串行请用 run --job comm/config/workflow.yaml",
+                 "工程级串行请用 run --job comm/config/workflow_sanitytest.yaml",
         ),
         click.option(
             "--tool", default=_diag_default, show_default="lab_config.diagnostics_tools",

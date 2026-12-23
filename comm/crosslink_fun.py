@@ -135,6 +135,15 @@ def crosslink_help(extra: str = "") -> str:
     return ("%s。%s" % (base, extra)) if extra else base
 
 
+def crosslink_spec_text(spec) -> str:
+    """Normalize YAML/CLI crosslink to the single-string form used by ``cs set``."""
+    if spec is None:
+        return ""
+    if isinstance(spec, (list, tuple)):
+        return " ".join(str(x).strip() for x in spec if str(x).strip())
+    return str(spec).strip()
+
+
 def classify_crosslink(spec, *, empty_means: str = CROSSLINK_NONE) -> str:
     """Classify ``--crosslink`` value into none|auto|six|json.
 
@@ -152,7 +161,7 @@ def classify_crosslink(spec, *, empty_means: str = CROSSLINK_NONE) -> str:
         if len(parts) == 6 and all(re.fullmatch(r"\d+", p) for p in parts):
             return CROSSLINK_SIX
         raise ValueError("crosslink list must be 6 integers, got %r" % (spec,))
-    text = str(spec).strip()
+    text = crosslink_spec_text(spec)
     if not text:
         return empty_kind
     if text.lower() == "auto":
@@ -343,6 +352,60 @@ def resolve_crosslink_set_target(
         "kind": CROSSLINK_AUTO, "skip": False,
         "six": six, "json_path": None, "argv_tail": list(six),
     }
+
+
+def apply_crosslink_arg(
+    logger, host, username, password, tool, arg, timeout=180,
+) -> None:
+    """``cs set`` an already resolved fabric argument."""
+    text = crosslink_spec_text(arg)
+    if not text:
+        return
+    from stress.reboottest.remote_checks import resolve_diag_bin
+
+    diag_bin = resolve_diag_bin(tool) or "/home/diagtools/diagnostics"
+    rc, _out = _diag_capture(
+        logger, host, username, password, diag_bin,
+        ["-i", "0", "cs", "set"] + text.split(),
+        timeout,
+    )
+    if rc != 0:
+        raise RuntimeError("environment crosslink cs set failed rc=%s: %s" % (rc, text))
+    if logger:
+        logger.info("[crosslink] environment fabric set: %s", text)
+
+
+def clear_environment_crosslink(
+    logger, host, username, password, tool, timeout=180,
+) -> None:
+    """``cs clear`` so the next fabric, including ``auto``, sees free ports."""
+    from stress.reboottest.remote_checks import resolve_diag_bin
+
+    diag_bin = resolve_diag_bin(tool) or "/home/diagtools/diagnostics"
+    rc, _out = _diag_capture(
+        logger, host, username, password, diag_bin,
+        ["-i", "0", "cs", "clear"],
+        timeout,
+    )
+    if rc != 0:
+        raise RuntimeError("environment crosslink cs clear failed rc=%s" % rc)
+    if logger:
+        logger.info("[crosslink] environment fabric cleared")
+
+
+def apply_environment_crosslink(
+    logger, host, username, password, tool, crosslink, timeout=180,
+) -> None:
+    """Put the job's fixed fabric in place. Empty crosslink leaves the DUT unchanged."""
+    spec = crosslink_spec_text(crosslink)
+    if not spec:
+        return
+    from stress.reboottest.cli import resolve_crosslink_arg
+
+    arg = resolve_crosslink_arg(logger, host, username, password, tool, spec)
+    if not arg:
+        return
+    apply_crosslink_arg(logger, host, username, password, tool, arg, timeout=timeout)
 
 
 def resolve_auto_cs_set_six_local(

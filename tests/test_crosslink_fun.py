@@ -20,6 +20,7 @@ from comm.crosslink_fun import (
     auto_cs_set_six,
     available_port_keys,
     classify_crosslink,
+    crosslink_spec_text,
     endpoints_from_spec,
     parse_crosslink_spec,
     parse_cs_get,
@@ -143,6 +144,10 @@ class CrosslinkFunTest(unittest.TestCase):
         m = merge_step_flat({"crosslink": "0 20 0 1 4 0"}, {"crosslink": "/tmp/c.json"})
         self.assertEqual(m["crosslink"], "/tmp/c.json")
         self.assertNotIn("crosslink_set", m)
+
+    def test_crosslink_spec_text_list(self):
+        self.assertEqual(crosslink_spec_text([0, 20, 0, 1, 4, 0]), "0 20 0 1 4 0")
+        self.assertEqual(crosslink_spec_text(" auto "), "auto")
 
 
 if __name__ == "__main__":

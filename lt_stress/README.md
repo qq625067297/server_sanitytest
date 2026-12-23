@@ -16,10 +16,10 @@ python3 sanitytest.py lt_stress_main HOST USER PASS --suite lt_loop
 python3 sanitytest.py lt_stress_main --local --suite mixed_stress
 ```
 
-工程级串行（flash / reboot / perf / stress）用 `comm/config/workflow.yaml`，不要用 lt_stress 内流水线：
+工程级串行（flash / reboot / perf / stress）用 `comm/config/workflow_sanitytest.yaml`，不要用 lt_stress 内流水线：
 
 ```bash
-python3 sanitytest.py run --job comm/config/workflow.yaml
+python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 ```
 
 `--tool` 使用工程统一的 `comm.tool_resolve` / reboot diagnostics 上传，不依赖本目录内的 diagnostics zip（合入时已排除大包）。

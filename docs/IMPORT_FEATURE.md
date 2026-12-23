@@ -1,6 +1,6 @@
 # 功能脚本导入规范（如何快速接入本工程）
 
-目标：把外部压测/工具目录（如 `/autotest/xxx`）嵌进本仓库后，**半天内**能通过 `sanitytest.py` / `workflow.yaml` 跑通，且日志落在当次目录、可被平台按 entry 调度。
+目标：把外部压测/工具目录（如 `/autotest/xxx`）嵌进本仓库后，**半天内**能通过 `sanitytest.py` / `workflow_sanitytest.yaml` 跑通，且日志落在当次目录、可被平台按 entry 调度。
 
 **命名 / `result.json` / `case_id` 强制契约**：见 [`PLATFORM_CONTRACT.md`](./PLATFORM_CONTRACT.md)（开发必须遵守）。
 
@@ -111,7 +111,7 @@ Entry("net_perf_main", "net_perf", (
 
 ## 4. 可选：workflow / 拓扑门禁
 
-`comm/config/workflow.yaml`：
+`comm/config/workflow_sanitytest.yaml`：
 
 ```yaml
 - id: net_perf
@@ -132,7 +132,7 @@ Entry("net_perf_main", "net_perf", (
 
 - [ ] `python3 sanitytest.py <feature>_main --help` 有完整帮助  
 - [ ] 单独跑：日志只出现在 `artifacts/logs/<feature>/…` 当次目录  
-- [ ] `run --job workflow.yaml`：日志在 `…/workflow_…/steps/<id>/`，`steps_index.txt` 有一行  
+- [ ] `run --job workflow_sanitytest.yaml`：日志在 `…/workflow_…/steps/<id>/`，`steps_index.txt` 有一行  
 - [ ] 远端失败时 exit ≠ 0，且 `stop_on_fail` 能停后续  
 - [ ] 不依赖其它天的日志 / 工程根缓存文件  
 - [ ] README 或本规范中注明：依赖（root、iperf3、工具路径等）与外置源路径  
@@ -174,7 +174,7 @@ python3 sanitytest.py net_perf_main HOST root PASS --mode net --duration 10
 python3 sanitytest.py net_perf_main HOST root PASS --mode ib --stress 60
 
 # job / workflow
-python3 sanitytest.py run --job comm/config/workflow.yaml --entry net_perf_main
+python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml --entry net_perf_main
 ```
 
 详情见 `net_perf/README.md`（上游说明原样保留）。

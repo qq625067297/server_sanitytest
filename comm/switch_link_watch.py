@@ -107,8 +107,28 @@ def parse_sample(text: str) -> Dict[str, Dict[str, Any]]:
     return found
 
 
-def compare_links(baseline: List[Dict[str, Any]], sample: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def gpu_speed_ignore_bdfs(std_path: str) -> set:
+    """GPU + parent DSP + siblings. Idle downclock changes speed on that whole link."""
+    if not std_path or not os.path.isfile(std_path):
+        return set()
+    try:
+        with open(std_path, "r", encoding="utf-8") as fh:
+            rows = json.load(fh)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(rows, list):
+        return set()
+    from comm.switchinfo_links import _bdfs_eligible_for_gpu_speed_ignore
+    return set(_bdfs_eligible_for_gpu_speed_ignore(rows))
+
+
+def compare_links(
+    baseline: List[Dict[str, Any]],
+    sample: Dict[str, Dict[str, Any]],
+    speed_ignore_bdfs=None,
+) -> List[Dict[str, Any]]:
     faults = []
+    speed_ignore = set(speed_ignore_bdfs or ())
     for rec in baseline or []:
         bdf = rec.get("bdf")
         now = sample.get(bdf)
@@ -133,7 +153,7 @@ def compare_links(baseline: List[Dict[str, Any]], sample: Dict[str, Dict[str, An
                 "issue": "width",
                 "detail": "%s %s width x%s -> x%s" % (rec.get("type"), bdf, base_w, now_w),
             })
-        if _is_switch_port(rec.get("type")):
+        if _is_switch_port(rec.get("type")) and bdf not in speed_ignore:
             base_s = rec.get("speed")
             now_s = now.get("speed")
             if base_s and now_s is not None and now_s + 1e-6 < base_s:
@@ -193,6 +213,7 @@ class LinkWatch:
         baseline: List[Dict[str, Any]],
         port_bdf: Optional[dict] = None,
         interval_s: float = 10.0,
+        speed_ignore_bdfs=None,
     ):
         self.logger = logger
         self.host = host
@@ -200,6 +221,7 @@ class LinkWatch:
         self.password = password
         self.baseline = baseline
         self.port_bdf = port_bdf
+        self.speed_ignore_bdfs = set(speed_ignore_bdfs or ())
         self.interval_s = max(5.0, float(interval_s))
         self.faults: List[Dict[str, Any]] = []
         self._stop = threading.Event()
@@ -239,7 +261,9 @@ class LinkWatch:
             if self.logger:
                 self.logger.warning("[switch-watch] sample rc=%s err=%s", rc, err)
             return
-        faults = compare_links(self.baseline, parse_sample(out))
+        faults = compare_links(
+            self.baseline, parse_sample(out), self.speed_ignore_bdfs,
+        )
         for fault in faults:
             key = (fault.get("bdf"), fault.get("issue"), fault.get("detail"))
             if key in self._seen:

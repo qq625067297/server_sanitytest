@@ -124,6 +124,8 @@ def flatten_job(data):
         k = _norm_key(key)
         if not k or k in _META_KEYS:
             return
+        if k == "crosslink" and isinstance(val, (list, tuple)):
+            val = " ".join(str(x).strip() for x in val if str(x).strip())
         out[k] = val
 
     for key, val in data.items():

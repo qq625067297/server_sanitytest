@@ -51,6 +51,13 @@ _STEP_META = {
     "case_id", "case_ids", "case_map",
 }
 
+# Flash does not set fabric. FUN_023 clears and sets by itself.
+_FABRIC_SKIP_ENTRIES = frozenset({
+    "flashfw_main",
+    "flashfw_inband_main",
+    "crosslink_fun_main",
+})
+
 
 def extract_workflow(job_data: Optional[dict]) -> Optional[Dict[str, Any]]:
     if not isinstance(job_data, dict):
@@ -303,6 +310,137 @@ def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional
     return None
 
 
+def _new_crosslink_state(base_flat: Optional[dict]) -> Dict[str, Any]:
+    from comm.crosslink_fun import crosslink_spec_text
+
+    return {
+        "resolved": {},
+        "applied": None,
+        "baseline_arg": None,
+        "tool": None,
+        "global_spec": crosslink_spec_text((base_flat or {}).get("crosslink")),
+    }
+
+
+def _fabric_tool(logger, merged: dict, state: dict) -> str:
+    if state.get("tool"):
+        return state["tool"]
+    from comm.entry_support import _prepare_tool
+    from stress.reboottest.remote_checks import is_dut_diag_bin, resolve_diag_bin
+    from stress.reboottest.runner import prepare_host_support_files
+
+    tool_name, diag_zip = _prepare_tool(logger, merged.get("tool"))
+    host = merged.get("host")
+    username = merged.get("username")
+    password = merged.get("password")
+    if is_dut_diag_bin(tool_name):
+        diag = tool_name
+    else:
+        pkg = prepare_host_support_files(
+            logger, host, username, password, tool_name, diag_zip=diag_zip,
+        )
+        diag = resolve_diag_bin(pkg) or tool_name
+    state["tool"] = diag
+    return diag
+
+
+def _resolve_workflow_crosslink(
+    logger, merged: dict, state: dict, host, username, password,
+) -> str:
+    """Resolve this step's crosslink once. ``auto`` keeps the first picked ports."""
+    from comm.crosslink_fun import (
+        CROSSLINK_AUTO,
+        classify_crosslink,
+        clear_environment_crosslink,
+        crosslink_spec_text,
+    )
+    from stress.reboottest.cli import resolve_crosslink_arg
+
+    spec = crosslink_spec_text(merged.get("crosslink"))
+    if not spec:
+        return ""
+    cached = (state.get("resolved") or {}).get(spec)
+    if cached:
+        return cached
+    tool = _fabric_tool(logger, merged, state)
+    timeout = int(merged.get("cmd_timeout") or 180)
+    if (
+        classify_crosslink(spec, empty_means="none") == CROSSLINK_AUTO
+        and state.get("applied")
+    ):
+        # Occupied crosslink ports disappear from cs get; clear before picking again.
+        clear_environment_crosslink(
+            logger, host, username, password, tool, timeout=timeout,
+        )
+        state["applied"] = None
+    arg = resolve_crosslink_arg(logger, host, username, password, tool, spec)
+    if not arg:
+        raise RuntimeError("crosslink %s resolved to empty cs set args" % spec)
+    state.setdefault("resolved", {})[spec] = arg
+    if logger:
+        logger.info("[crosslink] step fabric %s -> %s", spec, arg)
+    return arg
+
+
+def _ensure_workflow_crosslink(
+    logger, merged: dict, state: dict,
+) -> None:
+    """Apply the step's effective crosslink and pin the entry to that fabric."""
+    from comm.crosslink_fun import apply_crosslink_arg, clear_environment_crosslink
+
+    host = merged.get("host")
+    username = merged.get("username")
+    password = merged.get("password")
+    if not (host and username and password is not None):
+        return
+    arg = _resolve_workflow_crosslink(logger, merged, state, host, username, password)
+    if not arg:
+        return
+    tool = _fabric_tool(logger, merged, state)
+    timeout = int(merged.get("cmd_timeout") or 180)
+    if state.get("applied") and state.get("applied") != arg:
+        clear_environment_crosslink(
+            logger, host, username, password, tool, timeout=timeout,
+        )
+        state["applied"] = None
+    apply_crosslink_arg(
+        logger, host, username, password, tool, arg, timeout=timeout,
+    )
+    state["applied"] = arg
+    merged["crosslink"] = arg
+
+
+def _restore_baseline_crosslink(
+    logger, merged: dict, state: dict, host, username, password,
+) -> None:
+    """After FUN_023 clears fabric, put back the baseline fabric."""
+    from comm.crosslink_fun import apply_crosslink_arg, crosslink_spec_text
+
+    if not (host and username and password is not None):
+        return
+    state["applied"] = None
+    arg = state.get("baseline_arg")
+    if not arg:
+        spec = state.get("global_spec") or crosslink_spec_text(merged.get("crosslink"))
+        if not spec:
+            return
+        probe = dict(merged)
+        probe["crosslink"] = spec
+        arg = _resolve_workflow_crosslink(
+            logger, probe, state, host, username, password,
+        )
+    if not arg:
+        return
+    tool = _fabric_tool(logger, merged, state)
+    timeout = int(merged.get("cmd_timeout") or 180)
+    apply_crosslink_arg(
+        logger, host, username, password, tool, arg, timeout=timeout,
+    )
+    state["applied"] = arg
+    if logger:
+        logger.info("[crosslink] restored baseline fabric: %s", arg)
+
+
 def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None) -> int:
     """Invoke a sanitytest Click command; return process-style rc (0=ok)."""
     import click
@@ -341,12 +479,13 @@ def _start_link_watch(logger, merged, out_dir):
     """Sample Switch links while a traffic step runs. None if there is no baseline."""
     try:
         from comm.port_bdf_snapshot import load_port_bdf, workflow_port_bdf_path
-        from comm.switch_link_watch import LinkWatch, load_baseline_links
+        from comm.switch_link_watch import LinkWatch, gpu_speed_ignore_bdfs, load_baseline_links
     except Exception as exc:
         if logger:
             logger.warning("[switch-watch] unavailable: %s", exc)
         return None
-    baseline = load_baseline_links(os.path.join(out_dir, WORKFLOW_STD_NAME))
+    std_path = os.path.join(out_dir, WORKFLOW_STD_NAME)
+    baseline = load_baseline_links(std_path)
     host = (merged or {}).get("host")
     username = (merged or {}).get("username")
     password = (merged or {}).get("password")
@@ -359,7 +498,10 @@ def _start_link_watch(logger, merged, out_dir):
             port_bdf = load_port_bdf(port_path)
         except (OSError, ValueError):
             port_bdf = None
-    watch = LinkWatch(logger, host, username, password, baseline, port_bdf=port_bdf)
+    watch = LinkWatch(
+        logger, host, username, password, baseline, port_bdf=port_bdf,
+        speed_ignore_bdfs=gpu_speed_ignore_bdfs(std_path),
+    )
     watch.start()
     if logger:
         logger.info("[switch-watch] watching %s links during traffic", len(baseline))
@@ -472,6 +614,7 @@ def run_workflow(
     results: List[Tuple[str, str, int]] = []
     step_records: List[Dict[str, Any]] = []
     wf_started = utc_now_iso()
+    xl_state = _new_crosslink_state(base_flat)
     prev_step = os.environ.get(WORKFLOW_STEP_ID_ENV)
     prev_case = os.environ.get(TEST_CASE_ID_ENV)
     prev_cases = os.environ.get(TEST_CASE_IDS_ENV)
@@ -506,6 +649,18 @@ def run_workflow(
             host = merged.get("host")
             username = merged.get("username")
             password = merged.get("password")
+            rc = 0
+            gate_failed = False
+            if entry not in _FABRIC_SKIP_ENTRIES:
+                try:
+                    _ensure_workflow_crosslink(logger, merged, xl_state)
+                except Exception as exc:
+                    rc = 1
+                    if logger:
+                        logger.error(
+                            "[crosslink] apply step fabric before [%s] failed: %s",
+                            label, exc,
+                        )
             gate_kwargs = dict(
                 switch_vendor=merged.get("switch_vendor"),
                 ignore_mep_driver=merged.get("ignore_mep_driver"),
@@ -516,9 +671,7 @@ def run_workflow(
             # gates 也落在当次 workflow 树内
             gates_root = os.path.join(out_dir, "gates") if out_dir else None
 
-            rc = 0
-            gate_failed = False
-            if do_gate and gcfg["pre"]:
+            if rc == 0 and do_gate and gcfg["pre"]:
                 if not (host and username and password is not None):
                     if logger:
                         logger.error("pre-gate [%s]: missing host credentials", label)
@@ -556,6 +709,21 @@ def run_workflow(
                 watch = _start_link_watch(logger, merged, out_dir)
             if rc == 0:
                 rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
+            if rc == 0 and entry == "switchinfo_baseline_main":
+                xl_state["baseline_arg"] = xl_state.get("applied")
+            # FUN_023 结束会 cs clear。后续门禁前恢复基线 fabric。
+            if rc == 0 and entry == "crosslink_fun_main":
+                try:
+                    _restore_baseline_crosslink(
+                        logger, merged, xl_state, host, username, password,
+                    )
+                except Exception as exc:
+                    rc = 1
+                    if logger:
+                        logger.error(
+                            "[crosslink] restore baseline fabric after [%s] failed: %s",
+                            label, exc,
+                        )
             watch_faults = []
             if watch is not None:
                 watch_faults = watch.stop()

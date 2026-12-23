@@ -100,6 +100,7 @@ def collect_and_publish_baseline(
     ignore_mep_driver=None,
     ssh_timeout: int = 120,
     cmd_timeout: int = 180,
+    crosslink=None,
 ) -> str:
     """Upload support files, collect std into logger dir, publish to WORKFLOW_RUN_DIR."""
     from stress.reboottest.host_inventory import collect_host_inventory
@@ -122,6 +123,12 @@ def collect_and_publish_baseline(
     if tool:
         pkg = prepare_host_support_files(
             logger, host, username, password, tool, diag_zip=diag_zip,
+        )
+    if str(crosslink or "").strip():
+        from comm.crosslink_fun import apply_environment_crosslink
+        apply_environment_crosslink(
+            logger, host, username, password, pkg or tool, crosslink,
+            timeout=max(180, int(cmd_timeout or 120)),
         )
     collect_switchinfo_baseline(
         logger, host, username, password,

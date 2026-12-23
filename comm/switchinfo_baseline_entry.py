@@ -3,7 +3,7 @@ import datetime
 import sys
 import click
 
-from comm.cli_options import _diag_default, host_credentials
+from comm.cli_options import _diag_default, crosslink_option, host_credentials
 from comm.entry_support import _emit_final_verdict, _ensure_host, _prepare_tool
 from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
 from stress.reboottest.logs import log_run_header
@@ -19,9 +19,10 @@ def register(cli):
     @click.option("--ssh-timeout", type=int, default=120, show_default=True)
     @click.option("--cmd-timeout", type=int, default=180, show_default=True)
     @click.option("--ignore-mep-driver/--no-ignore-mep-driver", default=False, show_default=True)
+    @crosslink_option()
     def switchinfo_baseline_main(
         host, username, password, tool, switch_vendor, ssh_timeout, cmd_timeout,
-        ignore_mep_driver,
+        ignore_mep_driver, crosslink,
     ):
         """烧录后采集当次 switchinfo 基线（写入日志目录 / WORKFLOW_RUN_DIR）。
 
@@ -56,6 +57,7 @@ def register(cli):
                 switch_vendor=switch_vendor,
                 ignore_mep_driver=ignore_mep_driver,
                 ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
+                crosslink=crosslink,
             )
         except Exception as e:
             logger.error("switchinfo baseline failed: %s", e)

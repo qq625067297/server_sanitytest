@@ -30,7 +30,7 @@
 - `docs/IMPORT_FEATURE.md`：**第三方功能导入规范**（对照 gpu_perf/net_perf，约半天可挂上 CLI + workflow）
 - `docs/PLATFORM_CONTRACT.md`：**命名 / result.json / case_id / case_map**（平台与人解析契约；细节以本文为准）
 - `comm/config/case_item_catalog.yaml`：脚本稳定 `item_id` 目录（写 `case_map` 前查表，不必先跑一遍）
-- `comm/config/workflow.yaml`：多 step 编排模板（含 `case_map` 示例）
+- `comm/config/workflow_sanitytest.yaml`：多 step 编排模板（含 `case_map` 示例）；`workflow.yaml` 为同内容软链，旧命令仍可用
 - `comm/result_contract.py`：`result.json` / `workflow_result.json` 写入与 `case_map` 应用
 - `comm/tool_resolve.py`：工具短名 → 搜索 / 校验 / 补全路径（见 `comm/config/tools.example.yaml`）
 - `scripts/`：统一启动与清理脚本
@@ -265,7 +265,7 @@ svn 路径按平台/项目分别维护。
 
 ### 2. 烧录 + warm / DC / AC（workflow）
 
-`flash_reboot_main` 已去掉。烧录后再跑多种重启，用 `comm/config/workflow.yaml`：`flash` → `switchinfo_baseline` → `reboot_warm` / `reboot_dc` / `reboot_ac`。不需要的 step 设 `enabled: false`。
+`flash_reboot_main` 已去掉。烧录后再跑多种重启，用 `comm/config/workflow_sanitytest.yaml`：`flash` → `switchinfo_baseline` → `reboot_warm` / `reboot_dc` / `reboot_ac`。不需要的 step 设 `enabled: false`。
 
 | 模式 | step | 含义 | 额外参数 |
 | --- | --- | --- | --- |
@@ -282,7 +282,7 @@ svn 路径按平台/项目分别维护。
 要任何一步失败都停，写成 `stop_on_fail: true`。
 
 ```bash
-python3 sanitytest.py run --job comm/config/workflow.yaml
+python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 ```
 
 ### 3. `reboot_main`（仅 reboot 压测）
@@ -389,10 +389,10 @@ python3 sanitytest.py run --entry reboot_main
 
 ### 8. workflow 编排 + 平台用例映射（`case_map`）
 
-多入口串联用 `comm/config/workflow.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / LT / 压测。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。入口：
+多入口串联用 `comm/config/workflow_sanitytest.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / LT / 压测。`crosslink` 写在顶层作为默认；某一步写了 `crosslink` 则该步覆盖顶层。基线在按该步生效值 `cs set` 之后采集；reboot 每轮起来后再次 `cs set`，再和基线比较。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。GPU 及其父 DSP 的空闲降速不记为链路故障，掉 lane 仍失败。入口：
 
 ```bash
-python3 sanitytest.py run --job comm/config/workflow.yaml
+python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 # stop_on_fail 默认 false：普通 FAIL 继续；烧录失败、reboot 强制停测、switchinfo 掉卡或门禁未完成仍中断后续
 ```
 
@@ -429,7 +429,7 @@ python3 sanitytest.py run --job comm/config/workflow.yaml
 - `scripts/run_job.sh` → `sanitytest.py run --job FILE --entry …`（平台）
 - `scripts/run_flashfw.sh` → `flashfw_main`（仅烧录）
 - `scripts/run_reboot.sh`：仅 reboot 单模式压测
-- 烧录 + 多种重启：`python3 sanitytest.py run --job comm/config/workflow.yaml`
+- 烧录 + 多种重启：`python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml`
 - `scripts/run_lane_margin.sh` → `lane_margin_main` / `comm/lane_margin_test.py`
 - `scripts/run_gpu_perf.sh` → `gpu_perf_main` / `gpu_perf/run_gpu_perf.py`
 - `scripts/run_lt_stress.sh` → `lt_stress_main` / `lt_stress/`
