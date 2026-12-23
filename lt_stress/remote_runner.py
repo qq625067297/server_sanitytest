@@ -305,6 +305,7 @@ def _shared_upload_members():
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "comm/switch_endpoints.py",
+        "comm/dut_resources.py",
         "lt_stress/__init__.py",
         "lt_stress/diag_resolve.py",
         "lt_stress/companion_stress.py",
@@ -482,6 +483,27 @@ def _append_port_bdf(argv, suite, port_bdf_json):
     return out
 
 
+def _stop_remote_suite(ssh, pidfile, logger=None):
+    """Stop the this-run remote process group recorded in ``pidfile``."""
+    if not pidfile:
+        return False
+    script = (
+        "pid=$(cat %s 2>/dev/null || true); "
+        "[ -n \"$pid\" ] || exit 1; "
+        "kill -TERM -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; "
+        "sleep 2; "
+        "kill -KILL -\"$pid\" 2>/dev/null || kill -KILL \"$pid\" 2>/dev/null || true"
+        % shlex.quote(pidfile)
+    )
+    try:
+        proc = control_command(ssh + [script], label="停止超时 LT 负载", timeout=30, check=False)
+    except (OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        if logger:
+            logger.error("stop remote suite failed: %s", exc)
+        return False
+    return proc.returncode == 0
+
+
 def _stream_ssh(cmd, timeout, console_fp):
     """从启动计时；静默、半行输出和已关闭 stdout 的进程都受同一截止时间约束。"""
     def emit(text):
@@ -495,6 +517,7 @@ def _stream_ssh(cmd, timeout, console_fp):
 def _run_one_remote(
     ssh, remote_dir, suite, extra_argv, diag_home, run_timeout, logger,
     console_log_path=None, port_bdf_json=None, remote_log_root=None,
+    companion_mode="auto", host="", inventory="",
 ):
     info = SUITES[suite]
     local_suite = os.path.basename(info["cwd"])
@@ -513,13 +536,21 @@ def _run_one_remote(
     )
     from lt_stress.companion_stress import GPU_SUITES
     if suite in GPU_SUITES and remote_log_root:
-        companion_dir = "%s/companion" % remote_log_root.rstrip("/")
-        switchinfo = "%s/switchinfo_std.json" % remote_dir.rstrip("/")
+        from lt_stress.companion_stress import companion_dir_for
+        companion_dir = companion_dir_for(remote_log_root, suite)
+        from comm.switch_endpoints import workflow_switchinfo_path
+        switchinfo = ("%s/switchinfo_std.json" % remote_dir.rstrip("/")
+                      if workflow_switchinfo_path() else "")
+        remote_inventory = ""
+        if inventory:
+            leaf = "dut_resources.json" if str(inventory).endswith(".json") else "dut_resources.yaml"
+            remote_inventory = "%s/%s" % (remote_dir.rstrip("/"), leaf)
         remote_cmd = (
             "cd %s && chmod +x %s/net_perf/perf_test.sh %s/net_perf/net_perf_test.sh "
             "%s/net_perf/ib_perf_test.sh && mkdir -p %s && "
             "%s python3 -u %s/lt_stress/companion_stress.py "
             "--suite %s --suite-argv %s --log-dir %s --repo %s --switchinfo %s "
+            "--companion %s --host %s --inventory %s "
             "--cwd %s -- python3 -u %s %s"
             % (
                 shlex.quote(remote_cwd),
@@ -534,6 +565,9 @@ def _run_one_remote(
                 shlex.quote(companion_dir),
                 shlex.quote(remote_dir),
                 shlex.quote(switchinfo),
+                shlex.quote(companion_mode or "auto"),
+                shlex.quote(host or ""),
+                shlex.quote(remote_inventory),
                 shlex.quote(remote_cwd),
                 shlex.quote(info["script"]),
                 " ".join(shlex.quote(a) for a in argv),
@@ -541,6 +575,13 @@ def _run_one_remote(
         )
     else:
         remote_cmd = "cd %s && %s" % (shlex.quote(remote_cwd), gpu_cmd)
+    pidfile = ""
+    if remote_log_root:
+        pidfile = "%s/suite.pid" % remote_log_root.rstrip("/")
+        remote_cmd = (
+            "setsid bash -lc %s & echo $! > %s; wait $!"
+            % (shlex.quote(remote_cmd), shlex.quote(pidfile))
+        )
     if logger:
         logger.info("lt_stress remote: %s", remote_cmd)
     console_fp = None
@@ -555,10 +596,20 @@ def _run_one_remote(
                 logger.warning("open console log failed: %s", e)
             console_fp = None
     try:
-        return _stream_ssh(ssh + [remote_cmd], max(600, int(run_timeout or 86400)), console_fp)
-    except subprocess.TimeoutExpired:
+        timeout_s = max(600, int(run_timeout or 86400))
+        if suite in GPU_SUITES:
+            from lt_stress.companion_stress import companion_ssh_budget
+            timeout_s = max(timeout_s, companion_ssh_budget(suite, argv))
         if logger:
-            logger.error("LT 套件超时 (%s)：本地 SSH 已结束，DUT 负载状态未确认", suite)
+            logger.info("lt_stress ssh budget suite=%s timeout=%ss", suite, timeout_s)
+        return _stream_ssh(ssh + [remote_cmd], timeout_s, console_fp)
+    except subprocess.TimeoutExpired:
+        stopped = _stop_remote_suite(ssh, pidfile, logger) if pidfile else False
+        if logger:
+            if stopped:
+                logger.error("LT 套件超时 (%s)：已停止 DUT 上的当次负载", suite)
+            else:
+                logger.error("LT 套件超时 (%s)：本地 SSH 已结束，DUT 负载状态未确认", suite)
         return 124
     finally:
         if console_fp is not None:
@@ -570,7 +621,8 @@ def json_argv(argv) -> str:
     return json.dumps(list(argv or []), ensure_ascii=False)
 
 
-def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None) -> int:
+def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None,
+              companion_mode="auto", host="", inventory="") -> int:
     info = SUITES.get(suite)
     if not info:
         raise ValueError("unknown suite %r (allow: %s)" % (suite, ", ".join(SUITES)))
@@ -597,13 +649,40 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
     from comm.switch_endpoints import workflow_switchinfo_path
 
     if suite in GPU_SUITES:
-        companion_dir = os.path.join(log_dir or cwd, "companion")
+        from lt_stress.companion_stress import companion_dir_for
+        companion_dir = companion_dir_for(log_dir or cwd, suite)
         return run_gpu_with_companions(
             cmd, suite=suite, suite_argv=argv, log_dir=companion_dir,
             repo_root=REBOOT_ROOT, switchinfo=workflow_switchinfo_path(),
             cwd=cwd, env=run_env, logger=logger,
+            mode=companion_mode, host=host, inventory=inventory,
         )
     return int(subprocess.run(cmd, cwd=cwd, env=run_env, check=False).returncode)
+
+
+def resolve_inventory_path(explicit=""):
+    from comm.dut_resources import inventory_candidates
+    explicit = str(explicit or "").strip()
+    if explicit:
+        if not os.path.isfile(explicit):
+            raise FileNotFoundError("指定的 DUT 资源清单不存在: %s" % explicit)
+        return explicit
+    for path in inventory_candidates():
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _upload_dut_resources(host, username, password, remote_dir, inventory="", logger=None):
+    path = resolve_inventory_path(inventory)
+    if not path:
+        return ""
+    leaf = "dut_resources.json" if path.endswith(".json") else "dut_resources.yaml"
+    remote = "%s/%s" % (remote_dir.rstrip("/"), leaf)
+    _scp(host, username, password, path, remote)
+    if logger:
+        logger.info("uploaded DUT resource inventory: %s", remote)
+    return path
 
 
 def _upload_workflow_switchinfo(host, username, password, remote_dir, logger=None):
@@ -636,7 +715,7 @@ def run_remote_many(
     logger, host, username, password, suites,
     remote_dir="/home/lt_stress", extra_argv=None,
     run_timeout=86400, diag_home=None, pull_to=None,
-    port_bdf_json=None,
+    port_bdf_json=None, companion_mode="auto", inventory="", evidence=None,
 ):
     """Upload all suites once, then run each. Returns list of (suite, rc).
 
@@ -664,6 +743,26 @@ def run_remote_many(
         host, username, password, remote_dir, extra_argv, logger=logger,
     )
     _upload_workflow_switchinfo(host, username, password, remote_dir, logger=logger)
+    uploaded_inventory = ""
+    if str(companion_mode or "auto") == "require":
+        try:
+            uploaded_inventory = _upload_dut_resources(
+                host, username, password, remote_dir, inventory=inventory, logger=logger,
+            )
+        except Exception as exc:
+            if logger:
+                logger.error("companion inventory: %s", exc)
+            if evidence is not None:
+                for name in names:
+                    evidence.append({"suite": name, "rc": 2, "companion_dir": ""})
+            return [(name, 2) for name in names]
+        if not uploaded_inventory:
+            if logger:
+                logger.error("companion inventory: 缺少 DUT 资源清单")
+            if evidence is not None:
+                for name in names:
+                    evidence.append({"suite": name, "rc": 2, "companion_dir": ""})
+            return [(name, 2) for name in names]
 
     if not diag_home:
         diag_home = _probe_diag_home(ssh)
@@ -707,13 +806,24 @@ def run_remote_many(
             ssh, remote_dir, name, extra_argv, diag_home, run_timeout, logger,
             console_log_path=console_path, port_bdf_json=port_bdf_json,
             remote_log_root=remote_log_root,
+            companion_mode=companion_mode, host=host,
+            inventory=uploaded_inventory,
         )
         results.append((name, rc))
         if logger:
             logger.info("suite %s finished rc=%s", name, rc)
+        pulled = None
         if pull_to:
-            _pull_suite_session_logs(
+            pulled = _pull_suite_session_logs(
                 ssh, remote_dir, name, pull_to, logger=logger,
                 remote_log_root=remote_log_root,
             )
+        if evidence is not None:
+            from lt_stress.companion_stress import companion_dir_for
+            local_root = pulled or ""
+            evidence.append({
+                "suite": name,
+                "rc": rc,
+                "companion_dir": companion_dir_for(local_root, name) if local_root else "",
+            })
     return results

@@ -83,6 +83,75 @@ def _push_workflow_inventory(logger, host, username, password):
     return remote
 
 
+def _write_companion_index(log_dir, mode, evidence):
+    """Index this run's companion plan/result. Paths stay inside ``log_dir``."""
+    import json
+
+    rows = []
+    root = os.path.abspath(log_dir) if log_dir else ""
+    for item in evidence or []:
+        suite = item.get("suite")
+        companion_dir = item.get("companion_dir") or ""
+        row = {
+            "suite": suite,
+            "mode": mode,
+            "rc": item.get("rc"),
+            "status": "PASS" if item.get("rc") == 0 else "FAIL",
+            "plan": "",
+            "result": "",
+            "stop_reason": "",
+        }
+        result_path = os.path.join(companion_dir, "result.json") if companion_dir else ""
+        plan_path = os.path.join(companion_dir, "plan.json") if companion_dir else ""
+        from lt_stress.companion_stress import GPU_SUITES
+        need_evidence = mode == "require" or suite in GPU_SUITES
+        if need_evidence and mode == "require":
+            missing = []
+            if not plan_path or not os.path.isfile(plan_path):
+                missing.append("plan.json")
+            if not result_path or not os.path.isfile(result_path):
+                missing.append("result.json")
+            if missing:
+                row["status"] = "ERROR"
+                row["stop_reason"] = "验收证据不足: 缺少本轮 %s" % "、".join(missing)
+                row["rc"] = 2
+        if result_path and os.path.isfile(result_path) and row["status"] != "ERROR":
+            try:
+                with open(result_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict) or not data.get("status"):
+                    raise ValueError("result.json 缺少 status")
+                if mode == "require" and plan_path and os.path.isfile(plan_path):
+                    with open(plan_path, "r", encoding="utf-8") as fh:
+                        plan_data = json.load(fh)
+                    if not isinstance(plan_data, dict):
+                        raise ValueError("plan.json 无效")
+                row["status"] = str(data.get("status") or row["status"])
+                row["stop_reason"] = str(data.get("stop_reason") or "")
+                row["mode"] = str(data.get("mode") or mode)
+                if data.get("exit_code") is not None:
+                    row["rc"] = int(data.get("exit_code"))
+            except (OSError, ValueError, TypeError):
+                row["status"] = "ERROR"
+                row["stop_reason"] = "验收证据不足: companion 结果无法解析"
+                row["rc"] = 2
+        elif need_evidence and mode != "require" and result_path and not os.path.isfile(result_path) and suite in GPU_SUITES:
+            row["status"] = "ERROR"
+            row["stop_reason"] = "验收证据不足: 缺少本轮 result.json"
+            row["rc"] = 2
+        if root:
+            if plan_path and os.path.isfile(plan_path):
+                row["plan"] = os.path.relpath(plan_path, root)
+            if result_path and os.path.isfile(result_path):
+                row["result"] = os.path.relpath(result_path, root)
+        rows.append(row)
+    if root:
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, "companion_index.json"), "w", encoding="utf-8") as fh:
+            json.dump({"companion": mode, "suites": rows}, fh, indent=2, ensure_ascii=False)
+    return rows
+
+
 def register(cli):
     class _LtStressCommand(click.Command):
         """Append suite passthrough help without subprocess(script --help).
@@ -152,7 +221,8 @@ def register(cli):
     )
     @lt_stress_cli()
     @click.pass_context
-    def lt_stress_main(ctx, host, username, password, suite, tool, local, remote_dir, crosslink, extra):
+    def lt_stress_main(ctx, host, username, password, suite, tool, local, remote_dir, crosslink, extra,
+                       companion, resource_inventory):
         """LT / mixed / multi 压测（工程内 lt_stress/，源自 lt_loop_mix_stress/stress）。
 
         ``--tool`` 只负责 diagnostics，经 tool_resolve → DIAG_HOME，不必再透传路径给套件。
@@ -279,6 +349,7 @@ def register(cli):
             extra_argv = None
 
         results = []
+        evidence = []
 
         if local:
             if not diag_home:
@@ -296,8 +367,14 @@ def register(cli):
                     name, extra_argv=extra_argv, logger=logger, env=env,
                     port_bdf_json=port_bdf_json,
                     log_dir=get_log_dir(logger),
+                    companion_mode=companion, host=host or "",
+                    inventory=resource_inventory,
                 )
                 results.append((name, rc))
+                evidence.append({
+                    "suite": name, "rc": rc,
+                    "companion_dir": os.path.join(get_log_dir(logger) or "", "companion", name),
+                })
                 logger.info("suite %s finished rc=%s", name, rc)
             host_label = "local"
         else:
@@ -327,21 +404,67 @@ def register(cli):
                 logger, host, username, password, suites,
                 remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,
                 pull_to=pull_to, port_bdf_json=port_bdf_json,
+                companion_mode=companion, inventory=resource_inventory,
+                evidence=evidence,
             )
             host_label = host
 
-        failed = [(n, rc) for n, rc in results if rc != 0]
+        if not evidence and results:
+            evidence = [{"suite": name, "rc": rc, "companion_dir": ""} for name, rc in results]
+        index = _write_companion_index(get_log_dir(logger), companion, evidence)
         lines = [
-            "suites: %s  host: %s" % (",".join(suites), host_label),
+            "suites: %s  host: %s  companion: %s" % (",".join(suites), host_label, companion),
             "diag_home: %s" % (diag_home or "(unset)"),
             "log: %s" % (get_log_dir(logger) or ""),
             "  (DUT 过程日志已拉回同目录: <suite>_console.log + <suite>_<session>/)",
         ]
+        artifacts = []
+        metrics = {"companion": companion, "suites": []}
+        statuses = []
+        exit_codes = []
         for name, rc in results:
-            lines.append("  %s: %s (rc=%s)" % (name, "PASS" if rc == 0 else "FAIL", rc))
+            item = next((row for row in index if row.get("suite") == name), {})
+            status = item.get("status") or ("PASS" if rc == 0 else "FAIL")
+            if companion == "require" and not item.get("result") and rc != 0:
+                status = "ERROR"
+                item = dict(item, status="ERROR", rc=2,
+                            stop_reason=item.get("stop_reason") or "验收证据不足: 缺少本轮结果")
+            final_rc = int(item.get("rc") if item.get("rc") is not None else rc)
+            if status == "PASS" and final_rc != 0:
+                status = "FAIL"
+            if status != "PASS" and final_rc == 0:
+                final_rc = 2 if status == "ERROR" else 1
+            statuses.append(status)
+            exit_codes.append(final_rc)
+            lines.append("  %s: %s (rc=%s) evidence=%s" % (
+                name, status, final_rc, item.get("result") or "-",
+            ))
+            if item.get("stop_reason"):
+                lines.append("    %s" % item["stop_reason"])
+            item["status"] = status
+            item["rc"] = final_rc
+            metrics["suites"].append(item)
+            for key in ("plan", "result"):
+                if item.get(key):
+                    artifacts.append(item[key])
+        log_dir = get_log_dir(logger)
+        if log_dir:
+            with open(os.path.join(log_dir, "companion_index.json"), "w", encoding="utf-8") as fh:
+                import json as _json
+                _json.dump({"companion": companion, "suites": metrics["suites"]}, fh, indent=2, ensure_ascii=False)
+        if any(status == "ERROR" for status in statuses):
+            final_status, final_rc, passed = "ERROR", 2, False
+        elif any(status != "PASS" for status in statuses) or any(code != 0 for code in exit_codes):
+            final_status, final_rc, passed = "FAIL", next((code for code in exit_codes if code), 1), False
+        else:
+            final_status, final_rc, passed = "PASS", 0, True
         _emit_final_verdict(
-            logger, "lt_stress_main", not failed,
+            logger, "lt_stress_main", passed,
             lines=lines,
             host=None if host_label == "local" else host_label,
+            artifacts=artifacts or None,
+            metrics=metrics,
+            status=final_status if final_status == "ERROR" else None,
+            exit_code=final_rc,
         )
-        sys.exit(0 if not failed else (failed[0][1] or 1))
+        sys.exit(final_rc)

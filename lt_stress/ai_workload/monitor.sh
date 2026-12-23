@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 压测时并行监控：GPU 利用率/功耗/温度 + 可选 dmesg 跟随
 set -euo pipefail
-LOG_DIR="${1:-./logs/monitor_$(date +%Y%m%d_%H%M%S)}"
+LOG_DIR="${1:-./logs/monitor_$(date +%Y%m%d%H%M%S)}"
 mkdir -p "$LOG_DIR"
 echo "monitor log_dir=$LOG_DIR"
 

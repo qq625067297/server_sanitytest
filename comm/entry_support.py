@@ -23,16 +23,20 @@ def _ensure_host(host, username, password):
 def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
                         exit_code=None, host=None, artifacts=None, metrics=None,
                         cases=None, case_map=None, case_ids=None, diagnostics=None,
-                        skipped=False):
+                        skipped=False, status=None):
     """Loud end-of-run block + ``result.json``（平台 / 人可读，见 docs/PLATFORM_CONTRACT.md）。"""
     import logging
     from comm.result_contract import (
         build_entry_result, normalize_status, write_entry_result,
     )
 
+    forced = str(status or "").strip().upper()
     if skipped:
         status = "SKIPPED"
         passed = True
+    elif forced in ("ERROR", "ERR"):
+        status = "ERROR"
+        passed = False
     else:
         status = "PASSED" if passed else "FAILED"
     bar = "=" * 72
@@ -71,7 +75,7 @@ def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
         payload = build_entry_result(
             entry=entry,
             status=normalize_status(
-                status="SKIP" if skipped else None,
+                status="SKIP" if skipped else ("ERROR" if status == "ERROR" else None),
                 passed=passed, exit_code=rc,
             ),
             exit_code=rc,

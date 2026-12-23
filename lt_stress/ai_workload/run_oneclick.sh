@@ -37,7 +37,7 @@ case "$MODE" in
   *)                 PROFILE="$MODE" ;;
 esac
 
-TS="$(date +%Y%m%d_%H%M%S)"
+TS="$(date +%Y%m%d%H%M%S)"
 LOG_DIR="$HERE/logs"
 mkdir -p "$LOG_DIR"
 ONECLICK_LOG="$LOG_DIR/oneclick_${TS}_${PROFILE}.log"

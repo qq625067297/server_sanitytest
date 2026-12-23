@@ -10,9 +10,12 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
+import tempfile
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,13 +41,22 @@ def _target_for(disk):
     """Return (path, is_file, cleanup_path). Never write the OS disk."""
     mounts = mounted_targets(disk["name"])
     if not mounts:
+        node = Path("/sys/class/block") / disk["name"]
+        holders = node / "holders"
+        if (not stat.S_ISBLK(os.stat(disk["path"]).st_mode) or not holders.is_dir()
+                or any(holders.iterdir()) or any(node.glob(disk["name"] + "p[0-9]*"))):
+            raise RuntimeError("拒绝裸写存在分区、活动卷或状态未知的盘：%s" % disk["name"])
+        with open("/proc/swaps", encoding="utf-8") as fh:
+            if any(os.path.realpath(row.split()[0]) == disk["path"] for row in fh if row.strip()):
+                raise RuntimeError("拒绝写入活动交换盘：%s" % disk["name"])
         return disk["path"], False, ""
     # Prefer a writable data mount; refuse if the only mount is a system path.
     for mount in mounts:
         if mount in ("/", "/boot", "/boot/efi"):
             raise RuntimeError("%s 挂在系统路径 %s，拒绝写入" % (disk["name"], mount))
     mount = mounts[0]
-    path = os.path.join(mount, ".nvme_perf_%s.bin" % disk["name"])
+    fd, path = tempfile.mkstemp(prefix=".nvme_perf_", dir=mount)
+    os.close(fd)
     return path, True, path
 
 
@@ -52,22 +64,37 @@ def _fio_json(path, rw, bs, runtime, verify, size_mb):
     cmd = [
         "fio", "--name=nvme", "--filename=%s" % path,
         "--rw=%s" % rw, "--bs=%s" % bs, "--iodepth=32",
-        "--direct=1", "--ioengine=libaio", "--time_based",
-        "--runtime=%s" % int(runtime), "--group_reporting",
+        "--direct=1", "--ioengine=libaio", "--group_reporting",
         "--output-format=json",
     ]
-    if size_mb:
-        cmd.append("--size=%sm" % int(size_mb))
+    if size_mb <= 0 or runtime <= 0:
+        raise ValueError("测试范围和时长必须为正")
+    cmd.append("--size=%sm" % int(size_mb))
     if verify:
+        # 先写整个有界范围再由 fio 回读，避免校验未写过的随机块。
         cmd.extend([
             "--verify=crc32c", "--do_verify=1", "--verify_fatal=1",
-            "--rw=randrw", "--rwmixread=50",
+            "--rw=randwrite",
         ])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    else:
+        cmd.extend(["--time_based", "--runtime=%s" % int(runtime)])
+    deadline = time.monotonic() + runtime
+    while True:
+        metric = _fio_result(cmd, max(1, deadline - time.monotonic()) + 90, verify)
+        if not verify or time.monotonic() >= deadline:
+            return metric
+
+
+def _fio_result(cmd, timeout, verify):
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError("fio rc=%s: %s" % (proc.returncode, (proc.stderr or proc.stdout)[-400:]))
     data = json.loads(proc.stdout)
     job = (data.get("jobs") or [{}])[0]
+    if job.get("error") or not any((job.get(k) or {}).get("io_bytes", 0) for k in ("read", "write")):
+        raise RuntimeError("fio 未完成有效 I/O 或报告错误：%s" % job.get("error"))
+    if verify and not all((job.get(k) or {}).get("io_bytes", 0) > 0 for k in ("read", "write")):
+        raise RuntimeError("fio 缺少写入或回读字节证据")
     read_bw = float((job.get("read") or {}).get("bw") or 0)  # KiB/s
     write_bw = float((job.get("write") or {}).get("bw") or 0)
     read_iops = float((job.get("read") or {}).get("iops") or 0)
@@ -84,61 +111,111 @@ def _fio_json(path, rw, bs, runtime, verify, size_mb):
 def _py_rw(path, write, runtime, verify, size_mb):
     block = 1024 * 1024
     limit = max(1, int(size_mb or 256)) * 1024 * 1024
-    deadline = time.time() + max(1, int(runtime))
+    start = time.monotonic()
+    deadline = start + max(1, int(runtime))
     done = 0
     digest = hashlib.sha256()
-    mode = "r+b" if os.path.exists(path) else "w+b"
-    with open(path, mode, buffering=0) as fh:
-        while time.time() < deadline and done < limit:
+    with open(path, "r+b" if write else "rb", buffering=0) as fh:
+        while time.monotonic() < deadline:
+            pos = done % limit
             if write:
-                payload = hashlib.sha256(("%s:%s" % (path, done)).encode()).digest() * (block // 32)
-                fh.seek(done)
-                fh.write(payload)
+                payload = hashlib.sha256(("%s:%s" % (path, pos)).encode()).digest() * (block // 32)
+                fh.seek(pos)
+                if fh.write(payload) != block:
+                    raise RuntimeError("短写：%s offset=%s" % (path, pos))
                 digest.update(payload)
             else:
-                fh.seek(done)
+                fh.seek(pos)
                 chunk = fh.read(block)
-                if not chunk:
-                    fh.seek(0)
-                    done = 0
-                    continue
+                if len(chunk) != block:
+                    raise RuntimeError("提前 EOF：%s offset=%s" % (path, pos))
                 digest.update(chunk)
             done += block
         if write and verify:
             fh.flush()
             os.fsync(fh.fileno())
             fh.seek(0)
-            left = done
+            left = min(done, limit)
             offset = 0
             while left > 0:
+                if time.monotonic() > deadline + 60:
+                    raise TimeoutError("NVMe 回读校验超时")
                 chunk = fh.read(min(block, left))
                 expect = hashlib.sha256(("%s:%s" % (path, offset)).encode()).digest() * (block // 32)
-                if chunk != expect[:len(chunk)]:
+                if not chunk or chunk != expect[:len(chunk)]:
                     raise RuntimeError("数据校验失败: %s offset=%s" % (path, offset))
                 offset += len(chunk)
                 left -= len(chunk)
-    elapsed = max(0.001, int(runtime))
+    elapsed = max(0.001, time.monotonic() - start)
     mib = (done / (1024.0 * 1024.0)) / elapsed
     key = "write_mib_s" if write else "read_mib_s"
     return {"engine": "python", key: round(mib, 2), "bytes": done}
 
 
+RAW_STRESS_MB = 4096
+
+
+def _size_mb_for(disk, path, is_file, size_mb):
+    """Mounted files keep the requested size. Raw namespaces use a larger bounded range."""
+    want = max(1, int(size_mb or 256))
+    if is_file:
+        return want
+    want = max(want, RAW_STRESS_MB)
+    try:
+        sectors = int((Path("/sys/class/block") / disk["name"] / "size").read_text().strip())
+        device_mb = max(1, sectors * 512 // (1024 * 1024))
+        return min(want, device_mb)
+    except (OSError, ValueError):
+        return want
+
+
+def _companion_rw(path, size_mb, stop_file):
+    """Keep writing until the companion stop file, then read back the written range."""
+    block = 1024 * 1024
+    limit = max(1, int(size_mb or 256)) * 1024 * 1024
+    start = time.monotonic()
+    done = 0
+    with open(path, "r+b", buffering=0) as fh:
+        while not os.path.exists(stop_file):
+            pos = done % limit
+            payload = hashlib.sha256(("%s:%s" % (path, pos)).encode()).digest() * (block // 32)
+            fh.seek(pos)
+            if fh.write(payload) != block:
+                raise RuntimeError("短写：%s offset=%s" % (path, pos))
+            done += block
+        if done < block:
+            raise RuntimeError("停止前没有完成写入：%s" % path)
+        fh.flush()
+        os.fsync(fh.fileno())
+        fh.seek(0)
+        left = min(done, limit)
+        offset = 0
+        deadline = time.monotonic() + 120
+        while left > 0:
+            if time.monotonic() > deadline:
+                raise TimeoutError("NVMe 回读校验超时")
+            chunk = fh.read(min(block, left))
+            expect = hashlib.sha256(("%s:%s" % (path, offset)).encode()).digest() * (block // 32)
+            if not chunk or chunk != expect[:len(chunk)]:
+                raise RuntimeError("数据校验失败: %s offset=%s" % (path, offset))
+            offset += len(chunk)
+            left -= len(chunk)
+    elapsed = max(0.001, time.monotonic() - start)
+    return {"engine": "python-companion", "write_mib_s": round((done / (1024.0 * 1024.0)) / elapsed, 2),
+            "bytes": done}
+
+
 def run_one(disk, rw, bs, runtime, verify, size_mb):
     path, is_file, cleanup = _target_for(disk)
     try:
-        if is_file and not os.path.exists(path):
+        size_mb = _size_mb_for(disk, path, is_file, size_mb)
+        if is_file:
             with open(path, "wb") as fh:
                 fh.truncate(max(1, int(size_mb or 256)) * 1024 * 1024)
         if shutil.which("fio"):
-            # File targets cannot always use libaio+direct; fio falls back if we drop direct.
-            try:
-                return _fio_json(path, rw, bs, runtime, verify, size_mb)
-            except RuntimeError:
-                if not is_file:
-                    raise
+            return _fio_json(path, rw, bs, runtime, verify, size_mb)
         if verify:
-            _py_rw(path, True, runtime, True, size_mb)
-            return _py_rw(path, False, max(1, runtime // 2), False, size_mb)
+            return _py_rw(path, True, runtime, True, size_mb)
         return _py_rw(path, rw in ("write", "randwrite", "randrw"), runtime, False, size_mb)
     finally:
         if cleanup and os.path.isfile(cleanup):
@@ -146,6 +223,39 @@ def run_one(disk, rw, bs, runtime, verify, size_mb):
                 os.remove(cleanup)
             except OSError:
                 pass
+
+
+def run_companion_group(disks, size_mb, stop_file):
+    results = []
+    errors = []
+
+    def _one(disk):
+        path, is_file, cleanup = _target_for(disk)
+        try:
+            use_mb = _size_mb_for(disk, path, is_file, size_mb)
+            if is_file or not os.path.exists(path):
+                with open(path, "wb") as fh:
+                    fh.truncate(use_mb * 1024 * 1024)
+            elif not is_file:
+                pass
+            metric = _companion_rw(path, use_mb, stop_file)
+            metric.update({"disk": disk["name"], "bdf": disk["bdf"], "job": "verify"})
+            return metric
+        finally:
+            if cleanup and os.path.isfile(cleanup):
+                try:
+                    os.remove(cleanup)
+                except OSError:
+                    pass
+
+    with ThreadPoolExecutor(max_workers=max(1, len(disks))) as pool:
+        futs = [pool.submit(_one, disk) for disk in disks]
+        for fut in as_completed(futs):
+            try:
+                results.append(fut.result())
+            except Exception as exc:
+                errors.append(str(exc))
+    return results, errors
 
 
 def run_group(disks, jobs, runtime, verify, size_mb, parallel):
@@ -201,6 +311,8 @@ def main(argv=None):
     parser.add_argument("--switchinfo", default="", help="switchinfo_std.json")
     parser.add_argument("--log-dir", default=".", help="summary.json 目录")
     args = parser.parse_args(argv)
+    if min(args.size_mb, args.runtime, args.stress_runtime) <= 0:
+        parser.error("测试范围和时长必须为正")
 
     os.makedirs(args.log_dir, exist_ok=True)
     summary = {"pass": False, "disks": [], "cases": [], "errors": []}
@@ -234,7 +346,11 @@ def main(argv=None):
         stress_jobs = (("verify", "randrw", "4k"),)
         if args.together:
             parallel = len(disks) > 1
-            rows, err = run_group(disks, stress_jobs, args.stress_runtime, True, args.size_mb, parallel)
+            stop_file = os.environ.get("COMPANION_STOP_FILE")
+            if stop_file:
+                rows, err = run_companion_group(disks, args.size_mb, stop_file)
+            else:
+                rows, err = run_group(disks, stress_jobs, args.stress_runtime, True, args.size_mb, parallel)
             item = "nvme.multi.stress" if parallel else "nvme.single.stress"
             cases.append({"item_id": item, "status": "FAIL" if err else "PASS", "rows": rows})
             errors.extend(err)

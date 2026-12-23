@@ -950,28 +950,41 @@ def case_p2p_off(ctx):
 
 def case_aer(ctx):
     after = parse_uesta(pci_blob())
-    fatal = new_fatal(ctx.pci_before, after) if ctx.pci_before else []
-    correctable = new_correctable(ctx.pci_before, after) if ctx.pci_before else []
+    before = ctx.pci_before or {}
+    comparable = {bdf: {k: v for k, v in bits.items() if k in before.get(bdf, {})}
+                  for bdf, bits in after.items()}
+    fatal = new_fatal(before, comparable)
+    correctable = new_correctable(before, comparable)
     dmesg_after = dmesg_text()
     xid_after = dmesg_hits(dmesg_after, XID_RE) if dmesg_after is not None else None
     assert_after = dmesg_hits(dmesg_after, ASSERT_RE) if dmesg_after is not None else None
     notes = []
     failed = False
-    if not ctx.pci_before:
-        notes.append("开始时没有采到 lspci，AER 跳过")
-    else:
-        if fatal:
-            failed = True
-            notes.append("新的不可纠正错误 " + show_bits(fatal))
-        else:
-            notes.append("UESta 没有新增致命位")
-        if correctable:
-            failed = True
-            notes.append("新的可纠正错误 " + show_bits(correctable))
-        else:
-            notes.append("CESta 没有新增可纠正位")
+    fields = UE_FATAL | CE_BITS
+    endpoints = {bdf for snapshot in (ctx.pci_before or {}, after)
+                 for bdf, bits in snapshot.items() if fields.intersection(bits)}
+    gaps = []
+    for bdf in sorted(endpoints):
+        start = fields.intersection((ctx.pci_before or {}).get(bdf, {}))
+        end = fields.intersection(after.get(bdf, {}))
+        if start != end or not (start & UE_FATAL and start & CE_BITS):
+            gaps.append(bdf)
+    if not endpoints or gaps:
+        failed = True
+        notes.append("AER 证据不完整，无法判定：%s" % (", ".join(gaps) or "无可比较的 UESta/CESta"))
+    if fatal:
+        failed = True
+        notes.append("新的不可纠正错误 " + show_bits(fatal))
+    elif endpoints and not gaps:
+        notes.append("UESta 没有新增致命位")
+    if correctable:
+        failed = True
+        notes.append("新的可纠正错误 " + show_bits(correctable))
+    elif endpoints and not gaps:
+        notes.append("CESta 没有新增可纠正位")
     if ctx.xid_before is None or xid_after is None:
-        notes.append("dmesg 不可读，Xid 跳过")
+        failed = True
+        notes.append("dmesg 证据不完整，无法判定 Xid")
     else:
         fresh = sorted(xid_after - ctx.xid_before)
         if fresh:
@@ -980,7 +993,8 @@ def case_aer(ctx):
         else:
             notes.append("没有新的 Xid")
     if ctx.assert_before is None or assert_after is None:
-        notes.append("dmesg 不可读，NVRM assert 跳过")
+        failed = True
+        notes.append("dmesg 证据不完整，无法判定 NVRM assert")
     else:
         fresh_assert = sorted(assert_after - ctx.assert_before)
         if fresh_assert:
@@ -989,8 +1003,6 @@ def case_aer(ctx):
         else:
             notes.append("没有新的 NVRM assert")
     detail = "；".join(notes)
-    if not ctx.pci_before and xid_after is None:
-        return skip(detail)
     if failed:
         return fail(detail)
     return ok(detail)
@@ -1231,18 +1243,25 @@ def pci_blob():
                               universal_newlines=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    return proc.stdout or ""
+    text = proc.stdout or ""
+    if proc.returncode == 0 or "UESta" in text or "CESta" in text:
+        return text
+    return ""
 
 
 def dmesg_text():
-    try:
-        proc = subprocess.run(["dmesg", "-T"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              universal_newlines=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout or ""
+    last = None
+    for cmd in (["dmesg", "-T"], ["dmesg"]):
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  universal_newlines=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            last = None
+            continue
+        if proc.returncode == 0:
+            return proc.stdout or ""
+        last = None
+    return last
 
 
 def join_results(results, ctx):

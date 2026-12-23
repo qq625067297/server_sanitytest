@@ -209,6 +209,9 @@ def resolve_entry(flat, explicit=None):
         )
     if hint and isinstance(flat, dict) and not flat.get("suite"):
         flat["suite"] = hint
+    if isinstance(flat, dict) and str(raw).strip().lower().replace("-", "_") == "switch_system_burnin":
+        if not flat.get("companion"):
+            flat["companion"] = "require"
     return name
 
 

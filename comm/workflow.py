@@ -119,6 +119,8 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
         step_flat = flatten_job(overlay)
         if tip.get("suite") and "suite" not in step_flat:
             step_flat["suite"] = tip["suite"]
+        if tip.get("companion") and "companion" not in step_flat:
+            step_flat["companion"] = tip["companion"]
 
         extra = raw.get("extra")
         step_id = str(raw.get("id") or entry).strip() or entry

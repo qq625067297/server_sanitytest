@@ -1,0 +1,18 @@
+# 严格验收（lt_stress --companion require / switch_system_burnin）使用。
+# 复制为 dut_resources.yaml 后按机台填写。auto 伴随压测不读取本文件。
+#
+# switch_id：与当次 switchinfo 的 switchid 一致。
+# usp：没有 switchinfo 时，用该 Switch 的 USP BDF 核对现场拓扑。
+# raw_disks：允许裸写的盘。优先 serial；可同时写 namespace 或 bdf。
+# traffic_nics：专用打流口，至少两个，且必须落在同一颗目标 Switch 下。
+
+hosts:
+  "192.0.2.10":
+    switch_id: "0"
+    usp: "0000:80:01.0"
+    raw_disks:
+      - serial: "EXAMPLESERIAL"
+        namespace: "nvme2n1"
+    traffic_nics:
+      - "0000:85:00.0"
+      - "0000:86:00.0"

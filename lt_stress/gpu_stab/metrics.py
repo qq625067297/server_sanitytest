@@ -48,23 +48,27 @@ def parse_nccl_busbw(text: str) -> Tuple[Optional[float], Optional[str]]:
     m = _AVG_BUSBW_RE.search(text or "")
     if m:
         return float(m.group(1)), None
-    # Fallback: max in-place-ish busbw from data rows (col near end)
-    best = 0.0
+    # 无汇总行时只读取表头标识的 busbw 列，不能把耗时或 algbw 当带宽。
+    columns = []
+    best = None
     for line in (text or "").splitlines():
         s = line.strip()
+        if s.startswith("#") and "size" in s.split() and "busbw" in s.split():
+            columns = [i for i, name in enumerate(s.lstrip("#").split()) if name == "busbw"]
+            continue
         if not s or not s[0].isdigit():
             continue
         parts = s.split()
-        if len(parts) < 8:
+        if not columns or len(parts) <= columns[-1]:
             continue
-        for tok in parts[-6:]:
+        for index in columns:
             try:
-                v = float(tok)
+                v = float(parts[index])
             except ValueError:
                 continue
-            if 0.01 < v < 1e6:
-                best = max(best, v)
-    if best > 0:
+            if 0 < v < float("inf"):
+                best = v if best is None else max(best, v)
+    if best is not None:
         return best, None
     return None, "nccl busbw not parsed"
 

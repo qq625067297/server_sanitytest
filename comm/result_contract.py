@@ -474,8 +474,13 @@ def write_workflow_result(
 ) -> Optional[str]:
     if not workflow_dir:
         return None
-    failed = [s for s in steps if str(s.get("status") or "").upper() not in ("PASS", "SKIP")]
-    status = "PASS" if not failed else "FAIL"
+    statuses = [str(s.get("status") or "").upper() for s in steps]
+    if any(status == "ERROR" for status in statuses):
+        status = "ERROR"
+    elif any(status not in ("PASS", "SKIP") for status in statuses):
+        status = "FAIL"
+    else:
+        status = "PASS"
     body = {
         "schema_version": SCHEMA_VERSION,
         "kind": "workflow_result",

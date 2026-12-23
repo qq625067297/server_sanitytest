@@ -35,7 +35,7 @@ def _now() -> str:
 
 
 def _ts() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def _load_json(path: Path) -> Dict[str, Any]:

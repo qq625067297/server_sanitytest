@@ -37,6 +37,12 @@ net_perf:
     具体 item_id 随拓扑/用例名变化；可先跑一遍看 result.json 里未映射项，
     再把需要入库的写进 case_map。已入库的 id 尽量不改。
 
+switch_system_burnin:
+  notes: >
+    lt_stress --companion require，或入口别名 switch_system_burnin。
+    步骤 result.json 的 status 为 PASS/FAIL/ERROR；ERROR 表示前置条件不满足。
+    证据索引见当次目录 companion_index.json。
+
 nvme_perf:
   item_id_patterns:
     - "nvme.single.perf"

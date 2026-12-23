@@ -238,6 +238,12 @@ workflow:
       extra: "--duration 3600 --item-duration 600"
       # multi 期间同样并行盘压测和网络压测，条件与 mixed 相同
 
+    # 严格三负载验收。默认发布线不启用；需要时打开，并准备 dut_resources.yaml。
+    # - id: switch_system_burnin
+    #   entry: switch_system_burnin
+    #   enabled: false
+    #   extra: "--duration 3600 --item-duration 600"
+
     - id: lt_loop
       entry: lt_loop
       enabled: true

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """result.json contract: stamp, case_map direction, cases[] write-back."""
+import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -12,6 +14,7 @@ from comm.result_contract import (
     build_entry_result,
     parse_case_map,
     run_stamp,
+    write_workflow_result,
 )
 
 
@@ -67,6 +70,20 @@ class ResultContractTest(unittest.TestCase):
         self.assertEqual(body["case_ids"][0], "TC-D2H")
         self.assertEqual(body["cases"][0]["case_id"], "TC-D2H")
         self.assertEqual(body["case_id"], "TC-D2H")
+
+    def test_workflow_error_stays_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_workflow_result(
+                tmp,
+                name="server_test",
+                steps=[
+                    {"step_id": "a", "status": "PASS"},
+                    {"step_id": "b", "status": "ERROR"},
+                ],
+            )
+            with open(os.path.join(tmp, "workflow_result.json"), encoding="utf-8") as fh:
+                body = json.load(fh)
+            self.assertEqual(body["status"], "ERROR")
 
     def test_shared_run_when_no_items(self):
         body = build_entry_result(

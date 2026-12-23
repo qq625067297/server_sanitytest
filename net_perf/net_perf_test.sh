@@ -1562,9 +1562,13 @@ discover_cables() {
     local bdf loc ifn i j n peer had s want
     declare -g -A CABLE_PEER=()
     echo "按网线配对：关掉一个口，看本机另一个口是否掉线。两个口可以不在同一张卡。"
-    while IFS= read -r bdf; do
-        [ -n "$bdf" ] && all+=("$bdf")
-    done < <(all_eth_bdfs)
+    if [ -n "${COMPANION_STOP_FILE:-}" ]; then
+        all=("${sources[@]}")
+    else
+        while IFS= read -r bdf; do
+            [ -n "$bdf" ] && all+=("$bdf")
+        done < <(all_eth_bdfs)
+    fi
     for bdf in "${all[@]}"; do
         [ -n "${skip[$bdf]+x}" ] && continue
         loc=$(lookup_if "$bdf" || true)
@@ -1653,6 +1657,10 @@ discover_cables() {
 
 sources=()
 need_discover=0
+if [ -n "${COMPANION_STOP_FILE:-}" ] && [ "${#BDF_ARGS[@]}" -lt 2 ]; then
+    echo "伴随打流必须指定至少两个测试 BDF"
+    exit 2
+fi
 if [ "${#BDF_ARGS[@]}" -eq 0 ]; then
     need_discover=1
     while IFS= read -r bdf; do
@@ -2430,6 +2438,7 @@ stress_net_all() {
         [ "$any" -eq 1 ] || break
         sleep 1
         snap=""
+        local flowing=0
         for i in "${!workdirs[@]}"; do
             [ -n "${cli_pids[$i]}" ] || continue
             pids_alive "${cli_pids[$i]}" || continue
@@ -2444,10 +2453,14 @@ stress_net_all() {
             fi
             if [ -n "$gbps" ]; then
                 snap+=$(printf '  %s %7s Gb/s' "${NET_FLOW[$idx]}" "$gbps")
+                if [[ "$gbps" =~ [1-9] ]]; then flowing=$((flowing + 1)); fi
             fi
         done
         if [ -n "$snap" ]; then
             say "流量 ${label}${snap}"
+        fi
+        if [ -n "${COMPANION_STOP_FILE:-}" ] && [ "$flowing" -eq "$nready" ]; then
+            touch "${COMPANION_STOP_FILE}.net"
         fi
     done
     for i in "${!workdirs[@]}"; do
@@ -2459,6 +2472,139 @@ stress_net_all() {
         IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
         min=$uni
         [ "$mode" = "bi" ] && min=$bi
+        echo "[p${idx}-${label}-stress]"
+        judge_net_stress "p${idx}-${label}-stress" "$mode" "$min" "$mtu" "$rc" "${workdirs[$i]}"
+        rm -rf "${workdirs[$i]}"
+    done
+    kill_server
+}
+
+# 混载期间保持双向 TCP 不断流，收到停止文件后再收尾判定。
+stress_net_until_stop() {
+    local label=tcp-bi mode=bi
+    local nready=${#STRESS_READY[@]}
+    echo
+    echo "===== 混载持续压测 ${label}  ${nready} 对端口 ====="
+    local -a workdirs=() ready=() cli_pids=() cli=() prev_ns=() prev_c=() prev_s=()
+    local rec idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams procs
+    local port i pid rc min p nproc streams_i scpu_i ccpu_i cpids workdir ok wrc
+    local nsc cse sse gbps snap any line
+    STRESS_PIDS=()
+    for rec in "${STRESS_READY[@]}"; do
+        IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "$rec"
+        procs=${STRESS_PROCS[$idx]:-1}
+        [ "$procs" -lt 1 ] && procs=1
+        workdir=$(mktemp -d)
+        workdirs+=("$workdir")
+        ready+=(0)
+        cli_pids+=("")
+        prev_ns+=("")
+        prev_c+=("")
+        prev_s+=("")
+        ok=1
+        for ((p = 0; p < procs; p++)); do
+            port=$NEXT_PORT
+            NEXT_PORT=$((NEXT_PORT + 1))
+            scpu_i=$(cpu_slice "$scpu" "$p" "$procs")
+            echo "$port" > "$workdir/port$p"
+            ip netns exec "$sns" taskset -c "$scpu_i" iperf3 -s -B "$sip" -p "$port" >"$workdir/s$p.log" 2>&1 &
+            pid=$!
+            STRESS_PIDS+=("$pid")
+            if ! wait_listen "$sns" "$port" tcp "$pid"; then
+                echo "pair${idx} 服务端没有进入监听"
+                cat "$workdir/s$p.log"
+                ok=0
+                break
+            fi
+        done
+        i=$((${#workdirs[@]} - 1))
+        if [ "$ok" -eq 1 ]; then
+            ready[$i]=1
+        else
+            RESULTS+=("$(printf '%-18s  FAIL 服务端启动失败' "p${idx}-${label}-stress")")
+        fi
+    done
+    for i in "${!workdirs[@]}"; do
+        [ "${ready[$i]}" = "1" ] || continue
+        IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
+        procs=${STRESS_PROCS[$idx]:-1}
+        [ "$procs" -lt 1 ] && procs=1
+        nproc=$procs
+        cpids=""
+        for ((p = 0; p < nproc; p++)); do
+            port=$(cat "${workdirs[$i]}/port$p")
+            ccpu_i=$(cpu_slice "$ccpu" "$p" "$nproc")
+            streams_i=$(streams_of_proc "$streams" "$nproc" "$p")
+            [ "${streams_i:-0}" -lt 1 ] && streams_i=1
+            cli=(ip netns exec "$cns" taskset -c "$ccpu_i" iperf3 -c "$sip" -B "$cip" -p "$port" -t 0 -J --connect-timeout 5000 -i "$STRESS_INTERVAL")
+            cli+=(-P "$streams_i" --bidir)
+            "${cli[@]}" >"${workdirs[$i]}/c${p}.json" 2>&1 &
+            pid=$!
+            STRESS_PIDS+=("$pid")
+            cpids+="$pid "
+        done
+        cli_pids[$i]=$cpids
+    done
+    sleep 1
+    for i in "${!workdirs[@]}"; do
+        [ "${ready[$i]}" = "1" ] || continue
+        [ -n "${cli_pids[$i]}" ] || continue
+        IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
+        prev_ns[$i]=$(date +%s%N)
+        prev_c[$i]=$(net_bytes "$cns" "$cif" tx_bytes || echo 0)
+        prev_s[$i]=$(net_bytes "$sns" "$sif" tx_bytes || echo 0)
+    done
+    while [ ! -e "$COMPANION_STOP_FILE" ]; do
+        any=0
+        for i in "${!workdirs[@]}"; do
+            [ -n "${cli_pids[$i]}" ] || continue
+            if pids_alive "${cli_pids[$i]}"; then
+                any=1
+            else
+                echo "混载打流进程提前退出"
+                kill_server
+                exit 1
+            fi
+        done
+        [ "$any" -eq 1 ] || { echo "混载打流没有存活进程"; exit 1; }
+        sleep 1
+        local flowing=0
+        for i in "${!workdirs[@]}"; do
+            [ -n "${cli_pids[$i]}" ] || continue
+            IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
+            gbps=""
+            line=$(net_take_sample "$mode" "$sns" "$sif" "$cns" "$cif" "${prev_ns[$i]}" "${prev_c[$i]}" "${prev_s[$i]}" || true)
+            if [ -n "$line" ]; then
+                read -r nsc cse sse gbps <<< "$line"
+                prev_ns[$i]=$nsc
+                prev_c[$i]=$cse
+                prev_s[$i]=$sse
+            fi
+            if [ -n "$gbps" ] && [[ "$gbps" =~ [1-9] ]]; then
+                flowing=$((flowing + 1))
+            fi
+        done
+        if [ "$flowing" -eq "$nready" ]; then
+            touch "${COMPANION_STOP_FILE}.net"
+        fi
+    done
+    for i in "${!workdirs[@]}"; do
+        [ -n "${cli_pids[$i]}" ] || continue
+        for pid in ${cli_pids[$i]}; do
+            kill -INT "$pid" 2>/dev/null || true
+        done
+    done
+    for i in "${!workdirs[@]}"; do
+        [ "${ready[$i]}" = "1" ] || continue
+        rc=0
+        for pid in ${cli_pids[$i]}; do
+            wait "$pid" 2>/dev/null || true
+        done
+        if [ ! -s "${workdirs[$i]}/c0.json" ]; then
+            rc=1
+        fi
+        IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
+        min=$bi
         echo "[p${idx}-${label}-stress]"
         judge_net_stress "p${idx}-${label}-stress" "$mode" "$min" "$mtu" "$rc" "${workdirs[$i]}"
         rm -rf "${workdirs[$i]}"
@@ -2608,12 +2754,12 @@ for spec in "${PAIR_LIST[@]}"; do
     cif_ip=$cip
     FLOW_TAG="${left#0000:}-${sif}<->${right#0000:}-${cif}"
     NET_FLOW[$PAIR_IDX]=$FLOW_TAG
-    if [ "$PROTO" != "udp" ]; then
+    if [ -z "${COMPANION_STOP_FILE:-}" ] && [ "$PROTO" != "udp" ]; then
         run_bw tcp-uni "$sns" "$sif" "$scpu" "$sip" "$cns" "$cif" "$ccpu" uni "$UNI_MIN"
         run_bw tcp-bi "$sns" "$sif" "$scpu" "$sip" "$cns" "$cif" "$ccpu" bi "$BI_MIN"
         run_lat tcp-lat "$sns" "$sif" "$scpu" "$sip" "$cns" "$cif" "$ccpu" tcp "$LAT_TCP_MAX"
     fi
-    if [ "$PROTO" != "tcp" ]; then
+    if [ -z "${COMPANION_STOP_FILE:-}" ] && [ "$PROTO" != "tcp" ]; then
         run_bw udp-uni "$sns" "$sif" "$scpu" "$sip" "$cns" "$cif" "$ccpu" udp "$UNI_MIN" "$UDPLEN"
         run_lat udp-lat "$sns" "$sif" "$scpu" "$sip" "$cns" "$cif" "$ccpu" udp "$LAT_UDP_MAX"
     fi
@@ -2629,6 +2775,12 @@ done
 if [ "$STRESS_SEC" -gt 0 ]; then
     if [ "${#STRESS_READY[@]}" -eq 0 ]; then
         echo "没有可以压测的端口对"
+        if [ -n "${COMPANION_STOP_FILE:-}" ]; then exit 1; fi
+    elif [ -n "${COMPANION_STOP_FILE:-}" ]; then
+        if [ "${#STRESS_READY[@]}" -ne "${#PAIR_LIST[@]}" ]; then exit 1; fi
+        # 独立测试保留完整协议矩阵；混载期间持续双向 TCP，停止后再判定。
+        stress_net_until_stop
+        if printf '%s\n' "${RESULTS[@]}" | grep -q FAIL; then exit 1; fi
     else
         echo
         echo "===== 多端口同时压测：${#STRESS_READY[@]} 对一起打流 ====="

@@ -26,8 +26,8 @@
 - `gpu_perf/`：GPU 性能测试（自 `/autotest/gpu_perf` 纳入；外置目录仍独立）。入口 `gpu_perf_main`
 - `switch_stress/`：双 Switch 八卡 fabric 相对门禁压测（自 `/autotest/switch_stress` 纳入；外置仍独立）。入口 `switch_stress_main`
 - `net_perf/`：网卡带宽/时延（自 `/autotest/net_perf_test` 纳入；外置仍独立）。入口 `net_perf_main --mode net|ib`。不写 `--bdf` 时脚本按网线自动配对整机网卡，也可再指定 BDF
-- `nvme_perf/`：switch 下 NVMe 单盘/多盘读写，含性能和数据校验。入口 `nvme_perf_main`。默认按 switchinfo 选盘，可用 `--disk` / `--disks` 指定。未挂载盘默认只测前 256MB，系统盘不测
-- `lt_stress/`：LT loop / mixed / multi 压测（自 `/autotest/lt_loop_mix_stress/stress` 纳入；外置仍独立）。入口 `lt_stress_main --suite …`。GPU 压测套件运行期间，按 switchinfo 决定是否并行 switch 下的盘压测和网络压测
+- `nvme_perf/`：switch 下 NVMe 单盘/多盘读写，含性能和数据校验。入口 `nvme_perf_main`。默认按 switchinfo 选盘，可用 `--disk` / `--disks` 指定。未挂载盘默认最多测前 4096MB 且不超过盘容量，系统盘不测
+- `lt_stress/`：LT loop / mixed / multi 压测（自 `/autotest/lt_loop_mix_stress/stress` 纳入；外置仍独立）。入口 `lt_stress_main --suite …`。默认 `--companion auto`：GPU 压测期间按现场设备决定是否并行盘和网络。`--companion require` 或 `switch_system_burnin` 要求三类负载都在，缺资源清单或设备记 `ERROR`
 - `docs/IMPORT_FEATURE.md`：**第三方功能导入规范**（对照 gpu_perf/net_perf，约半天可挂上 CLI + workflow）
 - `docs/PLATFORM_CONTRACT.md`：**命名 / result.json / case_id / case_map**（平台与人解析契约；细节以本文为准）
 - `comm/config/case_item_catalog.yaml`：脚本稳定 `item_id` 目录（写 `case_map` 前查表，不必先跑一遍）
@@ -258,7 +258,7 @@ svn 路径按平台/项目分别维护。
 | `reboot_timing_options` | SSH/OS/PDU 时序与 switchinfo 开关 | reboot |
 | `lane_margin_cli` | HOST/USER/PASS / `--local` / `--tool` / `--timeout` / `--output` | `lane_margin_main` |
 | `gpu_perf_cli` | HOST/USER/PASS / `--local` / `--tool` / `--quick` / `--scenarios` | `gpu_perf_main` |
-| `lt_stress_cli` | `--suite` / `--tool` / `--local` / `--extra` | `lt_stress_main` |
+| `lt_stress_cli` | `--suite` / `--tool` / `--local` / `--companion` / `--extra` | `lt_stress_main` |
 
 ### 1. `flashfw_main`（仅烧录）
 
@@ -479,6 +479,14 @@ python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
 > 同步代码到执行机时**不要覆盖** `artifacts/`、现场日志与 `nohup.out`。现场改过的 `comm/config/lab_config.yaml`（尤其 `compile_password`）也不要被仓库旧文件盖掉。
 
 ## 硬约束（Hard Constraints）备忘
+
+GPU 套件的伴随压测只适用于专用 DUT。**未挂载的测试 namespace 仍然裸写（默认最多 4096 MiB，且不超过盘容量），会破坏已有数据**；不要接入需要保留数据的裸盘。已挂载的数据盘使用本次独占文件；无法确认系统盘、有分区而未直接挂载、有活动卷或 swap 的盘不裸写。
+
+伴随网络只在计划内的 Switch 测试网口之间配对，不选择默认路由口、SSH 回程口、有全局地址或已加入上层网络设备的口。独立 `net_perf_main` 的协议矩阵不变；GPU 伴随场景在混载期间持续双向 TCP，盘持续写入，停止后再回读校验。`--companion auto` 在设备不存在时可仅运行 GPU；该 PASS 只代表实际启动的负载。严格验收用 `--companion require` 或入口别名 `switch_system_burnin`，并提供 `comm/config/dut_resources.yaml`（格式见 `dut_resources.example.yaml`）。清单声明目标 Switch、可裸写盘和专用打流口；运行时与实时拓扑核对，GPU、NVMe、网卡必须落在同一颗目标 Switch。缺清单、缺设备或路径不一致时，启动前记 `ERROR`。
+
+每套件证据在 `companion/<suite>/plan.json` 与 `companion/<suite>/result.json`。入口 `result.json` 和同目录 `companion_index.json` 索引这些路径、判定原因和 `run_disk` / `run_net`。
+
+`companion/<suite>/result.json` 记录 `overlap_s` 和 `gpu_window_s`。auto 模式的重叠仍是 GPU 套件存活期间，各盘块计数和网口流量标记同时有进展的采样窗口，不能当成三负载有效时长。require 模式启动前核对本轮 GPU、盘、网卡的现场 BDF 和上游路径。就绪阶段只等盘和网；GPU 套件启动后最多再等 300s，重叠窗口要求各目标 GPU 出现 PCIe 收发或利用率进展，这样 `gpu_burn` 这类计算阶段不会被当成空闲。`mixed_stress_kill` 改看 GPU 的 PCI 在位。require 按 GPU 开始工作后的窗口判定重叠，`gpu_stab` 允许最多提前 45s 收尾，其它套件允许 5s。远端 SSH 时限读取套件配置或场景时长，再加上准备、收尾和余量，不再固定停在 24h；超时会按当次 `suite.pid` 停掉 DUT 负载。`--local` 且清单里只有一台 DUT 时，可以不写 host。连续 60s 无共同进展失败，准备与收尾分别限时 300s、150s。DUT 侧环境变量 `COMPANION_MAX_SECONDS` 可设置 GPU 混载阶段的硬时限。显式 `--resource-inventory` 只读取该文件，文件不存在或不可读时不改用其它清单。require 缺少可解析的本轮 `plan.json` 或 `result.json` 时记 `ERROR`，原因是验收证据不足。
 
 - BMC SEL 清理：每个 mode 开始前远端 `ipmitool sel clear` 一次（best-effort）；PC/无 BMC 失败只告警，不中止测试
 - **warm ≠ DC**：warm 只发 soft `reboot`，失败不升级 IPMI power cycle；DC/AC 才走 BMC/PDU

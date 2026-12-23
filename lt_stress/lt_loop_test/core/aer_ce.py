@@ -177,16 +177,25 @@ def take_snapshot(
 def diff_host_ce(
     before: Dict[str, Dict[str, Any]],
     after: Dict[str, Dict[str, Any]],
+    gaps: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """返回宿主机 CE 计数新增项。"""
     news: List[Dict[str, Any]] = []
     bdfs = sorted(set(before.keys()) | set(after.keys()))
+    if not bdfs and gaps is not None:
+        gaps.append({"reason": "no_host_samples"})
     for bdf in bdfs:
         b = (before.get(bdf) or {}).get("counters") or {}
         a = (after.get(bdf) or {}).get("counters") or {}
         for key in _HOST_CE_KEYS:
-            bv = int(b.get(key, 0) or 0)
-            av = int(a.get(key, 0) or 0)
+            if key not in b and key not in a:
+                continue
+            bv, av = b.get(key), a.get(key)
+            if bv is None or av is None or av < bv:
+                if gaps is not None:
+                    reason = "missing_sample" if bv is None or av is None else "counter_decreased"
+                    gaps.append({"bdf": bdf, "field": key, "before": bv, "after": av, "reason": reason})
+                continue
             if av > bv:
                 news.append({
                     "bdf": bdf,
@@ -236,7 +245,8 @@ def compare_snapshots(
     before: Dict[str, Any],
     after: Dict[str, Any],
 ) -> Dict[str, Any]:
-    host_new = diff_host_ce(before.get("host") or {}, after.get("host") or {})
+    gaps = []
+    host_new = diff_host_ce(before.get("host") or {}, after.get("host") or {}, gaps)
     uart_new = diff_uart_ce(before.get("uart") or {}, after.get("uart") or {})
     return {
         "from_tag": before.get("tag"),
@@ -244,6 +254,7 @@ def compare_snapshots(
         "from_ts": before.get("ts"),
         "to_ts": after.get("ts"),
         "host_new_ce": host_new,
+        "host_uncomparable": gaps,
         "uart_new_ce": uart_new,
         "has_new": bool(host_new or uart_new),
     }
@@ -257,6 +268,11 @@ def log_compare(
     """有新增只 WARNING；无新增 INFO。不作 fail。"""
     host_new = diff.get("host_new_ce") or []
     uart_new = diff.get("uart_new_ce") or []
+    gaps = diff.get("host_uncomparable") or []
+    if gaps:
+        logger.warning("AER CE 对比 [%s]: 宿主机计数不可比较 %s 项，见 diffs.jsonl", label, len(gaps))
+        if not host_new and not uart_new:
+            return
     if not host_new and not uart_new:
         logger.info("AER CE 对比 [%s]: 无新增 CE（仅提示，不作判定）", label)
         return

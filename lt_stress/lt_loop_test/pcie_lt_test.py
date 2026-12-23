@@ -954,7 +954,8 @@ def main():
                 p, n_host, n_uart,
             )
         except Exception as e:
-            logger.warning("AER CE 基线采集失败(忽略，不影响测试): %s", e)
+            logger.error("AER CE 基线采集失败: %s", e)
+            suite_exit = 1
             aer_prev = None
 
         executor = ThreadPoolExecutor(max_workers=jobs)
@@ -1126,12 +1127,21 @@ def main():
                             diff,
                         )
                         aer_append_diff(args.log_dir, diff)
+                        if diff.get("host_uncomparable"):
+                            logger.error(
+                                "Type%s 后 AER CE 计数不可比较，本轮不能判定",
+                                int(m.value),
+                            )
+                            if suite_exit == 0:
+                                suite_exit = 1
+                    elif suite_exit == 0:
+                        logger.error("Type%s 前没有 AER CE 基线，本轮不能判定", int(m.value))
+                        suite_exit = 1
                     aer_prev = aer_now
                 except Exception as e:
-                    logger.warning(
-                        "Type%s 后 AER CE 对比失败(忽略，不作判定): %s",
-                        int(m.value), e,
-                    )
+                    logger.error("Type%s 后 AER CE 对比失败: %s", int(m.value), e)
+                    if suite_exit == 0:
+                        suite_exit = 1
 
                 end = time.time() + 2.0
                 while time.time() < end:

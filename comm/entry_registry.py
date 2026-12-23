@@ -75,6 +75,7 @@ ENTRIES: Tuple[Entry, ...] = (
         ("mixed_stress_all", "mixed_stress_all"),
         ("mixed_all", "mixed_stress_all"),
         ("multi_stress", "multi_stress"),
+        ("switch_system_burnin", "multi_stress"),
     )),
 )
 

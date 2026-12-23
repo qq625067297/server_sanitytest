@@ -466,7 +466,7 @@ main() {
   trap _cleanup_payload EXIT
 
   local ts out_root ips_file ip_total
-  ts="$(date '+%Y%m%d_%H%M%S')"
+  ts="$(date '+%Y%m%d%H%M%S')"
   out_root="${LOCAL_OUT_DIR}/${ts}"
   mkdir -p "${out_root}"
 

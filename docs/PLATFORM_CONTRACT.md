@@ -361,7 +361,7 @@ shared.run
 1. 平台选中用例 → 查表得到 entry + 参数 + case_id
 2. 生成/填充 job YAML（或 CLI 环境变量 TEST_CASE_ID）
 3. 执行：python3 sanitytest.py run --job job.yaml
-4. 已知 collect 目录（stdout 中 log: … 或约定 artifacts/logs/workflow/最新）
+4. 已知 collect 目录（stdout 中 `log: …`，或当次 `workflow_result.json` 的 `log_dir`）
 5. 读 workflow_result.json
 6. for step in steps: 用 case_ids 回写用例状态；上传 log_dir 下 artifacts
 ```

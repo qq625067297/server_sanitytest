@@ -536,6 +536,17 @@ def lt_stress_cli():
         ),
         crosslink_option(),
         click.option(
+            "--companion", default="auto", show_default=True,
+            type=click.Choice(["auto", "require"]),
+            help="auto：有盘或可打流网口才并行，缺设备仍只跑 GPU。"
+                 "require：GPU、NVMe、网卡都必测，缺清单或设备记 ERROR",
+        ),
+        click.option(
+            "--resource-inventory", "resource_inventory", default="",
+            help="DUT 资源清单路径。require 模式默认读 DUT_RESOURCE_INVENTORY、"
+                 "当次 workflow 目录或 comm/config/dut_resources.yaml",
+        ),
+        click.option(
             "--extra", default="",
             help="透传给套件的参数整串（兼容旧用法）。推荐直接在命令末尾写套件参数，"
                  "如 --plan scenario --duration 3600 --no-burn",

@@ -169,15 +169,93 @@ def _parent_bdf(bdf: str) -> str:
 
 def under_switch_live(bdf: str) -> bool:
     """True when a live PCI device sits below a switch upstream port."""
+    return bool(switch_usp_bdf(bdf))
+
+
+def switch_usp_bdf(bdf: str) -> str:
+    """Upstream-port BDF of the switch this device sits under, or empty."""
     cur = norm_bdf(bdf)
     seen = set()
     while cur and cur not in seen:
         seen.add(cur)
-        port_type = _pci_port_type(cur)
-        if port_type == 5:
-            return True
+        if _pci_port_type(cur) == 5:
+            return cur
         cur = _parent_bdf(cur)
-    return False
+    return ""
+
+
+def _row_by_bdf(rows: Sequence[dict], bdf: str) -> Optional[dict]:
+    want = norm_bdf(bdf)
+    for row in rows or []:
+        if norm_bdf(row.get("device_bdf") or "") == want:
+            return row
+    return None
+
+
+def device_switch_key(bdf: str, rows: Optional[Sequence[dict]] = None) -> str:
+    """Stable switch identity: switchinfo ``switchid``, else live USP BDF."""
+    row = _row_by_bdf(rows or [], bdf)
+    if row is not None and row.get("switchid") is not None and str(row.get("switchid")).strip() != "":
+        return str(row.get("switchid")).strip()
+    return switch_usp_bdf(bdf)
+
+
+def _is_gpu_row(row: dict) -> bool:
+    code = _class_code(row)
+    return bool(code) and (code & 0xFF0000) == 0x030000
+
+
+def gpus_from_rows(rows: Sequence[dict]) -> List[str]:
+    out = []
+    seen = set()
+    for row in rows or []:
+        if not _under_switch_row(row) or not _is_gpu_row(row):
+            continue
+        bdf = norm_bdf(row.get("device_bdf") or "")
+        if not bdf or bdf in seen:
+            continue
+        seen.add(bdf)
+        out.append(bdf)
+    return out
+
+
+def scan_live_gpus() -> List[str]:
+    """Display/3D controllers, including those not under a switch."""
+    root = "/sys/bus/pci/devices"
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for name in sorted(os.listdir(root)):
+        class_code = _read_text(os.path.join(root, name, "class")).lower()
+        if class_code.startswith("0x03"):
+            out.append(norm_bdf(name))
+    return out
+
+
+def discover_gpus(switchinfo_path: str = "") -> List[str]:
+    path = switchinfo_path or workflow_switchinfo_path()
+    rows = load_switchinfo_rows(path) if path else []
+    if rows:
+        return gpus_from_rows(rows)
+    return [bdf for bdf in scan_live_gpus() if under_switch_live(bdf)]
+
+
+def nvme_serial(dev_name: str) -> str:
+    """Controller serial for ``nvmeXnY``. Empty when sysfs has no serial."""
+    name = str(dev_name or "").strip()
+    if name.startswith("/dev/"):
+        name = name[5:]
+    ctrl = name.split("n", 1)[0] if name.startswith("nvme") else ""
+    for path in (
+        "/sys/class/block/%s/device/serial" % name,
+        "/sys/class/nvme/%s/serial" % ctrl if ctrl else "",
+    ):
+        if not path:
+            continue
+        text = _read_text(path)
+        if text:
+            return text
+    return ""
 
 
 def _is_switch_mgmt_nvme(bdf: str) -> bool:
@@ -249,7 +327,12 @@ def root_block_names() -> set:
         except (OSError, subprocess.TimeoutExpired):
             src = ""
         if not src:
+            if mount == "/":
+                raise ValueError("无法确认系统盘，禁止自动选盘")
             continue
+        src = src.split("[", 1)[0]
+        if mount == "/" and not os.path.exists("/sys/class/block/" + os.path.basename(os.path.realpath(src))):
+            raise ValueError("根文件系统无法映射为本机块设备，禁止自动选盘")
         names.update(_names_for_source(src))
     return names
 
@@ -276,8 +359,8 @@ def mounted_targets(dev_name: str) -> List[str]:
     try:
         with open("/proc/mounts", "r", encoding="utf-8") as fh:
             lines = fh.readlines()
-    except OSError:
-        return mounts
+    except OSError as exc:
+        raise ValueError("无法读取挂载信息，禁止裸写") from exc
     prefix = "/dev/" + dev_name
     for line in lines:
         parts = line.split()
@@ -285,7 +368,7 @@ def mounted_targets(dev_name: str) -> List[str]:
             continue
         src = parts[0]
         if src == prefix or src.startswith(prefix + "p"):
-            mounts.append(parts[1])
+            mounts.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), parts[1]))
     return mounts
 
 
@@ -302,8 +385,11 @@ def select_nvme_disks(
     by_name = {}
     for bdf in bdfs:
         for name in nvme_namespaces(bdf):
-            by_name[name] = {"bdf": bdf, "name": name, "path": "/dev/" + name}
-    os_names = root_block_names()
+            by_name[name] = {
+                "bdf": bdf, "name": name, "path": "/dev/" + name,
+                "serial": nvme_serial(name),
+            }
+    os_names = root_block_names() if by_name else set()
     chosen = []
     req = [str(x).strip() for x in (requested or []) if str(x).strip()]
     if not req:
