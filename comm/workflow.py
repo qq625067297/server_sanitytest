@@ -337,6 +337,50 @@ def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None) -> in
 WORKFLOW_STD_NAME = "switchinfo_std.json"
 
 
+def _start_link_watch(logger, merged, out_dir):
+    """Sample Switch links while a traffic step runs. None if there is no baseline."""
+    try:
+        from comm.port_bdf_snapshot import load_port_bdf, workflow_port_bdf_path
+        from comm.switch_link_watch import LinkWatch, load_baseline_links
+    except Exception as exc:
+        if logger:
+            logger.warning("[switch-watch] unavailable: %s", exc)
+        return None
+    baseline = load_baseline_links(os.path.join(out_dir, WORKFLOW_STD_NAME))
+    host = (merged or {}).get("host")
+    username = (merged or {}).get("username")
+    password = (merged or {}).get("password")
+    if not baseline or not host or not username or password is None:
+        return None
+    port_bdf = None
+    port_path = workflow_port_bdf_path(out_dir)
+    if port_path and os.path.isfile(port_path):
+        try:
+            port_bdf = load_port_bdf(port_path)
+        except (OSError, ValueError):
+            port_bdf = None
+    watch = LinkWatch(logger, host, username, password, baseline, port_bdf=port_bdf)
+    watch.start()
+    if logger:
+        logger.info("[switch-watch] watching %s links during traffic", len(baseline))
+    return watch
+
+
+def _report_link_faults(logger, watch, faults, step_dir, step_id):
+    report = os.path.join(step_dir or ".", "switch_faults.json")
+    try:
+        from comm.switch_link_watch import write_fault_report
+        lines = write_fault_report(report, faults, getattr(watch, "port_bdf", None))
+    except Exception as exc:
+        lines = [str(item.get("detail") or item) for item in faults]
+        if logger:
+            logger.warning("[switch-watch] write report failed: %s", exc)
+    if logger:
+        logger.error("[switch-watch] link fault during [%s]:", step_id)
+        for line in lines:
+            logger.error("  %s", line)
+
+
 def workflow_std_path(run_dir: Optional[str]) -> Optional[str]:
     if not run_dir:
         return None
@@ -505,8 +549,18 @@ def run_workflow(
                                     label,
                                 )
 
+            watch = None
+            if rc == 0 and out_dir and entry in (
+                "gpu_perf_main", "switch_stress_main", "lt_stress_main",
+            ):
+                watch = _start_link_watch(logger, merged, out_dir)
             if rc == 0:
                 rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
+            watch_faults = []
+            if watch is not None:
+                watch_faults = watch.stop()
+                if watch_faults and rc == 0:
+                    rc = 1
 
             step_dir = None
             if out_dir:
@@ -517,6 +571,8 @@ def run_workflow(
                         out_dir,
                         logger=logger,
                     )
+            if watch_faults:
+                _report_link_faults(logger, watch, watch_faults, step_dir or out_dir, label)
 
             if rc == 0 and do_gate and gcfg["post"]:
                 if not (host and username and password is not None):

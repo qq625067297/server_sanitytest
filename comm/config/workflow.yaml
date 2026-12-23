@@ -76,8 +76,9 @@ flash:
 
 # Crosslink（全局，step 可覆盖）：各入口共用 --crosslink 三种写法
 #   auto | crosslink.json | "0 20 0 1 4 0"
-# 不写或留空 → FUN_023 / mixed_stress 等同 auto；reboot / switch_stress / gpu_perf / multi_stress 不配 fabric
-# crosslink: auto
+# 发布线默认 auto：FUN_023 验证 set/clear；后续 switch_stress / gpu_perf / 压测继承并重新 cs set。
+# 单步不配 fabric 时在该 step 写 crosslink: "" 或 --no-fabric。
+crosslink: auto
 # crosslink: /path/crosslink.json
 # crosslink: "0 20 0 1 4 0"
 # crosslink: [0, 20, 0, 1, 4, 0]
@@ -101,7 +102,7 @@ reboot:
 
 workflow:
   name: server_test
-  description: "烧录 → 采 std → warm/DC/AC → GPU/stress（非 reboot 步前后拓扑门禁）"
+  description: "自研 Switch 发布线：烧录 → 基线 → crosslink → 重启 → lane margin → fabric P0 → GPU/LT/压测"
   stop_on_fail: false      # 普通 FAIL 仍继续；烧录失败、reboot 强制停测、switchinfo 掉卡/门禁未完成始终中断后续
   # 非 reboot/flash/baseline：测前+测后对比当次 switchinfo_std；掉卡或检查未完成才中断后续
   switchinfo_gate:
@@ -127,7 +128,7 @@ workflow:
 
     - id: flash_inband_cycle
       entry: flashfw_inband_main
-      enabled: false
+      enabled: true
       case_id: SERVER_SYS_FUN_011
       flash:
         mode: cycle
@@ -143,7 +144,7 @@ workflow:
     # Crosslink 设置与清除（cs get/set/clear + port all F-USP）；继承顶层 crosslink，可本步覆盖
     - id: crosslink_fun
       entry: crosslink_fun_main
-      enabled: false
+      enabled: true
       case_id: SERVER_SYS_FUN_023
       # cycles: 2
       # crosslink: "0 20 0 1 4 0"   # 覆盖全局；都不写则自动选口
@@ -181,7 +182,20 @@ workflow:
         fail_policy: continue
         lane_margin: false
 
-    # 以下 step：自动 pre/post 拓扑门禁；先写 case_map，结果按 map 回写 cases[]
+    # 独立 lane margin：失败即本步失败。reboot 内收集仍默认关闭，避免旧压测把 margin 当告警。
+    - id: lane_margin
+      entry: lane_margin_main
+      enabled: true
+      case_id: TC-SW-LANE-MARGIN
+
+    # 以下 step：自动 pre/post 拓扑门禁；流量期间监视 USP/DSP/EP 链路，掉 lane 即使恢复也失败
+    - id: switch_stress
+      entry: switch_stress_main
+      enabled: true
+      priority: P0
+      case_id: TC-SW-FABRIC-P0
+      # 继承顶层 crosslink: auto
+
     - id: gpu_perf
       entry: gpu_perf_main
       enabled: true
@@ -193,16 +207,6 @@ workflow:
         TC-GPU-SW4-NCCL-AR: gpu.sw4.all_reduce_perf
         TC-GPU-SW4-ALL: gpu.scenario.sw4
         TC-GPU-FABRIC-P2P-UNI: gpu.fabric.p2p_uni
-
-    # 双 Switch fabric 相对门禁压测（与 gpu_perf 报表互补；默认关）
-    - id: switch_stress
-      entry: switch_stress_main
-      enabled: false
-      priority: P0
-      # case: TC-P0-08
-      # stress: 1800
-      # soak: 43200
-      # 继承顶层 crosslink；或本步 --no-fabric
 
     - id: net_perf
       entry: net_perf_main

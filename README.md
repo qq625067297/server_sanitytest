@@ -389,7 +389,7 @@ python3 sanitytest.py run --entry reboot_main
 
 ### 8. workflow 编排 + 平台用例映射（`case_map`）
 
-多入口串联用 `comm/config/workflow.yaml`（或自建 job 的 `workflow:`），入口：
+多入口串联用 `comm/config/workflow.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / LT / 压测。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。入口：
 
 ```bash
 python3 sanitytest.py run --job comm/config/workflow.yaml
