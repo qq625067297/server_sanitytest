@@ -22,6 +22,12 @@ class SwitchStressEntryTest(unittest.TestCase):
         self.assertEqual(lookup("switch_stress")[0], "switch_stress_main")
         self.assertEqual(lookup("fabric_stress")[0], "switch_stress_main")
 
+    def test_auto_without_diag_raises_value_error(self):
+        from switch_stress.suite_parse import parse_crosslink_arg
+        with self.assertRaises(ValueError) as ctx:
+            parse_crosslink_arg("auto", diag="/nonexistent/diagnostics")
+        self.assertIn("auto", str(ctx.exception).lower())
+
     def test_build_argv(self):
         argv = build_argv(
             priority="P0", stress=60, no_fabric=True, diag="/home/x/diagnostics",

@@ -125,26 +125,63 @@ def load_crosslink(path):
         return crosslink_count(json.load(fh))
 
 
+def _crosslink_fun():
+    """Load ``comm/crosslink_fun.py`` beside the suite or from the repo root.
+
+    A site-packages module named ``comm`` must not shadow the project package
+    when ``run_suite.py`` is started from the ``switch_stress`` directory.
+    """
+    import importlib.util
+
+    cached = getattr(_crosslink_fun, "_mod", None)
+    if cached is not None:
+        return cached
+    here = os.path.dirname(os.path.abspath(__file__))
+    for root in (here, os.path.dirname(here)):
+        path = os.path.join(root, "comm", "crosslink_fun.py")
+        if not os.path.isfile(path):
+            continue
+        spec = importlib.util.spec_from_file_location(
+            "server_sanitytest_crosslink_fun", path,
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _crosslink_fun._mod = mod
+        return mod
+    from comm import crosslink_fun
+    _crosslink_fun._mod = crosslink_fun
+    return crosslink_fun
+
+
 def parse_crosslink_arg(text, diag=None, diag_index=0):
     """Return ``(link_count, json_path_or_None, six_ints_or_None)``.
 
     统一三种写法：``auto`` / ``crosslink.json`` / ``"0 20 0 1 4 0"``。
     """
-    from comm.crosslink_fun import (
-        CROSSLINK_AUTO, CROSSLINK_JSON, CROSSLINK_SIX,
-        classify_crosslink, resolve_crosslink_set_target,
-    )
+    crosslink_fun = _crosslink_fun()
+    CROSSLINK_AUTO = crosslink_fun.CROSSLINK_AUTO
+    CROSSLINK_JSON = crosslink_fun.CROSSLINK_JSON
+    CROSSLINK_SIX = crosslink_fun.CROSSLINK_SIX
+    classify_crosslink = crosslink_fun.classify_crosslink
+    resolve_crosslink_set_target = crosslink_fun.resolve_crosslink_set_target
 
     text = (text or "").strip()
     if not text:
         raise ValueError("--crosslink 为空")
     kind = classify_crosslink(text, empty_means="none")
     if kind == CROSSLINK_AUTO:
-        target = resolve_crosslink_set_target(
-            text, empty_means="none",
-            diag_bin=diag or "diagnostics", diag_index=int(diag_index or 0),
-        )
+        try:
+            target = resolve_crosslink_set_target(
+                text, empty_means="none",
+                diag_bin=diag or "diagnostics", diag_index=int(diag_index or 0),
+            )
+        except RuntimeError as ex:
+            raise ValueError(str(ex)) from ex
         six = target.get("six") or []
+        if not six:
+            raise ValueError(
+                "crosslink=auto failed: need >=2 switches with free ports in cs get"
+            )
         return 1, None, [int(x, 10) for x in six]
     if kind == CROSSLINK_SIX:
         parts = text.replace(",", " ").split()
