@@ -200,6 +200,141 @@ def _pruned_for_compare(data, ignore_link_speed=False, ignore_gpu_link_speed=Fal
         return out
     return data
 
+def _record_children(rec):
+    children = (rec or {}).get("children") if isinstance(rec, dict) else None
+    if isinstance(children, (list, tuple)):
+        return [str(x) for x in children if x]
+    return []
+
+
+def _is_switch_internal_port(dev_type):
+    """USP/DSP and switch-internal downstream ports that own a subtree."""
+    text = str(dev_type or "").strip().lower().replace("_", " ")
+    text = " ".join(text.split())
+    return text in ("usp", "dsp") or text.endswith(" idsp") or text.endswith("idsp")
+
+
+def _std_parent_of(std_map):
+    parent_of = {}
+    for bdf, rec in (std_map or {}).items():
+        if not bdf or not isinstance(rec, dict):
+            continue
+        parent = rec.get("parent") or ""
+        if parent:
+            parent_of[bdf] = parent
+        for child in _record_children(rec):
+            parent_of.setdefault(child, bdf)
+    return parent_of
+
+
+def lost_bdfs_covered_by_upstream(std_map, cur_map):
+    """Lost BDFs implied by a missing USP/DSP, or by the Root Port of that USP.
+
+    switchinfo walks from the USP. If the USP is gone, DSP/EP under it and the
+    Root Port that was only collected as its parent are absent for the same
+    reason. Report the highest missing switch port, and keep a lone EP/DSP loss
+    when its upstream port is still present.
+    """
+    std_map = std_map or {}
+    cur_map = cur_map or {}
+    lost = {bdf for bdf in std_map if bdf and bdf not in cur_map}
+    covered = set()
+    if not lost:
+        return covered
+    parent_of = _std_parent_of(std_map)
+    for bdf in lost:
+        seen = set()
+        anc = parent_of.get(bdf)
+        while anc and anc not in seen:
+            seen.add(anc)
+            if anc in lost and _is_switch_internal_port((std_map.get(anc) or {}).get("type")):
+                covered.add(bdf)
+                break
+            anc = parent_of.get(anc)
+    for bdf in lost:
+        rec = std_map.get(bdf) or {}
+        if bdf in covered or not isinstance(rec, dict) or not _is_root_port_type(rec.get("type")):
+            continue
+        usp_children = [
+            child for child in _record_children(rec)
+            if _is_usp_type((std_map.get(child) or {}).get("type"))
+        ]
+        if not usp_children:
+            usp_children = [
+                ubdf for ubdf, urec in std_map.items()
+                if isinstance(urec, dict)
+                and _is_usp_type(urec.get("type"))
+                and parent_of.get(ubdf) == bdf
+            ]
+        if usp_children and all(usp in lost for usp in usp_children):
+            covered.add(bdf)
+    return covered
+
+
+def root_ports_without_usp(std_map, cur_map):
+    """Root Ports whose baseline USP is absent from the current snapshot."""
+    std_map = std_map or {}
+    cur_map = cur_map or {}
+    parent_of = _std_parent_of(std_map)
+    skipped = set()
+    for bdf, rec in std_map.items():
+        if not isinstance(rec, dict) or not _is_root_port_type(rec.get("type")):
+            continue
+        usp_children = [
+            child for child in _record_children(rec)
+            if _is_usp_type((std_map.get(child) or {}).get("type"))
+        ]
+        if not usp_children:
+            usp_children = [
+                ubdf for ubdf, urec in std_map.items()
+                if isinstance(urec, dict)
+                and _is_usp_type(urec.get("type"))
+                and parent_of.get(ubdf) == bdf
+            ]
+        if usp_children and all(usp not in cur_map for usp in usp_children):
+            skipped.add(bdf)
+    return skipped
+
+
+def endpoint_loss_parent_folds(std_map, cur_map):
+    """Parent ports whose children/lnksta diffs are caused by a lost downstream device.
+
+    Returns ``(children_fold, link_fold)``:
+    - children_fold: children mismatch is only BDFs that are themselves lost
+    - link_fold: DSP with no remaining endpoint, or Root Port with no remaining
+      USP, so speed/width downtrain is the consequence of the missing peer
+
+    A DSP that is itself missing is not folded. An endpoint that is still
+    present keeps its own link checks, and a sibling that remains keeps the
+    parent DSP lnksta check. A USP stays checked when only a DSP under it is lost.
+    """
+    std_map = std_map or {}
+    cur_map = cur_map or {}
+    lost = {bdf for bdf in std_map if bdf and bdf not in cur_map}
+    children_fold = set()
+    link_fold = set()
+    if not lost:
+        return children_fold, link_fold
+
+    for parent, parent_rec in std_map.items():
+        if parent not in cur_map or not isinstance(parent_rec, dict):
+            continue
+        std_children = set(_record_children(parent_rec))
+        cur_children = set(_record_children(cur_map.get(parent)))
+        if not std_children or cur_children - std_children:
+            continue
+        missing = std_children - cur_children
+        if not missing or missing - lost:
+            continue
+        children_fold.add(parent)
+        remaining = [child for child in std_children if child in cur_map]
+        if remaining or cur_children:
+            continue
+        if _is_dsp_type(parent_rec.get("type")) or _is_root_port_type(parent_rec.get("type")):
+            link_fold.add(parent)
+    return children_fold, link_fold
+
+
 def compare_switchinfo_files(std_path, cur_path, ignore_link_speed=False, ignore_gpu_link_speed=False):
     std_raw = read_data_file(std_path)
     cur_raw = read_data_file(cur_path)
@@ -679,8 +814,14 @@ class PCIEUtils:
                 | _bdfs_eligible_for_gpu_speed_ignore(switchinfo_std)
             )
         # 绝对 min-cap：USP/RP 始终查 speed+width；DSP/EP 也查，但 GPU ignore 可跳过 speed
+        # USP 已不在时，Root Port 掉速/掉 lane 是掉 SW 的连带结果，不单独硬判。
+        skip_rp = root_ports_without_usp(std_map, cur_map)
+        audit_cur = [
+            rec for rec in switchinfo_cur
+            if not (isinstance(rec, dict) and rec.get("device_bdf") in skip_rp)
+        ]
         abs_fail, abs_speed, abs_width = audit_critical_upstream_links(
-            switchinfo_cur,
+            audit_cur,
             logger=self.logger,
             ignore_link_speed=bool(ignore_link_speed),
             ignore_gpu_link_speed=bool(ignore_gpu_link_speed),
@@ -691,6 +832,8 @@ class PCIEUtils:
             error_info[slot_speed].extend(abs_speed)
             error_info[slot_width].extend(abs_width)
         all_keys = set(std_map.keys()) | set(cur_map.keys())
+        covered_lost = lost_bdfs_covered_by_upstream(std_map, cur_map)
+        children_fold, link_fold = endpoint_loss_parent_folds(std_map, cur_map)
         for bdf in sorted(all_keys):
             d_std = std_map.get(bdf)
             d_cur = cur_map.get(bdf)
@@ -699,6 +842,12 @@ class PCIEUtils:
             if d_cur is None or d_std is None:
                 filename, config_type = (switch_cur, 'standard') if d_cur else (switch_std, 'current')
                 devicetype = self.check_bdf_type_from_file(bdf, filename)
+                if d_cur is None and bdf in covered_lost:
+                    self.logger.info(
+                        f"sw-{switchid}:{devicetype}:{bdf} absent because upstream "
+                        f"switch port lost; kept with that USP/DSP loss"
+                    )
+                    continue
                 err_msg = f"sw-{switchid}:{devicetype}:{bdf} lost in {config_type} config"
                 self.logger.error(err_msg)
                 fail_status |= 1
@@ -726,6 +875,23 @@ class PCIEUtils:
                             self.logger.warning(
                                 f"sw-{switchid}:{devicetype}:{bdf}.{k} differs "
                                 f"(std={v_std}, cur={v_cur}) but ignored by link-speed policy"
+                            )
+                            continue
+                        # Lost USP/DSP/EP already recorded. Parent children and,
+                        # when the peer is gone, DSP/RP lnksta then change; do
+                        # not count those again as independent faults.
+                        if k == "children" and bdf in children_fold:
+                            self.logger.info(
+                                f"sw-{switchid}:{devicetype}:{bdf}.children differs "
+                                f"because downstream device lost (std={v_std}, cur={v_cur}); "
+                                f"kept in switch_or_ep_lost"
+                            )
+                            continue
+                        if k in ("current_speed", "current_width") and bdf in link_fold:
+                            self.logger.info(
+                                f"sw-{switchid}:{devicetype}:{bdf}.{k} differs "
+                                f"after downstream loss (std={v_std}, cur={v_cur}); "
+                                f"not counted separately"
                             )
                             continue
                         err_msg = f"sw-{switchid}:{devicetype}:{bdf}.{k} check failed, std is {v_std}, cur is {v_cur}"

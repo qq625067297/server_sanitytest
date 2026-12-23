@@ -831,6 +831,14 @@ def build_iteration_error_summary(result, remote_error_info=None):
         return summary
 
     failure_info = build_failure_info(normalized)
+    # error_info is already copied onto the summary. Repeating it under
+    # failure_result.detail (and the stage result) makes the JSON look duplicated.
+    detail = failure_info.get("detail")
+    if isinstance(detail, dict) and detail and all(
+        key in summary and summary.get(key) == value for key, value in detail.items()
+    ):
+        failure_info = dict(failure_info)
+        failure_info.pop("detail", None)
     stage_result_key = STAGE_RESULT_KEYS.get(normalized.get("error_stage"))
     if stage_result_key:
         summary[stage_result_key] = failure_info
