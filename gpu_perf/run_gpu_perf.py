@@ -809,6 +809,7 @@ class Runner(object):
     def run_d2d(self, scenario, gpus):
         if self.vendor == "enflame" or not self.nvb or self.args.skip_d2d:
             return
+        self.note("%s D2D 写只记录带宽。测试中 GPU 会降频，竞品 Switch 上也有同样现象，不按理论带宽判定" % scenario)
         self.run_one_d2d(scenario, gpus, "d2d_write", "写")
         self.run_one_d2d(scenario, gpus, "d2d_read", "读")
 
@@ -1370,6 +1371,13 @@ class Runner(object):
                     if rec.get("value") is None or not samples:
                         self.check(False, "%s %s 没有同 Switch 数据" % (title, label))
                         continue
+                    if metric == "d2d_write":
+                        self.check(
+                            True,
+                            "%s %s 只记录，最低 %.2f GB/s，不按理论带宽和卡间偏差判定"
+                            % (title, label, min(samples)),
+                        )
+                        continue
                     self.judge_pair_bw(key, title, label, samples, self.args.d2d_min)
                     gap = spread_pct(samples)
                     self.check(gap <= dev, "%s %s 同 Switch 偏差 %.2f%%" % (title, label, gap))
@@ -1845,7 +1853,7 @@ def build_parser():
     )
     parser.add_argument(
         "--pcie-theory-pct", type=float, default=65.0,
-        help="合格线占该卡协商链路理论带宽的百分比，默认 65；H2D/D2H/D2D/同Switch P2P 共用",
+        help="合格线占该卡协商链路理论带宽的百分比，默认 65；用于 H2D/D2H/D2D 读/同Switch P2P。D2D 写只记录",
     )
     parser.add_argument(
         "--pcie-eff-min", type=float, default=None,
@@ -1861,7 +1869,7 @@ def build_parser():
     )
     parser.add_argument(
         "--d2d-min", type=float, default=None,
-        help="D2D 绝对下限 GB/s；不设则按理论带宽百分比，算不出时回退 40",
+        help="D2D 读的绝对下限 GB/s；不设则按理论带宽百分比，算不出时回退 40。D2D 写不按这个下限判定",
     )
     parser.add_argument(
         "--p2p-min", type=float, default=None,

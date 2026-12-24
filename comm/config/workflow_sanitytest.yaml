@@ -192,7 +192,7 @@ workflow:
     - id: switch_stress
       entry: switch_stress_main
       enabled: true
-      priority: P0
+      priority: P0   # 默认只跑 Switch 压测；TC-P0-03 / TC-P0-09 不在这一档
       case_id: TC-SW-FABRIC-P0
       # 不写则用顶层 crosslink；本步可覆盖
 

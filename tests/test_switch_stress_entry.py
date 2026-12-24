@@ -17,6 +17,7 @@ class SwitchStressEntryTest(unittest.TestCase):
         self.assertIn("TC-P0-01", text)
         self.assertIn("TC-P0-06", text)
         self.assertIn("TC-P2-02", text)
+        self.assertIn("默认", text)
 
     def test_registry(self):
         self.assertEqual(lookup("switch_stress")[0], "switch_stress_main")

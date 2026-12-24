@@ -19,9 +19,9 @@ def register(cli):
     ):
         """双 Switch 八卡 fabric 压测（工程内 switch_stress/）。
 
-        外置 ``/autotest/switch_stress`` 保持独立。相对带宽门禁 / pcie_pattern /
-        AER 用例见包内 ``测试用例.md``。与 ``gpu_perf`` 的 fabric 场景部分重叠，
-        本入口侧重 P0 相对门禁与长 soak，不替代 gpu_perf 报表。
+        外置 ``/autotest/switch_stress`` 保持独立。默认 P0 跑 Switch 压测和相对门禁，
+        见包内 ``测试用例.md``。gpu_perf 出带宽报表；本入口不替代那份报表。
+        D2D 写降频不按线速判定。
 
         日志：``resolve_run_log_dirs``（workflow → ``steps/<id>/``）；套件 ``--log-dir``
         落在当次目录下 ``suite/``，判定只认该次 ``RESULT.txt`` / ``result.json``。

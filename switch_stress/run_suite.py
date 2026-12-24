@@ -420,7 +420,12 @@ def check_ce(ctx, gpus, direction, pattern_med):
     way = "写" if direction == "write" else "读"
     detail = "拷贝引擎%s：nvbandwidth 中位 %.2f GB/s，pcie_pattern %.2f GB/s，相差 %.1f%%" % (
         way, med, pattern_med, gap * 100)
-    if pattern_med <= 0 or gap > (1.0 - th("RATIO_PORT")):
+    if pattern_med <= 0:
+        return fail(detail)
+    # D2D 写过程中 GPU 会降频，竞品 Switch 上也有同样现象。写方向只记录对拍，不按相差比例失败。
+    if direction == "write":
+        return ok(detail + "；写方向只记录，不按相差比例判定")
+    if gap > (1.0 - th("RATIO_PORT")):
         return fail(detail)
     return ok(detail)
 
@@ -1366,7 +1371,7 @@ def build_cases():
         Case("TC-P0-02", "P0", "同 Switch 读写矩阵",
              "两颗芯片各自建立读写基线，并比较是否对称",
              "每颗 Switch 内串行一对一 CE 写和读",
-             "每颗最慢一对不低于最快一对的 RATIO_PORT；两颗写中位相差不超过 RATIO_SYMMETRY。读方向相差只记录。nvbandwidth 的 CE 读写中位与 pcie_pattern 相差不超过 25%",
+             "每颗最慢一对不低于最快一对的 RATIO_PORT；两颗写中位相差不超过 RATIO_SYMMETRY。读方向相差只记录。读方向 nvbandwidth 与 pcie_pattern 相差不超过 25%；写方向会降频，对拍只记录",
              case_matrices),
         Case("TC-P0-03", "P0", "同 Switch 四卡 Alltoall",
              "两颗 Switch 各自满交叉，对应 MoE 落在一颗 Switch 里",
@@ -1452,16 +1457,18 @@ CASES = build_cases()
 def format_case_list():
     """用例表文本。``--list`` 与 sanitytest ``switch_stress_main --list`` 共用。"""
     lines = [
-        "优先级 P0 验 Switch / fabric，P1 客户场景，P2 上联和反例",
-        "%-10s %-3s %s" % ("编号", "级", "用例"),
+        "默认 P0 跑 Switch 压测。TC-P0-03、TC-P0-09 以及 P1/P2 要用 --priority all 或 --case",
+        "%-10s %-3s %-4s %s" % ("编号", "级", "默认", "用例"),
     ]
+    focus = set(P0_STRESS)
     for case in CASES:
         mark = ""
         if case.stress:
             mark += "  --stress"
         if case.soak:
             mark += "  --soak"
-        lines.append("%-10s %-3s %s%s" % (case.id, case.pri, case.title, mark))
+        flag = "是" if case.id in focus else "否"
+        lines.append("%-10s %-3s %-4s %s%s" % (case.id, case.pri, flag, case.title, mark))
     return lines
 
 
@@ -1479,7 +1486,9 @@ def render_md():
     lines.append("| P1 | 客户会跑的集合通信和训练一步的叠法 | 给客户出数、签收整机 |")
     lines.append("| P2 | 上联，以及不推荐的 TP=8 切法 | 需要时补测。TP=8 跑完即过，不设带宽门禁 |")
     lines.append("")
-    lines.append("按优先级运行时会自动带上 `TC-P0-01`，并在结束时跑 `TC-P0-10`。只点一个编号时用 `--case`，依赖项仍会补上；`--no-deps` 则只跑点名的那条。同一条用例里的检查一起通过才算通过。")
+    lines.append("默认 `--priority P0` 跑 Switch 压测：`TC-P0-01` 开跑条件，`TC-P0-02` 和 `TC-P0-05` 做本次相对基线，然后三打一、fabric 四对、四打一、七打一和八卡 Alltoall，结束时跑 `TC-P0-10`。`TC-P0-03` 同 Switch Alltoall、`TC-P0-09` 关闭 P2P 对照，以及 P1、P2，要用 `--priority all` 或 `--case`。只点一个编号时依赖项仍会补上；`--no-deps` 则只跑点名的那条。同一条用例里的检查一起通过才算通过。")
+    lines.append("")
+    lines.append("D2D memory write 过程中 GPU 会降频，竞品 Switch 上也有同样现象。本包用同一次运行的相对基线，不把写带宽拿去对线速。写方向的 nvbandwidth 对拍只记录。")
     lines.append("")
     lines.append("## 通过线")
     lines.append("")
@@ -1542,7 +1551,7 @@ def render_md():
     lines.append("./run_suite.sh --case TC-P0-08 --soak 43200")
     lines.append("```")
     lines.append("")
-    lines.append("日志在 `logs/时间戳/`。控制台和 `run.log` 同一份，每行带时间戳。每个用例另有一个 log，里面保留命令的完整输出。`summary.tsv` 是汇总，`RESULT.txt` 首行是 PASS 或 FAIL。`TC-P0-02` 每个方向再用 nvbandwidth 的拷贝引擎矩阵核对一次，中位和 pcie_pattern 相差超过 25% 算失败。")
+    lines.append("日志在 `logs/时间戳/`。控制台和 `run.log` 同一份，每行带时间戳。每个用例另有一个 log，里面保留命令的完整输出。`summary.tsv` 是汇总，`RESULT.txt` 首行是 PASS 或 FAIL。`TC-P0-02` 读方向再用 nvbandwidth 核对，中位和 pcie_pattern 相差超过 25% 算失败。写方向会降频，对拍只记录。")
     lines.append("")
     lines.append("开跑前按本次选中的用例打印计时段和合计。合计只含写死秒数的段：读写矩阵、Fabric 单流、三打一、四对单向与双向、四打一、七打一、八卡 Alltoall 的 64MB 段，以及选中时的并发 H2D/D2H。NCCL 扫描、拷贝引擎核对、拓扑和 AER 不在合计里。`--stress 1800` 时，每个压测段是 30 分钟，不是整次运行 30 分钟。")
     lines.append("")
@@ -1654,7 +1663,12 @@ def select_cases(args):
     pris = [x.strip().upper() for x in args.priority.split(",") if x.strip()]
     if "ALL" in pris:
         pris = ["P0", "P1", "P2"]
-    ids = [case.id for case in CASES if case.pri in pris]
+    # 单独的 P0 是发布压测：基线、fabric/incast 压测和结束 AER。
+    # 同 Switch Alltoall、关闭 P2P 对照留给 gpu_perf，需要时再用 all 或 --case。
+    if pris == ["P0"]:
+        ids = list(P0_STRESS)
+    else:
+        ids = [case.id for case in CASES if case.pri in pris]
     if "TC-P0-01" not in ids:
         ids.insert(0, "TC-P0-01")
     if "TC-P0-10" not in ids:
@@ -1797,6 +1811,17 @@ SUM device_to_device_memcpy_write_ce 48.50
     assert len(ids) == len(set(ids))
     assert ids[0] == "TC-P0-01" and ids[-1] == "TC-P2-02"
     assert len(ids) == 17
+    class _Pick(object):
+        case = ""
+        priority = "P0"
+        no_deps = False
+    picked = [case.id for case in select_cases(_Pick())]
+    assert picked[0] == "TC-P0-01" and picked[-1] == "TC-P0-10", picked
+    assert "TC-P0-03" not in picked and "TC-P0-09" not in picked, picked
+    assert "TC-P0-08" in picked and "TC-P1-01" not in picked, picked
+    _Pick.priority = "all"
+    all_ids = [case.id for case in select_cases(_Pick())]
+    assert "TC-P0-03" in all_ids and "TC-P0-09" in all_ids and "TC-P2-02" in all_ids, all_ids
     for dep, needs in DEPS.items():
         assert dep in ids
         for item in needs:
@@ -1860,7 +1885,7 @@ def capture_start(ctx):
 
 def main(argv):
     parser = argparse.ArgumentParser(description="双 Switch fabric 压测")
-    parser.add_argument("--priority", default="P0", help="P0,P1,P2 或 all，逗号分隔")
+    parser.add_argument("--priority", default="P0", help="默认 P0 只跑 Switch 压测。P0,P1,P2 或 all 跑该优先级全部用例")
     parser.add_argument("--case", default="", help="只跑这些编号，逗号分隔。会覆盖 --priority")
     parser.add_argument("--no-deps", action="store_true", help="不自动补依赖用例")
     parser.add_argument("--stress", type=int, default=0, help="加长并发图案和 Alltoall 压测，单位秒")

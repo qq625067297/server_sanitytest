@@ -433,7 +433,7 @@ def switch_stress_cli():
         ),
         click.option(
             "--priority", default="P0", show_default=True,
-            help="P0,P1,P2 或 all，逗号分隔",
+            help="默认 P0 只跑 Switch 压测。P0,P1,P2 或 all 跑对应优先级的全部用例",
         ),
         click.option(
             "--case", default="",

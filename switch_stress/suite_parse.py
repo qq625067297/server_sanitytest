@@ -27,6 +27,7 @@ __all__ = [
     "XID_RE",
     "ASSERT_RE",
     "DEPS",
+    "P0_STRESS",
     "parse_bytes",
     "median",
     "gpu_csv",
@@ -92,6 +93,20 @@ DEPS = {
     "TC-P0-07": ["TC-P0-05"],
     "TC-P0-11": ["TC-P0-02"],
 }
+
+# 默认 --priority P0：开跑条件、相对基线、Switch 压测、结束 AER。
+# TC-P0-03 / TC-P0-09 以及 P1、P2 不在默认集合里。
+P0_STRESS = (
+    "TC-P0-01",
+    "TC-P0-02",
+    "TC-P0-04",
+    "TC-P0-05",
+    "TC-P0-06",
+    "TC-P0-07",
+    "TC-P0-11",
+    "TC-P0-08",
+    "TC-P0-10",
+)
 
 
 def _link_ready(side):
