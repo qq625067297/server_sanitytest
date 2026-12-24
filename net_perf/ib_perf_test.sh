@@ -876,6 +876,7 @@ require_ib_mode() {
 
     [ "${#targets[@]}" -eq 0 ] && return 0
     echo "===== 网卡模式 ====="
+    local unsupported=0 need_reboot=0 cfg_out=""
     for bdf in "${targets[@]}"; do
         if is_ib_now "$bdf"; then
             echo "$bdf  IB"
@@ -889,24 +890,36 @@ require_ib_mode() {
         [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
         key="LINK_TYPE_P${port}"
         val=""
+        cfg_out=""
         if command -v mlxconfig >/dev/null 2>&1; then
-            val=$(mlxconfig -d "$cfg" q 2>/dev/null | awk -v k="$key" '$1==k {print $2; exit}')
+            cfg_out=$(mlxconfig -d "$cfg" q 2>/dev/null || true)
+            val=$(printf '%s\n' "$cfg_out" | awk -v k="$key" '$1==k {print $2; exit}')
         fi
-        if [[ "$val" == IB* || "$val" == *"(1)"* ]]; then
+        if [ -n "$cfg_out" ] && [ -z "$val" ]; then
+            echo "$bdf  当前不是 IB 模式，这张卡不支持 ${key}，不能切到 IB"
+            unsupported=1
+        elif [[ "$val" == IB* || "$val" == *"(1)"* ]]; then
             echo "$bdf  配置已是 IB，当前仍不是 IB 模式，重启后生效"
+            need_reboot=1
         else
             echo "$bdf  当前不是 IB 模式${val:+（${key}=${val}）}"
             SETS[$cfg]="${SETS[$cfg]:-} ${key}=1"
         fi
     done
     if [ "$bad" -ne 0 ]; then
-        echo "请把网卡切成 IB 模式。mlxconfig 只写入下次启动配置，执行后需要重启才生效："
+        if [ "$unsupported" -ne 0 ]; then
+            echo "这张卡没有 LINK_TYPE，不能切成 IB。IB 测试需要本身支持 InfiniBand 的网卡。"
+        fi
         if [ "${#SETS[@]}" -gt 0 ]; then
+            echo "请把网卡切成 IB 模式。mlxconfig 只写入下次启动配置，执行后需要重启才生效："
             for cfg in "${!SETS[@]}"; do
                 echo "  mlxconfig -d $cfg -y set${SETS[$cfg]}"
             done
+            echo "  reboot"
+        elif [ "$need_reboot" -ne 0 ]; then
+            echo "配置已写入，重启后生效："
+            echo "  reboot"
         fi
-        echo "  reboot"
         exit 1
     fi
 }

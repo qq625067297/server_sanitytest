@@ -57,7 +57,7 @@
 
 ### IB
 
-依赖 `ib_write_bw`、`ib_send_bw`、`ib_write_lat`、`ib_read_lat`、`opensm`。当前不是 IB 模式时打印 `mlxconfig` 命令后退出。`LINK_TYPE` 下次启动才生效，需要重启。每个 Port GUID 若还没有 opensm，会起一个 `opensm -g <GUID> -B -p 14`。某个口起不来不会让整次测试失败。
+依赖 `ib_write_bw`、`ib_send_bw`、`ib_write_lat`、`ib_read_lat`、`opensm`。当前不是 IB 模式时退出。卡支持 `LINK_TYPE` 时打印 `mlxconfig` 命令，写入后要重启才生效。卡没有这个参数时直接说明不能切到 IB，不打印切换命令。每个 Port GUID 若还没有 opensm，会起一个 `opensm -g <GUID> -B -p 14`。某个口起不来不会让整次测试失败。
 
 带宽是所有已准备好的端口对同时打同一项，这项结束再打下一项。时延一对一对打。顺序：
 
@@ -71,7 +71,9 @@ IPoIB MTU 不改。
 
 ### 以太网
 
-依赖 iperf3 3.7 及以上（需要 `--bidir`）和 python3。没有 sockperf 时跳过时延，带宽照常测。当前不是以太网模式时同样只提示 `mlxconfig`（`LINK_TYPE_Pn=2`）并退出，不自动改模式。
+依赖 iperf3 3.7 及以上（需要 `--bidir`）和 python3。没有 sockperf 时跳过时延，带宽照常测。当前不是以太网模式时同样只提示，不自动改模式。卡支持 `LINK_TYPE` 时打印 `LINK_TYPE_Pn=2`；卡没有这个参数时说明不能切换。
+
+自动配对先关掉一个口，看本机另一个口是否掉线。有的卡关掉一端后对端链路仍保持，这时再把两个口放进临时命名空间互 ping。只有一个口能通，就配成一对。
 
 功能测试一对一对打。默认是 TCP 单向、TCP 双向、UDP 单向，然后 sockperf 的 TCP / UDP 时延（64 字节，5 秒，看 p50）。`--proto tcp` 或 `--proto udp` 只留对应的带宽、时延和压测。压测在全部功能测试之后，所有端口对同时打，顺序仍是 TCP 单向、TCP 双向、UDP 单向。
 

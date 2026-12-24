@@ -366,6 +366,7 @@ SYSCTL_SAVE=()
 IRQB_WAS_ACTIVE=0
 CPUFREQ_SAVE=()
 DISCOVER_SAVED=()
+DISCOVER_PROBE_IFS=()
 
 run_cmd() {
     "$@"
@@ -658,8 +659,26 @@ release_pair() {
     fi
 }
 
+restore_discover_probe() {
+    local ifn
+    # 网口已经在临时命名空间里，必须从那个命名空间移回，根命名空间的 ip link 看不到它。
+    for ifn in "${DISCOVER_PROBE_IFS[@]+"${DISCOVER_PROBE_IFS[@]}"}"; do
+        ip netns exec npdisc_a ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        ip netns exec npdisc_b ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        ip link set "$ifn" up >/dev/null 2>&1 || true
+        if declare -F wait_carrier_is >/dev/null 2>&1; then
+            wait_carrier_is "$ifn" 1 || true
+        fi
+    done
+    DISCOVER_PROBE_IFS=()
+    ip netns delete npdisc_a >/dev/null 2>&1 || true
+    ip netns delete npdisc_b >/dev/null 2>&1 || true
+}
+
 restore_discover_links() {
     local item ifn st
+    restore_discover_probe
     [ "${#DISCOVER_SAVED[@]}" -eq 0 ] && return 0
     for item in "${DISCOVER_SAVED[@]}"; do
         ifn=${item%% *}
@@ -747,9 +766,9 @@ cx_ports_of_slot() {
 }
 
 require_eth_mode() {
-    local targets=() arg one slot bdf fn port cfg key val
+    local targets=() arg one slot bdf fn port cfg key val cfg_out
     local -A SEEN=() SETS=()
-    local bad=0
+    local bad=0 unsupported=0 need_reboot=0
 
     add_target() {
         local b=$1
@@ -791,24 +810,36 @@ require_eth_mode() {
         [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
         key="LINK_TYPE_P${port}"
         val=""
+        cfg_out=""
         if command -v mlxconfig >/dev/null 2>&1; then
-            val=$(mlxconfig -d "$cfg" q 2>/dev/null | awk -v k="$key" '$1==k {print $2; exit}')
+            cfg_out=$(mlxconfig -d "$cfg" q 2>/dev/null || true)
+            val=$(printf '%s\n' "$cfg_out" | awk -v k="$key" '$1==k {print $2; exit}')
         fi
-        if [[ "$val" == ETH* || "$val" == *"(2)"* ]]; then
+        if [ -n "$cfg_out" ] && [ -z "$val" ]; then
+            echo "$bdf  当前不是以太网模式，这张卡不支持 ${key}，不能切换链路类型"
+            unsupported=1
+        elif [[ "$val" == ETH* || "$val" == *"(2)"* ]]; then
             echo "$bdf  配置已是以太网，当前仍不是以太网模式，重启后生效"
+            need_reboot=1
         else
             echo "$bdf  当前不是以太网模式${val:+（${key}=${val}）}"
             SETS[$cfg]="${SETS[$cfg]:-} ${key}=2"
         fi
     done
     if [ "$bad" -ne 0 ]; then
-        echo "请把网卡切成以太网模式。mlxconfig 只写入下次启动配置，执行后需要重启才生效："
+        if [ "$unsupported" -ne 0 ]; then
+            echo "这张卡没有 LINK_TYPE，不能切换以太网和 IB。"
+        fi
         if [ "${#SETS[@]}" -gt 0 ]; then
+            echo "请把网卡切成以太网模式。mlxconfig 只写入下次启动配置，执行后需要重启才生效："
             for cfg in "${!SETS[@]}"; do
                 echo "  mlxconfig -d $cfg -y set${SETS[$cfg]}"
             done
+            echo "  reboot"
+        elif [ "$need_reboot" -ne 0 ]; then
+            echo "配置已写入，重启后生效："
+            echo "  reboot"
         fi
-        echo "  reboot"
         exit 1
     fi
 }
@@ -1522,23 +1553,32 @@ all_eth_bdfs() {
 }
 
 list_ib_skipped() {
-    local p bdf fn port cfg noted=0
+    local p bdf fn port cfg noted=0 key cfg_out
     for p in /sys/bus/pci/devices/*; do
         bdf=$(basename "$p")
         [ -e "$p/physfn" ] && continue
         [ "$(cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
         is_ib_now "$bdf" || continue
-        if [ "$noted" -eq 0 ]; then
-            echo "以下口当前是 IB，不参与以太网打流。mlxconfig 写入后需要重启才生效："
-            noted=1
-        fi
         fn=${bdf##*.}
         port=$((16#$fn + 1))
         cfg="${bdf%.*}.0"
         [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
-        echo "  跳过 $bdf    mlxconfig -d $cfg -y set LINK_TYPE_P${port}=2"
+        key="LINK_TYPE_P${port}"
+        cfg_out=""
+        if command -v mlxconfig >/dev/null 2>&1; then
+            cfg_out=$(mlxconfig -d "$cfg" q 2>/dev/null || true)
+        fi
+        if [ "$noted" -eq 0 ]; then
+            echo "以下口当前是 IB，不参与以太网打流。"
+            noted=1
+        fi
+        if [ -n "$cfg_out" ] && ! printf '%s\n' "$cfg_out" | awk -v k="$key" '$1==k {found=1} END {exit !found}'; then
+            echo "  跳过 $bdf    这张卡不支持 ${key}，不能切到以太网"
+        else
+            echo "  跳过 $bdf    mlxconfig -d $cfg -y set ${key}=2"
+        fi
     done
-    [ "$noted" -eq 1 ] && echo "  reboot"
+    [ "$noted" -eq 1 ] && echo "  mlxconfig 写入后需要重启才生效"
 }
 
 add_cable_pair() {
@@ -1554,7 +1594,34 @@ add_cable_pair() {
     PAIR_LIST+=("$key")
 }
 
+# 两个口放进临时命名空间互 ping。关掉一端后对端 carrier 不掉时，用这个确认对端是否在本机。
+ping_local_pair() {
+    local a=$1 b=$2 t
+    restore_discover_probe
+    DISCOVER_PROBE_IFS=("$a" "$b")
+    ip netns add npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip netns add npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip link set "$a" netns npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip link set "$b" netns npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip netns exec npdisc_a ip link set lo up >/dev/null 2>&1 || true
+    ip netns exec npdisc_b ip link set lo up >/dev/null 2>&1 || true
+    ip netns exec npdisc_a ip addr add 100.253.0.1/30 dev "$a" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip netns exec npdisc_b ip addr add 100.253.0.2/30 dev "$b" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    ip netns exec npdisc_a ip link set "$a" up >/dev/null 2>&1 || true
+    ip netns exec npdisc_b ip link set "$b" up >/dev/null 2>&1 || true
+    for t in 1 2 3 4; do
+        if ip netns exec npdisc_a ping -c 1 -W 1 100.253.0.2 >/dev/null 2>&1; then
+            restore_discover_probe
+            return 0
+        fi
+        sleep 0.3
+    done
+    restore_discover_probe
+    return 1
+}
+
 # 关掉 sources 里的口，看本机还有哪个口掉线。对端可以在另一张卡上。
+# 有的卡管理口保持链路，关掉一端后对端 carrier 仍是 1，这时再按本机互通找对端。
 discover_cables() {
     local -a sources=("$@")
     local -a all=() bdf_l=() ifn_l=() live=() before_c=()
@@ -1647,7 +1714,28 @@ discover_cables() {
             CABLE_PEER[${bdf_l[$peer]}]=${bdf_l[$i]}
             echo "配对 ${bdf_l[$i]} ${ifn_l[$i]} <-> ${bdf_l[$peer]} ${ifn_l[$peer]}"
         elif [ "$n" -eq 0 ]; then
-            echo "${bdf_l[$i]} ${ifn_l[$i]} 有链路，但对端不在本机"
+            peer=""
+            n=0
+            for j in "${live[@]}"; do
+                [ "$j" = "$i" ] && continue
+                [ -n "${used[$j]+x}" ] && continue
+                [ "$(read_carrier "${ifn_l[$j]}")" = "1" ] || continue
+                if ping_local_pair "${ifn_l[$i]}" "${ifn_l[$j]}"; then
+                    n=$((n + 1))
+                    peer=$j
+                fi
+            done
+            if [ "$n" -eq 1 ]; then
+                used[$i]=1
+                used[$peer]=1
+                CABLE_PEER[${bdf_l[$i]}]=${bdf_l[$peer]}
+                CABLE_PEER[${bdf_l[$peer]}]=${bdf_l[$i]}
+                echo "配对 ${bdf_l[$i]} ${ifn_l[$i]} <-> ${bdf_l[$peer]} ${ifn_l[$peer]}"
+            elif [ "$n" -eq 0 ]; then
+                echo "${bdf_l[$i]} ${ifn_l[$i]} 有链路，但对端不在本机"
+            else
+                echo "${bdf_l[$i]} ${ifn_l[$i]} 能和 ${n} 个口互通，无法确定对端"
+            fi
         else
             echo "${bdf_l[$i]} ${ifn_l[$i]} 关掉后有 ${n} 个口掉线，无法确定对端"
         fi
