@@ -5,6 +5,7 @@ import unittest
 import json
 import os
 import tempfile
+from unittest import mock
 
 from comm.switchinfo import (
     audit_critical_upstream_links,
@@ -30,6 +31,41 @@ class SwitchMissingTest(unittest.TestCase):
         stale = {"devsta_error": ["sw-0:USP:0000:00:00.0 DevSta warning"]}
         self.assertFalse(devsta_only_may_pass(1, stale, [], False))
         self.assertTrue(devsta_only_may_pass(128, stale, [], True))
+        self.assertFalse(devsta_only_may_pass(128, stale, [], True, compare_ok=False))
+
+    def test_devsta_does_not_pass_when_local_compare_did_not_finish(self):
+        from stress.reboottest import runner
+
+        class _Log(object):
+            handlers = []
+
+            def info(self, *args, **kwargs):
+                pass
+
+            def warning(self, *args, **kwargs):
+                pass
+
+            def error(self, *args, **kwargs):
+                pass
+
+        ei = {"devsta_error": ["sw-0:USP:0000:00:00.0 DevSta warning"]}
+        with mock.patch(
+            "stress.reboottest.runner.run_switchinfo_check",
+            return_value=(1, True, [], False),
+        ), mock.patch(
+            "stress.reboottest.runner.switchinfo_snapshot_ok", return_value=True,
+        ), mock.patch(
+            "stress.reboottest.runner.fetch_remote_error_info", return_value=ei,
+        ), mock.patch(
+            "stress.reboottest.runner.remotecmd", return_value=0,
+        ):
+            got, _error_info, copied = runner.collect_iteration_post_checks(
+                _Log(), "192.168.10.211", "root", "1", 30, 1, 1, 30,
+                None, None,
+            )
+        self.assertTrue(copied)
+        self.assertNotEqual(got.get("rc"), 0)
+        self.assertEqual(got.get("error_code"), "switchinfo_compare_failed")
 
     def test_switch_lost_is_not_a_devsta_pass(self):
         ei = switch_not_found_error_info("no switch upstream port found")

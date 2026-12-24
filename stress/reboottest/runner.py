@@ -339,11 +339,11 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
         if not (local_std and os.path.exists(local_std)):
             logger.error("[switchinfo] local baseline missing; cannot validate this iteration")
             logger.error(f"{display_name}  -------------------------------------------------- [failed]  --  local baseline missing")
-            return 1, False, []
+            return 1, False, [], False
         if not _push_local_switchinfo_baseline(logger, host, username, password, local_std):
             logger.error("[switchinfo] baseline re-push failed; DUT check would lack std")
             logger.error(f"{display_name}  -------------------------------------------------- [failed]  --  baseline re-push failed")
-            return 1, False, []
+            return 1, False, [], False
         logger.info(f"[switchinfo] baseline re-pushed to /home/switchinfo_std.json on {host}")
 
     # Best-effort wake GPU PCIe links before first check (idle ASPM often sits at Gen1).
@@ -361,6 +361,7 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
     saved = False
     diff_keys = []
     note = None
+    compare_ok = not (baseline_compare and check_info)
 
     for attempt in range(1, attempts + 1):
         ret = remote_get_check_switchinfo(
@@ -402,6 +403,7 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
                 note = "download failed"
 
         if baseline_compare and local_std and os.path.exists(local_std):
+            compare_ok = False
             if not saved and download_local_path:
                 if _download_remote_switchinfo(logger, host, username, password, remote_current, download_local_path):
                     saved = True
@@ -416,6 +418,8 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
                 except Exception as e:
                     logger.warning(f"[switchinfo] local compare failed: {e}")
                     status, keys = None, []
+                if status in ("IDENTICAL", "DIFF"):
+                    compare_ok = True
                 if status == "IDENTICAL":
                     if ret == 0:
                         try:
@@ -437,10 +441,12 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
                         ret = 1
                 else:
                     note = "local compare unavailable"
+                    compare_ok = False
                     if ret == 0:
                         ret = 1
             else:
                 note = "baseline compare skipped (no local snapshot)"
+                compare_ok = False
                 if ret == 0:
                     ret = 1
 
@@ -468,7 +474,9 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
         logger.info(f"{display_name}  -------------------------------------------------- [success]{extra}")
     else:
         logger.error(f"{display_name}  -------------------------------------------------- [failed]{extra}")
-    return ret, bool(saved), list(diff_keys)
+    if baseline_compare and check_info and not compare_ok and ret == 0:
+        ret = 1
+    return ret, bool(saved), list(diff_keys), bool(compare_ok)
 
 
 def _remap_switchinfo_baseline_ids(logger, host, username, password, port_bdf_payload=None):
@@ -543,7 +551,7 @@ def collect_switchinfo_baseline(logger, host, username, password, swvendor=None,
     log_dir = get_log_dir_path(logger)
     local_std = f"{log_dir}/switchinfo_std.json"
     effective_vendor = _resolve_switchinfo_vendor(swvendor)
-    ret, saved, _diff = run_switchinfo_check(
+    ret, saved, _diff, _compare_ok = run_switchinfo_check(
         logger, host, username, password, "switchinfo_std.json", 0,
         vendor=effective_vendor,
         download_local_path=local_std,
@@ -781,19 +789,58 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
     failure_result = None
 
     if crosslink_arg:
-        quoted = " ".join(shlex.quote(part) for part in str(crosslink_arg).split())
-        from .remote_checks import is_dut_diag_bin, resolve_diag_bin
-        if is_dut_diag_bin(diag_tools):
-            diag_bin = resolve_diag_bin(diag_tools)
-            diag_dir = os.path.dirname(diag_bin) or "."
-            crosslink_command = "cd %s && %s -i 0 cs set %s" % (
-                shlex.quote(diag_dir), shlex.quote(diag_bin), quoted,
-            )
-        else:
-            crosslink_command = f"cd /home/{diag_tools};./diagnostics -i 0 cs set {quoted}"
-        failure_result = run_remote_check_step(
-            logger, "crosslink", f"crosslink set {crosslink_arg}", crosslink_command, host, username, password, ssh_timeout, ssh_retry, retry_delay, cmd_timeout
+        from comm.crosslink_fun import (
+            CROSSLINK_JSON, classify_crosslink, cs_set_failure_reason,
+            ensure_crosslink_json_before_set, _diag_capture,
         )
+        from .remote_checks import is_dut_diag_bin, resolve_diag_bin
+
+        set_arg = str(crosslink_arg)
+        try:
+            if (
+                classify_crosslink(set_arg, empty_means="none") == CROSSLINK_JSON
+                or classify_crosslink(crosslink, empty_means="none") == CROSSLINK_JSON
+            ):
+                set_arg = ensure_crosslink_json_before_set(
+                    logger, host, username, password, crosslink, set_arg,
+                )
+        except Exception as exc:
+            logger.error("crosslink json is not ready before cs set: %s", exc)
+            logger.error(
+                "crosslink set %s  -------------------------------------------------- [failed]",
+                crosslink_arg,
+            )
+            failure_result = result_failure(
+                "crosslink_failed", "crosslink",
+                "crosslink json is not ready before cs set: %s" % exc, rc=1,
+            )
+        if failure_result is None:
+            if is_dut_diag_bin(diag_tools):
+                diag_bin = resolve_diag_bin(diag_tools)
+            else:
+                diag_bin = "/home/%s/diagnostics" % str(diag_tools or "diagtools").strip()
+            quoted_parts = [part for part in str(set_arg).split() if part]
+            rc, set_out = _diag_capture(
+                logger, host, username, password, diag_bin,
+                ["-i", "0", "cs", "set"] + quoted_parts,
+                cmd_timeout,
+            )
+            reason = cs_set_failure_reason(rc, set_out)
+            if reason:
+                logger.error("crosslink set failed: %s", reason)
+                logger.error(
+                    "crosslink set %s  -------------------------------------------------- [failed]",
+                    set_arg,
+                )
+                failure_result = result_failure(
+                    "crosslink_failed", "crosslink",
+                    "crosslink set failed: %s" % reason, rc=rc or 1,
+                )
+            else:
+                logger.info(
+                    "crosslink set %s  -------------------------------------------------- [success]",
+                    set_arg,
+                )
 
     if script and failure_result is None:
         failure_result = run_remote_check_step(
@@ -831,7 +878,7 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
     effective_ignore_mep = _resolve_ignore_mep_driver(ignore_mep_driver)
     effective_ignore_link = _resolve_ignore_link_speed(ignore_link_speed)
     effective_ignore_gpu_link = _resolve_ignore_gpu_link_speed(ignore_gpu_link_speed)
-    ret, switchinfo_saved, diff_keys = run_switchinfo_check(
+    ret, switchinfo_saved, diff_keys, compare_ok = run_switchinfo_check(
         logger, host, username, password, "switchinfo.json", 1,
         vendor=effective_vendor,
         download_local_path=local_switchinfo,
@@ -855,7 +902,14 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
     # DevSta is warn-only when this round actually collected a switch snapshot.
     # No snapshot (switch not found / check crashed) stays a failure, even if a
     # leftover error_info.json only lists DevSta.
-    if devsta_only_may_pass(ret, error_info, diff_keys, switchinfo_copied):
+    if not compare_ok:
+        logger.error(
+            "[switchinfo] local baseline compare did not finish; "
+            "DevSta warnings cannot turn this round into a pass"
+        )
+        if ret == 0:
+            ret = 1
+    elif devsta_only_may_pass(ret, error_info, diff_keys, switchinfo_copied, compare_ok=compare_ok):
         logger.warning(
             "DevSta issues recorded as warnings only (%s); not counted as failure",
             len(error_info.get("devsta_error") or []),
@@ -866,7 +920,7 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
             "[switchinfo] no switch snapshot this round (switch not found or check "
             "did not finish); not treating DevSta-only residue as a pass"
         )
-    if ret != 0 or cmpltto_found or diff_keys:
+    if ret != 0 or cmpltto_found or diff_keys or not compare_ok:
         # 降gen / 掉lane / CE / 掉卡：带内抓 LTSSM + fwlog cur（不影响原失败判定）
         anomaly_dir = None
         if _error_info_needs_diag_capture(error_info):
@@ -901,6 +955,13 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                 "no switch snapshot this round (no upstream port, or switchinfo "
                 "check crashed before saving), rc=%s" % ret,
                 rc=ret, detail=error_info,
+            )
+        elif not compare_ok and failure_result is None:
+            failure_result = result_failure(
+                "switchinfo_compare_failed", "switchinfo",
+                "local switchinfo baseline compare did not finish, rc=%s" % (ret or 1),
+                rc=ret if ret != 0 else 1,
+                detail={"compare_ok": False, "error_info": error_info},
             )
         elif failure_result is None:
             remote_detail_keys = (

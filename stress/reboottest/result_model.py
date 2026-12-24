@@ -329,13 +329,16 @@ def build_failure_info(result):
     return failure_info
 
 
-def devsta_only_may_pass(ret, error_info, diff_keys, snapshot_saved):
+def devsta_only_may_pass(ret, error_info, diff_keys, snapshot_saved, compare_ok=True):
     """DevSta alone does not fail an iteration, but only after this round collected a switch snapshot.
 
     A missing snapshot (no USP, lspci failed, or the check crashed before writing
     switchinfo.json) stays a failure. A leftover error_info.json that only lists
-    DevSta must not turn that into a pass.
+    DevSta must not turn that into a pass. A baseline compare that did not finish
+    also stays a failure, even when the snapshot exists and only DevSta was recorded.
     """
+    if not compare_ok:
+        return False
     try:
         failed = int(ret or 0) != 0
     except (TypeError, ValueError):

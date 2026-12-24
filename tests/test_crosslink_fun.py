@@ -21,7 +21,9 @@ from comm.crosslink_fun import (
     available_port_keys,
     classify_crosslink,
     crosslink_spec_text,
+    cs_set_failure_reason,
     endpoints_from_spec,
+    ensure_crosslink_json_before_set,
     parse_crosslink_spec,
     parse_cs_get,
     parse_fabric_ports,
@@ -148,6 +150,51 @@ class CrosslinkFunTest(unittest.TestCase):
     def test_crosslink_spec_text_list(self):
         self.assertEqual(crosslink_spec_text([0, 20, 0, 1, 4, 0]), "0 20 0 1 4 0")
         self.assertEqual(crosslink_spec_text(" auto "), "auto")
+
+    def test_cs_set_skip_without_fabric_is_failure(self):
+        skipped = (
+            "[WARNING]:usp/dsp switch or port is None, skip this config.\n"
+            "Parse json parameters end.\n"
+            "Fabric configuration by pairs end.\n"
+        )
+        self.assertTrue(cs_set_failure_reason(0, skipped))
+        applied = (
+            "Parse json parameters end.\n"
+            "Fabric set switch-0 port-32 as usp success!!\n"
+            "Fabric set switch-1 port-0 as dsp success!!\n"
+            "Fabric configuration by pairs end.\n"
+        )
+        self.assertEqual(cs_set_failure_reason(0, applied), "")
+        mixed = skipped + "Fabric set switch-0 port-20 as usp success!!\n"
+        self.assertEqual(cs_set_failure_reason(0, mixed), "")
+        self.assertTrue(cs_set_failure_reason(1, applied))
+
+    def test_json_is_uploaded_before_cs_set_path_is_returned(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "crosslink.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            order = []
+
+            def fake_put(*_args, **_kwargs):
+                order.append("upload")
+                return 0
+
+            with mock.patch("comm.ssh_ops.remotecp", side_effect=fake_put):
+                got = ensure_crosslink_json_before_set(
+                    None, "192.168.10.220", "root", "1", path, CROSSLINK_REMOTE_JSON,
+                )
+        self.assertEqual(got, CROSSLINK_REMOTE_JSON)
+        self.assertEqual(order, ["upload"])
+
+    def test_missing_dut_json_blocks_cs_set(self):
+        remote = "/var/tmp/crosslink.json"
+        with mock.patch("comm.crosslink_fun.remote_crosslink_json_exists", return_value=False):
+            with self.assertRaises(RuntimeError) as ctx:
+                ensure_crosslink_json_before_set(
+                    None, "192.168.10.220", "root", "1", remote, remote,
+                )
+        self.assertIn("not on DUT", str(ctx.exception))
 
 
 if __name__ == "__main__":

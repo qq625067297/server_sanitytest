@@ -547,8 +547,13 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
         for line in cp.stderr.splitlines():
             diag_logger.warning("%s", line)
 
-    if cp.returncode != 0:
-        raise RuntimeError(f"diagnostics cs set 执行失败: rc={cp.returncode}")
+    from comm.crosslink_fun import cs_set_failure_reason
+
+    reason = cs_set_failure_reason(
+        cp.returncode, "%s\n%s" % (cp.stdout or "", cp.stderr or ""),
+    )
+    if reason:
+        raise RuntimeError("diagnostics cs set 执行失败: %s" % reason)
 
 
 def _run_phase(

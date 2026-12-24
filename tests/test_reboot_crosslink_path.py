@@ -14,10 +14,15 @@ from stress.reboottest.cli import resolve_crosslink_arg
 
 
 class _Log(object):
+    handlers = []
+
     def info(self, *args, **kwargs):
         pass
 
     def warning(self, *args, **kwargs):
+        pass
+
+    def error(self, *args, **kwargs):
         pass
 
 
@@ -79,6 +84,45 @@ class RebootCrosslinkPathTest(unittest.TestCase):
                         "diagnostics_release", remote,
                     )
         self.assertIn(remote, str(ctx.exception))
+
+    def test_post_check_uploads_json_then_fails_skipped_set(self):
+        from stress.reboottest import runner
+
+        order = []
+
+        def fake_ensure(*_args, **_kwargs):
+            order.append("upload")
+            return "/var/tmp/crosslink.json"
+
+        def fake_capture(*_args, **_kwargs):
+            order.append("set")
+            return 0, (
+                "[WARNING]:usp/dsp switch or port is None, skip this config.\n"
+                "Parse json parameters end.\n"
+                "Fabric configuration by pairs end.\n"
+            )
+
+        runner.diag_tools = "diagnostics_release"
+        runner.crosslink = "/data/hw-runs/crosslink-0.json"
+        with mock.patch(
+            "comm.crosslink_fun.ensure_crosslink_json_before_set", side_effect=fake_ensure,
+        ), mock.patch(
+            "comm.crosslink_fun._diag_capture", side_effect=fake_capture,
+        ), mock.patch(
+            "stress.reboottest.remote_checks.is_dut_diag_bin", return_value=False,
+        ), mock.patch(
+            "stress.reboottest.runner.run_switchinfo_check", return_value=(0, True, [], True),
+        ), mock.patch(
+            "stress.reboottest.runner.switchinfo_snapshot_ok", return_value=False,
+        ), mock.patch(
+            "stress.reboottest.runner.fetch_remote_error_info", return_value={},
+        ):
+            got, _error_info, _copied = runner.collect_iteration_post_checks(
+                _Log(), "192.168.10.211", "root", "1", 30, 1, 1, 30,
+                None, None, crosslink_arg="/var/tmp/crosslink.json",
+            )
+        self.assertEqual(order, ["upload", "set"])
+        self.assertEqual(got.get("error_code"), "crosslink_failed")
 
     def test_six_ints_unchanged(self):
         with mock.patch("stress.reboottest.remote_checks.resolve_diag_bin", return_value="/home/diag/diagnostics"):

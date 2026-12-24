@@ -1967,10 +1967,12 @@ def main(argv):
         if diag_cmd:
             root.info("  diag: %s" % " ".join(diag_cmd))
             ctx.begin("00_diag")
-            code, _out = execute(ctx, diag_cmd, 180)
+            code, diag_out = execute(ctx, diag_cmd, 180)
             ctx.end()
-            if code != 0:
-                root.error("diagnostics 设置 fabric 失败，退出码 %s" % code)
+            from comm.crosslink_fun import cs_set_failure_reason
+            reason = cs_set_failure_reason(code, diag_out)
+            if reason:
+                root.error("diagnostics 设置 fabric 失败: %s" % reason)
                 return 2
         for line in duration_lines(selected, args)[0]:
             root.info(line)

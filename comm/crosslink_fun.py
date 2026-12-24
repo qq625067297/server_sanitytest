@@ -17,6 +17,12 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 _CS_PORT_RE = re.compile(r"Port(\d+)\(s(\d+)p(\d+)\)")
 _CS_ROW_RE = re.compile(r"^(\d+)\)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(.*)$")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_FABRIC_SET_OK_RE = re.compile(
+    r"Fabric set switch-\d+ port-\d+ as (?:usp|dsp) success", re.I,
+)
+_CS_SET_SKIP_RE = re.compile(
+    r"skip this config|switch or port is None", re.I,
+)
 
 
 def strip_ansi(text: str) -> str:
@@ -321,7 +327,7 @@ def resolve_crosslink_set_target(
             if os.path.isfile(cand):
                 json_path = os.path.abspath(cand)
         if logger:
-            logger.info("[crosslink] json -> cs set %s", json_path)
+            logger.info("[crosslink] json path %s", json_path)
         return {
             "kind": kind, "skip": False,
             "six": None, "json_path": json_path, "argv_tail": [str(json_path)],
@@ -354,6 +360,57 @@ def resolve_crosslink_set_target(
     }
 
 
+def cs_set_failure_reason(rc, output) -> str:
+    """Return why ``cs set`` did not apply fabric. Empty string means success.
+
+    diagnostics can exit 0 after skipping a json pair whose switch or port
+    is missing. A later ``Fabric set ... success`` still counts as applied,
+    so an empty trailing config does not fail a file that set other pairs.
+    """
+    try:
+        code = int(rc or 0)
+    except (TypeError, ValueError):
+        code = 1
+    text = strip_ansi(output or "")
+    if code != 0:
+        return "cs set rc=%s" % code
+    fabric_ok = bool(_FABRIC_SET_OK_RE.search(text))
+    if fabric_ok:
+        return ""
+    if _CS_SET_SKIP_RE.search(text):
+        return "cs set skipped config; fabric was not applied"
+    if "Parse json parameters end" in text and "Fabric configuration by pairs end" in text:
+        return "cs set parsed json but applied no fabric pair"
+    return ""
+
+
+def ensure_crosslink_json_before_set(
+    logger, host, username, password, source_spec, resolved_arg=None,
+) -> str:
+    """Upload the local json, or require the DUT file, before ``cs set``.
+
+    Returns the argument ``cs set`` should use. Six integers and ``auto``
+    results pass through unchanged.
+    """
+    resolved = crosslink_spec_text(resolved_arg)
+    source = crosslink_spec_text(source_spec) or resolved
+    kind = classify_crosslink(resolved or source, empty_means=CROSSLINK_NONE)
+    if kind != CROSSLINK_JSON and classify_crosslink(source, empty_means=CROSSLINK_NONE) != CROSSLINK_JSON:
+        return resolved or source
+    local = local_crosslink_json(source) or local_crosslink_json(resolved)
+    if local:
+        remote = prepare_dut_crosslink_json(logger, host, username, password, local)
+        if logger:
+            logger.info("[crosslink] json ready on DUT %s; cs set next", remote)
+        return remote
+    remote = resolved or source
+    if not remote_crosslink_json_exists(logger, host, username, password, remote):
+        raise RuntimeError("crosslink json is not on DUT before cs set: %s" % remote)
+    if logger:
+        logger.info("[crosslink] DUT json present %s; cs set next", remote)
+    return remote
+
+
 def apply_crosslink_arg(
     logger, host, username, password, tool, arg, timeout=180,
 ) -> None:
@@ -364,13 +421,14 @@ def apply_crosslink_arg(
     from stress.reboottest.remote_checks import resolve_diag_bin
 
     diag_bin = resolve_diag_bin(tool) or "/home/diagtools/diagnostics"
-    rc, _out = _diag_capture(
+    rc, out = _diag_capture(
         logger, host, username, password, diag_bin,
         ["-i", "0", "cs", "set"] + text.split(),
         timeout,
     )
-    if rc != 0:
-        raise RuntimeError("environment crosslink cs set failed rc=%s: %s" % (rc, text))
+    reason = cs_set_failure_reason(rc, out)
+    if reason:
+        raise RuntimeError("environment crosslink cs set failed: %s: %s" % (reason, text))
     if logger:
         logger.info("[crosslink] environment fabric set: %s", text)
 
@@ -723,11 +781,12 @@ def crosslink_set_clear_main(
             )
         _pass(logger, "crosslink %s cs get (before set)" % tag)
 
-        rc, _ = _diag_capture(
+        rc, set_out = _diag_capture(
             logger, host, username, password, diag_bin, cycle_argv, cmd_timeout,
         )
-        if rc != 0:
-            raise RuntimeError("%s: cs set failed rc=%s" % (tag, rc))
+        reason = cs_set_failure_reason(rc, set_out)
+        if reason:
+            raise RuntimeError("%s: cs set failed: %s" % (tag, reason))
         _pass(logger, "crosslink %s cs set" % tag)
 
         after_set_rows, _ = _cs_get(logger, host, username, password, diag_bin, cmd_timeout)

@@ -307,7 +307,7 @@ def run_topology_gate(
         logger.info(
             "[switchinfo-gate] %s vs %s", display, wf_std,
         )
-    ret, _saved, diff_keys = run_switchinfo_check(
+    ret, _saved, diff_keys, compare_ok = run_switchinfo_check(
         logger, host, username, password, save_name, 1,
         vendor=switch_vendor,
         download_local_path=download,
@@ -317,7 +317,7 @@ def run_topology_gate(
         ignore_link_speed=ignore_link_speed,
         ignore_gpu_link_speed=ignore_gpu_link_speed,
     )
-    if ret != 0:
+    if ret != 0 or not compare_ok:
         error_info = None
         try:
             from stress.reboottest.remote_checks import fetch_remote_error_info

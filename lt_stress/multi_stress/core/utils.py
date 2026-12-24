@@ -537,7 +537,13 @@ def prepare_fabric(
     linked_cp = _diag_call(diagnostics, ["-i", "0", "cslinkedinfo"], logger)
     record["linkedinfo"] = ((linked_cp.stdout or "") + (linked_cp.stderr or "")).strip()
     logger.info("================================================")
-    if set_cp.returncode != 0:
+    from comm.crosslink_fun import cs_set_failure_reason
+
+    reason = cs_set_failure_reason(
+        set_cp.returncode, "%s\n%s" % (set_cp.stdout or "", set_cp.stderr or ""),
+    )
+    if reason:
+        logger.error("cs set 失败: %s", reason)
         return _finish(False)
     return _finish(True)
 
