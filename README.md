@@ -334,7 +334,7 @@ bash scripts/run_job.sh /path/job.yaml --entry gpu_perf_main
 
 ### 6. `lt_stress_main`（LT / mixed / multi 压测）
 
-工程内：`lt_stress/`（外置 `/autotest/lt_loop_mix_stress/stress` 不动）。
+工程内：`lt_stress/`（外置 `/autotest/lt_loop_mix_stress/stress` 不动）。`mixed_stress`、`multi_stress`、`gpu_stab` 默认每 60 秒采集全部 Switch 温度（`pvt getall`）和频率（`sysinfo` 的 CPU/APB/XBAR）；有 GPU 时同时记录各卡温度。频率以首次采集值为基线，调试版本可以不是常见的 1.2GHz；低于基线只记日志，不影响执行。
 
 ```bash
 python3 sanitytest.py lt_stress_main HOST USER PASS --suite lt_loop

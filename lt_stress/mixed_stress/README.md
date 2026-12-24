@@ -33,7 +33,13 @@ logs/
       dmesg_follow.log
       killer.log                     # 启用 killer 时
       ipmi_sel.log
+      temp.log                       # Switch 温度/频率，以及 GPU 温度
       diagnostics.log                # diag_profile=1 时
+    temps/                           # Switch 温度/频率，以及 GPU 温度
+      temperature.csv
+      temperature.jsonl
+      gpu_temperature.csv
+      temperature_summary.json
     phases/                          # 各压测阶段 tee 输出
       P2P_NCCL_IPERF_1_p2p.log
       P2P_NCCL_IPERF_1_nccl.log
@@ -49,6 +55,7 @@ logs/
 
 - `--log-dir` 为日志根目录，每次运行会再嵌一层时间戳会话目录
 - 测试结束后会自动删除会话下的 `.cache/diagnostics_tool/`（diagnostics 解压缓存）
+- 默认每 60 秒采集全部 Switch 温度（`pvt getall`）和频率（`sysinfo` 的 CPU/APB/XBAR MHz）。有 GPU 时同时写入 `temps/gpu_temperature.csv`。`--temp-interval` 可改间隔，`--no-switch-temp` 只关闭 Switch 采集。频率基线取该 Switch 首次采集值，调试版本可以不是常见的 1.2GHz。之后频率低于基线时，`control/temp.log` 和 `control/runner.log` 记 WARNING。采集异常只记录，不改本次 PASS/FAIL，也不中断执行
 
 ## 配置文件（JSON/TOML）
 

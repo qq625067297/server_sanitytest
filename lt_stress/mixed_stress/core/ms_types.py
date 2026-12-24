@@ -217,6 +217,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--killer-sleep-min", type=int, default=19, help="kill 循环随机睡眠最小秒数")
     parser.add_argument("--killer-sleep-max", type=int, default=21, help="kill 循环随机睡眠最大秒数")
     parser.add_argument("--monitor-interval", type=float, default=1.0, help="nvidia-smi 轮询间隔秒数")
+    parser.add_argument(
+        "--temp-interval",
+        type=float,
+        default=60.0,
+        help="Switch 温度/频率采样间隔秒数",
+    )
+    parser.add_argument(
+        "--no-switch-temp",
+        action="store_true",
+        help="关闭 Switch 温度和频率采集",
+    )
     parser.add_argument("--stop-on-drop", dest="stop_on_drop", action="store_true",
                         help="检测到掉卡/匹配 dmesg 后停止")
     parser.add_argument("--no-stop-on-drop", dest="stop_on_drop", action="store_false",

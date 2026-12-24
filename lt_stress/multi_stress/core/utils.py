@@ -166,12 +166,36 @@ def nvidia_smi_gpus(logger: Optional[logging.Logger] = None) -> List[Dict[str, s
     return out
 
 
-def nvidia_smi_temps() -> List[Dict[str, str]]:
+def parse_gpu_temp_csv(text: str) -> List[Dict[str, str]]:
+    """Parse `nvidia-smi --query-gpu=index,name,uuid,temperature.gpu` CSV."""
+    rows: List[Dict[str, str]] = []
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        if parts[0].lower() in ("index", "gpu"):
+            continue
+        temp = parts[3]
+        if temp in ("[N/A]", "N/A", "[Not Supported]"):
+            temp = ""
+        rows.append(
+            {
+                "index": parts[0],
+                "name": parts[1],
+                "uuid": parts[2],
+                "temp_c": temp,
+            }
+        )
+    return rows
+
+
+def nvidia_smi_temps(logger: Optional[logging.Logger] = None) -> List[Dict[str, str]]:
+    """Return per-GPU temperature rows. Empty when nvidia-smi is missing or no GPU."""
     try:
         cp = run(
             [
                 "nvidia-smi",
-                "--query-gpu=index,name,temperature.gpu,utilization.gpu,power.draw,memory.used,memory.total",
+                "--query-gpu=index,name,uuid,temperature.gpu",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -180,25 +204,11 @@ def nvidia_smi_temps() -> List[Dict[str, str]]:
         )
     except FileNotFoundError:
         return []
-    rows: List[Dict[str, str]] = []
     if cp.returncode != 0:
-        return rows
-    for line in (cp.stdout or "").splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 3:
-            continue
-        rows.append(
-            {
-                "index": parts[0],
-                "name": parts[1],
-                "temp_c": parts[2],
-                "util_gpu": parts[3] if len(parts) > 3 else "",
-                "power_w": parts[4] if len(parts) > 4 else "",
-                "mem_used": parts[5] if len(parts) > 5 else "",
-                "mem_total": parts[6] if len(parts) > 6 else "",
-            }
-        )
-    return rows
+        if logger:
+            logger.warning("nvidia-smi gpu temp failed: rc=%s", cp.returncode)
+        return []
+    return parse_gpu_temp_csv(cp.stdout or "")
 
 
 def _load_diag_resolve():
@@ -548,36 +558,127 @@ def prepare_fabric(
     return _finish(True)
 
 
+_PVT_TS_RE = re.compile(
+    r"PVT\[(\d+)\]\s*,\s*TS\[(\d+)\]\s+\S+\s+--\s+(-?\d+(?:\.\d+)?)"
+)
+_PVT_MAX_TS_RE = re.compile(r"(?im)^\s*Max TS\s+(-?\d+(?:\.\d+)?)")
+_CLK_RE = re.compile(
+    r"(?im)^\s*(CPU|APB|XBAR)_CLK_SEL_BIT\b.*?(\d+(?:\.\d+)?)\s*MHz"
+)
+
+
+def parse_switch_pvt(text: str) -> Dict[str, str]:
+    """Parse `pvt getall` TS lines, then legacy Temp=/Tj patterns."""
+    fields: Dict[str, str] = {}
+    for m in _PVT_TS_RE.finditer(text or ""):
+        fields["pvt%s_ts%s" % (m.group(1), m.group(2))] = m.group(3)
+    m = _PVT_MAX_TS_RE.search(text or "")
+    if m:
+        fields["max_ts"] = m.group(1)
+    if fields:
+        return fields
+    # Common patterns: Temp=45.0 / temperature: 45 / Junction Temp 45C
+    for m in re.finditer(
+        r"(?i)((?:junction|die|local|remote|switch)?\s*temp(?:erature)?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\s*°?C?",
+        text or "",
+    ):
+        key = re.sub(r"\s+", "_", m.group(1).strip().lower())
+        fields[key] = m.group(2)
+    if not fields:
+        for m in re.finditer(r"(?i)\b(Tj|Ts|Td)\b\s*[:=]?\s*(-?\d+(?:\.\d+)?)", text or ""):
+            fields[m.group(1)] = m.group(2)
+    return fields
+
+
+def parse_switch_clocks(text: str) -> Dict[str, float]:
+    """Parse sysinfo CLK_SEL lines into cpu/apb/xbar MHz."""
+    clocks: Dict[str, float] = {}
+    for m in _CLK_RE.finditer(text or ""):
+        clocks[m.group(1).lower()] = float(m.group(2))
+    return clocks
+
+
+def clock_drop_messages(
+    index: str,
+    name: str,
+    baseline: Dict[str, float],
+    current: Dict[str, float],
+) -> List[str]:
+    """Return record-only texts when a clock is below the first successful sample.
+
+    The first sample is the baseline. Debug builds may start at a frequency other
+    than the usual 1200MHz XBAR clock; that starting value is accepted as-is.
+    """
+    msgs: List[str] = []
+    for key, base in sorted(baseline.items()):
+        cur = current.get(key)
+        if cur is None:
+            continue
+        if float(cur) + 1e-6 < float(base):
+            msgs.append(
+                "SW clock anomaly index=%s name=%s %s %.0fMHz -> %.0fMHz "
+                "(below first sample %.0fMHz; record only)"
+                % (index, name or "-", key, float(base), float(cur), float(base))
+            )
+    return msgs
+
+
+def _run_diag_cmd(diagnostics: Path, args: List[str]) -> Tuple[int, str]:
+    try:
+        cp = run(
+            [str(diagnostics), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(diagnostics.parent),
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    except Exception as e:
+        return 1, str(e)
+    text = (cp.stdout or "") + "\n" + (cp.stderr or "")
+    return int(cp.returncode), text
+
+
 def read_switch_pvt(
     diagnostics: Path,
     *,
     index: int = 0,
     logger: Optional[logging.Logger] = None,
 ) -> Tuple[str, Dict[str, str]]:
-    """Run `diagnostics -i N pvt` and extract temperature-like fields."""
-    cp = run(
-        [str(diagnostics), "-i", str(index), "pvt"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(diagnostics.parent),
-    )
-    text = (cp.stdout or "") + "\n" + (cp.stderr or "")
-    if cp.returncode != 0 and logger:
-        logger.warning("diagnostics -i %s pvt rc=%s", index, cp.returncode)
+    """Run `diagnostics -i N pvt getall` and extract TS temperatures.
 
-    fields: Dict[str, str] = {}
-    # Common patterns: Temp=45.0 / temperature: 45 / Junction Temp 45C
-    for m in re.finditer(
-        r"(?i)((?:junction|die|local|remote|switch)?\s*temp(?:erature)?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\s*°?C?",
-        text,
-    ):
-        key = re.sub(r"\s+", "_", m.group(1).strip().lower())
-        fields[key] = m.group(2)
-    if not fields:
-        for m in re.finditer(r"(?i)\b(Tj|Ts|Td)\b\s*[:=]?\s*(-?\d+(?:\.\d+)?)", text):
-            fields[m.group(1)] = m.group(2)
+    Falls back to `pvt` when getall is unsupported or yields no temperature.
+    """
+    rc, text = _run_diag_cmd(diagnostics, ["-i", str(index), "pvt", "getall"])
+    fields = parse_switch_pvt(text)
+    if rc != 0 or not fields:
+        if logger and rc != 0:
+            logger.warning("diagnostics -i %s pvt getall rc=%s", index, rc)
+        rc2, text2 = _run_diag_cmd(diagnostics, ["-i", str(index), "pvt"])
+        fields2 = parse_switch_pvt(text2)
+        if fields2 or not fields:
+            if rc2 != 0 and logger:
+                logger.warning("diagnostics -i %s pvt rc=%s", index, rc2)
+            if fields2:
+                return text2, fields2
+            if not fields:
+                return text2 or text, fields2
     return text, fields
+
+
+def read_switch_sysinfo(
+    diagnostics: Path,
+    *,
+    index: int = 0,
+    logger: Optional[logging.Logger] = None,
+) -> Tuple[str, Dict[str, float]]:
+    """Run `diagnostics -i N sysinfo` and parse CPU/APB/XBAR MHz."""
+    rc, text = _run_diag_cmd(diagnostics, ["-i", str(index), "sysinfo"])
+    if rc != 0 and logger:
+        logger.warning("diagnostics -i %s sysinfo rc=%s", index, rc)
+    return text, parse_switch_clocks(text)
 
 
 def resolve_switch_indices(

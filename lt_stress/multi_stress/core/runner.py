@@ -171,6 +171,7 @@ class MultiStressRunner:
             enable_switch=self.cfg.enable_switch_temp,
             diag_zip=self.cfg.diag_zip,
             extract_base=self.session_dir / ".cache" / "diagnostics_tool",
+            suite_logger=self.logger,
         )
         temp_mon.start()
 
@@ -203,7 +204,10 @@ class MultiStressRunner:
         finally:
             self.stop_event.set()
             temp_mon.join(timeout=5)
-            temp_mon.dump_summary(self.session_dir / "temps" / "temperature_summary.json")
+            try:
+                temp_mon.dump_summary(self.session_dir / "temps" / "temperature_summary.json")
+            except Exception as e:
+                self.logger.warning("temperature summary skipped: %s", e)
             self._write_summary(baseline, start)
 
         return int(self.exit_code)

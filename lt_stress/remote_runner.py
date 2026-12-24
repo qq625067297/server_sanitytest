@@ -38,6 +38,8 @@ SUITES = {
         "all_order": 2,
         "cwd": os.path.join(HERE, "mixed_stress"),
         "script": "gpu_mixed_stress_auto.py",
+        # TempMonitor 与 multi_stress 共用；远端要带上 sibling 目录
+        "upload_with": ("multi_stress",),
         # 默认跟配置走（含 burn）；要关 burn 请显式 --no-burn
         "default_args": ["--config", "mixed_stress_config.json"],
         "pass_diagnostics_cli": False,
@@ -54,6 +56,7 @@ SUITES = {
     "mixed_stress_kill": {
         "cwd": os.path.join(HERE, "mixed_stress"),
         "script": "gpu_mixed_stress_auto.py",
+        "upload_with": ("multi_stress",),
         # kill 配置自带 kill_in_scenario / no_burn。套件内不打流。
         "default_args": [
             "--config", "mixed_stress_config_kill.json",

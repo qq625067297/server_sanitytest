@@ -27,7 +27,7 @@ class MultiConfig:
     mode: str = "serial"  # serial | parallel
     duration_s: float = 72 * 3600
     item_duration_s: float = 1800
-    temp_interval_s: float = 3600
+    temp_interval_s: float = 60
     gpu_count: int = 0
     workdir: Path = field(default_factory=lambda: Path("."))
     log_dir: Path = field(default_factory=lambda: Path("./logs"))
@@ -105,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="单项时长（如 30m / 600）；命令行传入时覆盖配置里 jobs[].duration",
     )
-    p.add_argument("--temp-interval", default="", help="温度采样间隔，如 1h / 3600")
+    p.add_argument("--temp-interval", default="", help="Switch 温度/频率采样间隔，如 60 / 1h")
     p.add_argument("--gpu-count", type=int, default=-1, help="GPU 数量（0=自动探测；同步到 nccl -g）")
     p.add_argument("--dmesg-pattern", default="", help="每轮结束后扫描的 dmesg 关键字")
     p.add_argument("--stop-on-fail", dest="stop_on_fail", action="store_true", default=None)
@@ -117,7 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="diagnostics zip。留空则用 comm/tools 里 lab_config.yaml diagnostics_tools 指定的包",
     )
-    p.add_argument("--no-switch-temp", action="store_true", help="关闭 Switch 温度采集")
+    p.add_argument("--no-switch-temp", action="store_true", help="关闭 Switch 温度和频率采集")
     p.add_argument(
         "--crosslink",
         default="",
@@ -251,7 +251,7 @@ def resolve_config(argv: Optional[List[str]] = None) -> MultiConfig:
         mode=str(cfg_data.get("mode", "serial")),
         duration=str(cfg_data.get("duration", cfg_data.get("duration_s", "72h"))),
         item_duration=str(cfg_data.get("item_duration", cfg_data.get("item_duration_s", "30m"))),
-        temp_interval=str(cfg_data.get("temp_interval", cfg_data.get("temp_interval_s", "1h"))),
+        temp_interval=str(cfg_data.get("temp_interval", cfg_data.get("temp_interval_s", "60"))),
         gpu_count=int(cfg_data.get("gpu_count", 0) or 0),
         dmesg_pattern=str(
             cfg_data.get(
@@ -275,7 +275,7 @@ def resolve_config(argv: Optional[List[str]] = None) -> MultiConfig:
 
     item_duration_s = parse_duration(args.item_duration or "30m")
     duration_s = parse_duration(args.duration or "72h")
-    temp_interval_s = parse_duration(args.temp_interval or "1h")
+    temp_interval_s = parse_duration(args.temp_interval or "60")
 
     mode = str(args.mode or "serial").strip().lower()
     if mode == "concurrent":

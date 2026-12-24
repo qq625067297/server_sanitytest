@@ -347,7 +347,7 @@ class GpuStabRunner:
         write_dmesg_marker(self._dmesg_marker, self.logger)
 
         temp_mon = TempMonitor(
-            interval_s=min(check_s, 3600.0),
+            interval_s=60.0,
             out_csv=self.session_dir / "temps" / "temperature.csv",
             out_jsonl=self.session_dir / "temps" / "temperature.jsonl",
             stop_event=self.stop_event,
@@ -355,6 +355,7 @@ class GpuStabRunner:
             enable_switch=not bool(self.args.no_switch_temp),
             diag_zip="",
             extract_base=self.session_dir / ".cache" / "diagnostics_tool",
+            suite_logger=self.logger,
         )
         temp_mon.start()
 

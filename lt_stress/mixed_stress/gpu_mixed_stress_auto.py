@@ -59,6 +59,28 @@ from core.ms_runners import (
 )
 
 
+def _load_temp_monitor_cls():
+    """Load multi_stress TempMonitor without clobbering mixed_stress.core."""
+    import importlib
+    import importlib.util
+
+    multi_core = Path(__file__).resolve().parent.parent / "multi_stress" / "core"
+    pkg = "lt_multi_stress_core"
+    if pkg not in sys.modules:
+        init = multi_core / "__init__.py"
+        spec = importlib.util.spec_from_file_location(
+            pkg,
+            init,
+            submodule_search_locations=[str(multi_core)],
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load %s" % multi_core)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[pkg] = mod
+        spec.loader.exec_module(mod)
+    return importlib.import_module(pkg + ".temp_monitor").TempMonitor
+
+
 def _shared_diag_zip() -> Path:
     """comm/tools zip named by lab_config diagnostics_tools."""
     here = Path(__file__).resolve()
@@ -378,6 +400,35 @@ def main() -> int:
         _write_result_file(log_dir, "FAIL", [f"exit_code=1", f"reason=diagnostics_failed: {e}", f"log_dir={log_dir}"])
         return 1
 
+    temp_mon = None
+    try:
+        TempMonitor = _load_temp_monitor_cls()
+        temps_dir = log_dir / "temps"
+        temps_dir.mkdir(parents=True, exist_ok=True)
+        interval_s = float(getattr(args, "temp_interval", 60.0) or 60.0)
+        enable_switch = not bool(getattr(args, "no_switch_temp", False))
+        temp_mon = TempMonitor(
+            interval_s=interval_s,
+            out_csv=temps_dir / "temperature.csv",
+            out_jsonl=temps_dir / "temperature.jsonl",
+            stop_event=stop_event,
+            logger=_child_logger(root_logger, "temp", control_dir / "temp.log"),
+            enable_switch=enable_switch,
+            enable_gpu=True,
+            diag_zip=str(diag_zip_path or ""),
+            extract_base=log_dir / ".cache" / "diagnostics_tool",
+            suite_logger=root_logger,
+        )
+        temp_mon.start()
+        root_logger.info(
+            "温度采集已启动 interval=%.0fs switch=%s gpu=on",
+            max(10.0, interval_s),
+            "on" if enable_switch else "off",
+        )
+    except Exception as e:
+        temp_mon = None
+        root_logger.warning("温度采集启动失败: %s", e)
+
     press_proc: Optional[subprocess.Popen] = None
     stress_thread: Optional[threading.Thread] = None
     def _cmd_error_stop(reason: str) -> None:
@@ -499,6 +550,17 @@ def main() -> int:
         stop_event.set()
         if press_proc and press_proc.poll() is None:
             _terminate_process(press_proc, press_logger)
+        if temp_mon is not None:
+            temp_mon.join(timeout=30)
+            try:
+                temp_mon.dump_summary(log_dir / "temps" / "temperature_summary.json")
+            except Exception as e:
+                root_logger.warning("write temperature summary failed: %s", e)
+            if temp_mon.clock_drops:
+                root_logger.warning(
+                    "SW clock anomaly count=%s (只记录，不影响执行和判定)",
+                    len(temp_mon.clock_drops),
+                )
         diag_dir = log_dir / ".cache" / "diagnostics_tool"
         if diag_dir.exists():
             try:

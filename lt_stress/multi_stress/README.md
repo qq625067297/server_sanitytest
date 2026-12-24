@@ -1,6 +1,6 @@
 # multi_stress 使用说明
 
-可配置的 GPU 循环压测：按任务轮替（串行）或并发执行，支持总时长 / 单项时长自定义，每轮检查 GPU 与 dmesg，并按小时记录全部 Switch 温度，最后汇总各轮结果。
+可配置的 GPU 循环压测：按任务轮替（串行）或并发执行，支持总时长 / 单项时长自定义，每轮检查 GPU 与 dmesg，并按间隔记录全部 Switch 温度和频率，最后汇总各轮结果。
 
 ## 脚本
 
@@ -13,7 +13,7 @@
 - root 推荐（写 `/dev/kmsg` marker、读 dmesg、跑 diagnostics）
 - `nvidia-smi`
 - `dmesg`
-- （可选）Switch：`diagnostics` zip（启动时 `--list` 收集并打印全部 Switch；定时 `pvt` 采温）
+- （可选）Switch：`diagnostics`（启动时 `--list` 收集并打印全部 Switch；定时 `pvt getall` 采温、`sysinfo` 采频率）
 
 ## 默认压测项（均可改）
 
@@ -68,14 +68,14 @@ sudo python3 multi_stress.py --config ./multi_stress_config.json \
 | `--mode` | `serial` / `parallel` | serial |
 | `--duration` | 总时长（`72h`/`259200`） | 72h |
 | `--item-duration` | 默认单项时长 | 30m |
-| `--temp-interval` | 温度采样间隔 | 1h |
+| `--temp-interval` | Switch 温度/频率采样间隔 | 60s |
 | `--gpu-count` | GPU 数（同步 nccl `-g`；0=探测） | 配置/探测 |
 | `--job name:dur:cmd` | 追加/覆盖任务 | - |
 | `--disable-job NAME` | 禁用任务 | - |
 | `--stop-on-fail` / `--no-stop-on-fail` | 任一轮失败是否停 | 停 |
 | `--stop-on-drop` / `--no-stop-on-drop` | GPU 掉卡是否判失败 | 是 |
 | `--dmesg-pattern` | 每轮结束后扫描关键字 | 见配置 |
-| `--no-switch-temp` | 关闭 Switch 温度 | 关 |
+| `--no-switch-temp` | 关闭 Switch 温度和频率 | 关 |
 | `--diag-zip` | diagnostics zip 路径 | 见配置 |
 | `--crosslink` | 设置 fabric。一个参数：`auto`、json 路径，或引号里的 6 个整数 | 不设置 |
 | `--no-fabric` | 不设置 fabric | 不设置 |
@@ -111,17 +111,23 @@ sudo python3 multi_stress.py --crosslink "0 20 0 1 4 0" \
 2. 扫描 **本轮 marker 之后** 的 dmesg 关键字并记录（单独命中 `CmpltTo` 等**只记日志**，与掉卡组合才强化失败判定）
 3. 落盘 `rounds/round_XXXX/health/`
 
-## 温度记录
+## 温度与频率记录
 
-后台按 `--temp-interval`（默认每小时）采集 **全部 Switch** 温度（不采 GPU 温度）：
+后台按 `--temp-interval`（默认 60 秒）采集 **全部 Switch** 温度和频率。机器上有 GPU 时，同一间隔再记各卡温度：
 
 1. `diagnostics --list` 枚举所有 Switch  
-2. 对每个 Index 执行 `diagnostics -i <index> pvt`  
+2. 对每个 Index 执行 `diagnostics -i <index> pvt getall`，记录各 TS 与 Max TS  
+3. 对每个 Index 执行 `diagnostics -i <index> sysinfo`，记录 CPU / APB / XBAR 的 MHz  
+4. `nvidia-smi --query-gpu=index,name,uuid,temperature.gpu`；没有 GPU 则跳过  
+
+每颗 Switch 第一次成功采到的频率作为基线。常见 XBAR 频率是 1200MHz，调试版本可以改成其他值，基线按首次采样记录。之后任一频率低于该基线时，在 `control/temp.log` 和 `control/runner.log` 记 WARNING。采集异常也只记日志，不改本轮 PASS/FAIL，也不中断执行。`--no-switch-temp` 只关闭 Switch 采集，GPU 温度仍会记录。
 
 写入：
 
 - `temps/switches_list.json`：list 结果  
-- `temps/temperature.csv` / `temperature.jsonl`：各 Switch 温度采样  
+- `temps/temperature.csv` / `temperature.jsonl`：各 Switch 温度和频率采样  
+- `temps/gpu_temperature.csv`：各 GPU 温度采样  
+- `temps/temperature_summary.json`：最近采样、频率基线、降频记录和 GPU 最高温度  
 
 ```text
 Index/Name    SwitchID    ...    PCIAddr         Type
@@ -162,7 +168,7 @@ logs/
   "mode": "serial",
   "duration": "72h",
   "item_duration": "30m",
-  "temp_interval": "1h",
+  "temp_interval": "60",
   "jobs": [
     {"name": "p2p", "cmd": "/path/p2pBandwidthLatencyTest", "duration": "30m"},
     {"name": "all_reduce", "cmd": "/path/all_reduce_perf -b 8 -e 4G -f 2 -g 8", "duration": "30m"}

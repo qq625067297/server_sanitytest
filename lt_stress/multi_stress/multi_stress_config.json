@@ -3,7 +3,7 @@
   "mode": "serial",
   "duration": "72h",
   "item_duration": "30m",
-  "temp_interval": "1h",
+  "temp_interval": "60",
   "gpu_count": 8,
   "stop_on_fail": true,
   "stop_on_drop": true,

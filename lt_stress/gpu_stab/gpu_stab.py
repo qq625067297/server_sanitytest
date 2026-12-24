@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dmesg-pattern", default="", help="覆盖 dmesg 关键字")
     p.add_argument("--log-dir", default="./logs", help="日志根目录")
-    p.add_argument("--no-switch-temp", action="store_true", help="关闭 Switch 温度采集")
+    p.add_argument("--no-switch-temp", action="store_true", help="关闭 Switch 温度和频率采集")
     p.add_argument(
         "--continue-on-fail",
         action="store_true",
