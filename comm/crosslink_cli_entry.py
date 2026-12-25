@@ -43,6 +43,7 @@ def register(cli):
         log_run_header(
             logger,
             title="crosslink_fun_main SERVER_SYS_FUN_023",
+            banner="crosslink_fun start",
             host=host,
             tool=tool_name,
             crosslink=spec,

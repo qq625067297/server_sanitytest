@@ -46,11 +46,15 @@ def log_run_header(logger, title="reboot stress test start", banner=None, **fiel
     sanitytest historically called initialize_host (reboot) before START_BANNER,
     so the log opened with an SSH-fail-on-reboot line and looked abrupt.
 
-    ``banner`` defaults to reboot START_BANNER; flash/other entries should pass
-    their own (or a short label via banner=...) so logs are not mislabeled.
+    ``banner`` defaults to reboot START_BANNER only when ``title`` is the reboot
+    banner text. Other entries that pass their own title get a matching banner,
+    so a crosslink or net_perf log is not labeled as reboot stress.
     """
     if banner is None:
-        banner = START_BANNER
+        if str(title or "").strip() in ("", "reboot stress test start"):
+            banner = START_BANNER
+        else:
+            banner = _format_start_banner(title)
     elif banner and "=" not in str(banner):
         # Short label → full ===== line
         banner = _format_start_banner(banner)

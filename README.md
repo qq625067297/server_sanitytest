@@ -463,7 +463,7 @@ python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
   artifacts/build/latest -> runs/<run_id>   # 最近成功，供回退
   ```
   编译机远端为 `{repo}__<run_id>/`（如 `yundu__20261123…`，结束后删除）；勿多人共用旧固定 `yundu/` / `output/`。
-- **日志横幅按入口区分**：`flashfw start` / `reboot stress test start`
+- **日志横幅按入口区分**：`flashfw start` / `reboot stress test start` / `crosslink_fun start`
 - **flash 每次执行独立目录**（与 reboot 一致）：
   ```text
   artifacts/logs/flashfw/flashfw_<host>_<YYYYMMDDHHMMSS>/
