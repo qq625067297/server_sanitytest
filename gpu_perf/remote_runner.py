@@ -38,12 +38,11 @@ UPLOAD_NAMES = (
     "nccl_busbw_theory.html",
 )
 
-# DUT 上 run_gpu_perf.py 会 import comm.*（crosslink / cpu governor / probe）
+# DUT 上 run_gpu_perf.py 会 import comm.*（crosslink / cpu governor）
 _COMM_UPLOAD = (
     ("comm/__init__.py", "comm/__init__.py"),
     ("comm/crosslink_fun.py", "comm/crosslink_fun.py"),
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
-    ("comm/probe.py", "comm/probe.py"),
 )
 
 

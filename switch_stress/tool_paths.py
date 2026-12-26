@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
@@ -45,14 +46,22 @@ def _nccl_home_ok(path):
 def find_nccl():
     """自动找 nccl-tests 的 build 目录。
 
-    候选位置统一来自 ``comm.probe``（含 ``NCCL_HOME`` 与常见安装位置）；
-    再退回 ``comm.tool_resolve`` 的 basename walk。套件上传到 DUT 后仍可独立运行。
+    优先 ``NCCL_HOME``；再扫常见安装位置（含 ``/home/*/nccl-tests*/build``），
+    与 ``comm.tool_resolve`` / ``gpu_perf`` 口径对齐。套件上传到 DUT 后仍可独立运行。
     """
-    from comm.probe import nccl_home_candidates
-
-    for cand in nccl_home_candidates():
-        if _nccl_home_ok(cand):
-            return os.path.abspath(cand)
+    env = (os.environ.get("NCCL_HOME") or "").strip()
+    cands = []
+    if env:
+        cands.append(env)
+        # 有人把 NCCL_HOME 指到二进制本身或上级目录
+        if os.path.isfile(env):
+            cands.append(os.path.dirname(env))
+        parent = os.path.join(env, "build")
+        cands.append(parent)
+        for cand in cands:
+            if _nccl_home_ok(cand):
+                return os.path.abspath(cand)
+    # Prefer unified resolve (basename walk) when available.
     try:
         from comm.tool_resolve import expand_tool_field
         resolved = expand_tool_field("nccl_home", prefer="path")
@@ -60,16 +69,45 @@ def find_nccl():
             return os.path.abspath(resolved)
     except Exception:
         pass
+    patterns = (
+        "/opt/offline/software/nccl-tests*/build",
+        "/opt/nccl-tests*/build",
+        "/opt/nccl-tests*",
+        "/nccl-tests*/build",
+        "/nccl-tests*",
+        "/root/nccl-tests*/build",
+        "/root/nccl-tests*",
+        "/home/*/nccl-tests*/build",
+        "/home/*/nccl-tests*",
+        "/usr/local/nccl-tests*/build",
+        "/usr/local/nccl-tests*",
+        os.path.expanduser("~/nccl-tests*/build"),
+    )
+    for pat in patterns:
+        cands.extend(sorted(glob.glob(pat)))
+    if os.path.isdir("/opt"):
+        try:
+            for name in os.listdir("/opt"):
+                if "nccl" in name.lower():
+                    cands.append(os.path.join("/opt", name, "build"))
+        except OSError:
+            pass
+    # 去重保序
+    seen = set()
+    for cand in cands:
+        if not cand:
+            continue
+        path = os.path.abspath(cand)
+        if path in seen:
+            continue
+        seen.add(path)
+        if _nccl_home_ok(path):
+            return path
     return ""
 
 
 def find_nvb():
-    """自动找 nvbandwidth 二进制（候选位置来自 ``comm.probe``）。"""
-    from comm.probe import nvbandwidth_candidates
-
-    for cand in nvbandwidth_candidates():
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return os.path.abspath(cand)
+    env = (os.environ.get("NVBANDWIDTH") or "").strip()
     try:
         from comm.tool_resolve import expand_tool_field
         resolved = expand_tool_field("nvbandwidth", prefer="binary")
@@ -77,6 +115,46 @@ def find_nvb():
             return os.path.abspath(resolved)
     except Exception:
         pass
+    cands = [
+        env,
+        "/usr/local/bin/nvbandwidth",
+        "/opt/nvbandwidth-0.8/build/nvbandwidth",
+        "/opt/offline/software/nvbandwidth-0.8/build/nvbandwidth",
+        "/root/nvbandwidth-0.8/build/nvbandwidth",
+        os.path.expanduser("~/nvbandwidth-0.8/build/nvbandwidth"),
+    ]
+    for pat in (
+        "/opt/nvbandwidth*/build/nvbandwidth",
+        "/opt/nvbandwidth*/nvbandwidth",
+        "/nvbandwidth*/build/nvbandwidth",
+        "/nvbandwidth*/nvbandwidth",
+        "/opt/offline/software/nvbandwidth*/build/nvbandwidth",
+        "/root/nvbandwidth*/build/nvbandwidth",
+        "/root/nvbandwidth*/nvbandwidth",
+        "/home/*/nvbandwidth*/build/nvbandwidth",
+        "/home/*/nvbandwidth*/nvbandwidth",
+    ):
+        cands.extend(sorted(glob.glob(pat)))
+    for root in ("/opt/offline/software/nvbandwidth-0.8", "/opt/nvbandwidth-0.8"):
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.count(os.sep)
+        for dirpath, dirs, files in os.walk(root):
+            if dirpath.count(os.sep) - base_depth > 3:
+                dirs[:] = []
+                continue
+            if "nvbandwidth" in files:
+                cands.append(os.path.join(dirpath, "nvbandwidth"))
+    seen = set()
+    for cand in cands:
+        if not cand:
+            continue
+        path = os.path.abspath(cand)
+        if path in seen:
+            continue
+        seen.add(path)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
     found = shutil.which("nvbandwidth")
     if found:
         return found

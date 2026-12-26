@@ -204,8 +204,6 @@ def search_nccl():
     if "nccl" in _SEARCH_CACHE:
         return _SEARCH_CACHE["nccl"]
 
-    from comm.probe import nccl_home_candidates
-
     def score(path):
         if not os.path.isdir(path) or not is_exec(os.path.join(path, "all_reduce_perf")):
             return 0
@@ -213,7 +211,21 @@ def search_nccl():
         build_bonus = 40 if "/build" in path and "/src/" not in path else 0
         return hits * 100 + build_bonus + loc_bonus(path) + depth_bonus(path)
 
-    found, ties = choose_unique(nccl_home_candidates(), score)
+    cands = [os.environ.get("NCCL_HOME", "")]
+    cands.extend(glob_existing([
+        "/opt/nccl-tests*/build",
+        "/opt/nccl-tests*",
+        "/opt/offline/software/nccl-tests*/build",
+        "/nccl-tests*/build",
+        "/nccl-tests*",
+        "/root/nccl-tests*/build",
+        "/root/nccl-tests*",
+        "/home/*/nccl-tests*/build",
+        "/home/*/nccl-tests*",
+        "/usr/local/nccl-tests*/build",
+        "/usr/local/nccl-tests*",
+    ]))
+    found, ties = choose_unique(cands, score)
     if not found and not ties:
         found, ties = choose_unique([os.path.dirname(path) for path in walk_files(["all_reduce_perf"])], score)
     _SEARCH_CACHE["nccl"] = (found, ties)
@@ -224,15 +236,28 @@ def search_nvb():
     if "nvb" in _SEARCH_CACHE:
         return _SEARCH_CACHE["nvb"]
 
-    from comm.probe import nvbandwidth_candidates
-
     def score(path):
         if os.path.basename(path) != "nvbandwidth" or not is_exec(path):
             return 0
         build_bonus = 40 if "/build/" in path else 0
         return 100 + build_bonus + loc_bonus(path) + depth_bonus(path)
 
-    found, ties = choose_unique(nvbandwidth_candidates(), score)
+    cands = [os.environ.get("NVBANDWIDTH", "")]
+    cands.extend(glob_existing([
+        "/opt/nvbandwidth*/build/nvbandwidth",
+        "/opt/nvbandwidth*/nvbandwidth",
+        "/opt/offline/software/nvbandwidth*/build/nvbandwidth",
+        "/nvbandwidth*/build/nvbandwidth",
+        "/nvbandwidth*/nvbandwidth",
+        "/root/nvbandwidth*/build/nvbandwidth",
+        "/root/nvbandwidth*/nvbandwidth",
+        "/home/*/nvbandwidth*/build/nvbandwidth",
+        "/home/*/nvbandwidth*/nvbandwidth",
+        "/usr/local/bin/nvbandwidth",
+        "/usr/local/nvbandwidth*/build/nvbandwidth",
+        "/usr/local/nvbandwidth*/nvbandwidth",
+    ]))
+    found, ties = choose_unique(cands, score)
     if not found and not ties:
         found, ties = choose_unique(walk_files(["nvbandwidth"]), score)
     _SEARCH_CACHE["nvb"] = (found, ties)
