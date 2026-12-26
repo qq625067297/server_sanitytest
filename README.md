@@ -133,7 +133,8 @@ artifacts/logs/reboot/<tag>/anomaly_<tag>_<i>/
 ### 串口与校验
 
 - **UART**：默认自动映射（复用 reboot 的 `resolve_uart_map`），一般**不需要** `--uart1/--uart2`
-- **严格**：可用串口数 **&lt; `diagnostics --list` switch 数** → 直接报错（reboot 压测仍宽松）
+- **数量**：烧录前重新统计带内 `diagnostics --list` 的 Switch 数，以及串口 `devinfo` 真正应答的口数。没有串口设备时，带外烧录记为 skip。串口少于带内时按串口异常停止。只有单独跑带外烧录时，才允许带内少于或等于串口，并按串口继续烧录；烧录后若带内仍看不到该 Switch，改用串口 `devinfo` 核对版本。workflow 带外烧录在有串口时要求带内 Switch 正常且数量与串口一致（reboot 压测的串口检查仍宽松）
+- **基线**：workflow 在 `switchinfo_baseline` 生成一次 `switchinfo_std.json`，后续步骤共用这一份，不再另采。采集顺序与单独跑 reboot 相同：先采 switchinfo，再建 `port_bdf`，再把双上行的 USP 序号改写成 diagnostics Index，然后发布。Switch 带内异常（看不到 Switch）时不生成。有串口时可以对比；串口看到的 Switch 多于带内则不生成。没有串口时不拿串口数量判定
 - **版本**：镜像偏移 `0x1000` 读期望版本（按核心 `N.N.N.N` 比对）
 - **SSH 超时**：烧录远端会话 `max(300, flash_timeout+300)`，与 `--flash-timeout` 区分；git 编译另见 `--compile-timeout`
 - **`--cfg`**：包内仅一种配置 → 不筛选；多种（任意 `cfgN`，兼容新旧目录/文件名）→ 默认 `cfg1`。多 sw 按路径/文件名 `swN` 配对；仅一个 `all_image` 时各 switch 共用
@@ -166,7 +167,7 @@ bash scripts/run_flashfw.sh HOST USER PASS --fw-tar /tmp/xxx.tar.gz --tool /opt/
 ### 烧录链路关键保证
 
 1. 执行机本地 `--fw-tar` / `--fw-image-path*` → 解压/上传 DUT
-2. Flash：可用串口数 &lt; switch 数 → 立即失败
+2. Flash：没有串口设备时带外烧录记为 skip。串口少于带内则按串口异常停止。只有单独烧录允许带内少于或等于串口；workflow 有串口时要求带内与串口数量一致
 3. 未指定本地固件时 SVN/git 可回退 `artifacts/build/latest/output.tar.gz`（兼容旧 `artifacts/build/output.tar.gz`）
 4. 并行烧录 SSH 超时覆盖整段 `--flash-timeout`；git clone/build/pack 使用 `compile_cmd_timeout`（默认 1800s）
 5. git：`--fw-branch`（默认 master）→ `remotes/origin/<branch>`；编译机命令一律 `bash -c "..."`（登录壳可能是 sh/csh）
@@ -277,6 +278,7 @@ svn 路径按平台/项目分别维护。
 `stop_on_fail` 默认 **false**：普通步骤 FAIL（例如 reboot 跑完次数，但有非致命失败）仍继续后续。下面几项始终停掉后面的步骤，与这个开关无关：
 
 - `flashfw_main` 失败
+- 采基线时 Switch 带内异常，或有串口且串口看到的 Switch 多于带内（不生成 `switchinfo_std.json`）
 - reboot 命中强制停测（`script` / 掉卡 / `host_not_up` / IPMI·PDU 失败等；该步退出码 2），或 reboot 前置检查失败
 - 某步测前或测后的 switchinfo 门禁命中强制停测（掉 SW/EP），或门禁没做成（没有基线、基线拷贝/推送失败）。width、driver、CE、速率只让这一步失败，不单独停后续
 

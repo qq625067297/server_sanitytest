@@ -650,17 +650,178 @@ def _image_switch_index(image_path):
     return None
 
 
+def _flash_in_workflow():
+    """True only inside a workflow step. Standalone flashfw_main has no step id."""
+    return bool((os.environ.get("WORKFLOW_STEP_ID") or "").strip())
+
+
+def _uart_scan_known(map_detail):
+    """False when the UART scan itself failed, so absence of serial is unknown."""
+    detail = map_detail or {}
+    if detail.get("skipped"):
+        return False
+    payload = detail.get("payload")
+    return isinstance(payload, dict)
+
+
+def _no_serial_devices(map_detail):
+    """True only when the scan completed and found no ttyUSB/ttyACM devices."""
+    if not _uart_scan_known(map_detail):
+        return False
+    from stress.reboottest.runner import _serial_present
+    return not _serial_present(map_detail)
+
+
+def _skip_outband_flash_without_serial(logger, ip, username, password, diag_bin, uart_args):
+    """No serial device: out-of-band flash cannot run, mark skip.
+
+    A failed scan is not treated as 'no serial'. Explicit --uart paths are
+    still attempted.
+    """
+    if any(str(u).strip() for u in (uart_args or []) if u):
+        return False
+    from stress.reboottest.remote_checks import resolve_uart_map
+
+    _u0, _u1, _u2, _u3, detail = resolve_uart_map(
+        logger, ip, username, password, connect_timeout=30,
+        diag_tool_name=diag_bin, cmd_timeout=40, prefer_snapshot=False,
+    )
+    if not _no_serial_devices(detail):
+        return False
+    logger.warning(
+        "[flash] no serial device on DUT; skip out-of-band flash"
+    )
+    return True
+
+
+def _live_serial_ports(map_detail):
+    """Ports whose serial devinfo actually answered. Mapped leftovers do not count."""
+    payload = (map_detail or {}).get("payload") or {}
+    ports = []
+    for probe in payload.get("probes") or []:
+        port = probe.get("port")
+        if probe.get("ok") and port and port not in ports:
+            ports.append(port)
+    return ports
+
+
+def _live_serial_probes(map_detail):
+    payload = (map_detail or {}).get("payload") or {}
+    probes = []
+    seen = set()
+    for probe in payload.get("probes") or []:
+        port = probe.get("port")
+        if probe.get("ok") and port and port not in seen:
+            seen.add(port)
+            probes.append(probe)
+    return probes
+
+
+def _require_serial_covers_inband(logger, serial_count, switch_count):
+    """Stop before flash when serial sees fewer switches than in-band --list."""
+    logger.info(
+        "[flash] count check: serial=%s inband=%s",
+        serial_count, switch_count,
+    )
+    if int(serial_count) < int(switch_count):
+        raise RuntimeError(
+            "serial UART count (%s) < in-band switch count (%s); "
+            "serial abnormal, stop flash"
+            % (serial_count, switch_count)
+        )
+
+
+def _check_flash_switch_counts(logger, serial_count, switch_count, workflow=False):
+    """Standalone allows in-band <= UART. Workflow requires both sides equal.
+
+    UART < in-band is always a serial fault. Workflow also stops when in-band
+    sees fewer switches than UART, because the post-flash switchinfo baseline
+    needs every switch visible in-band.
+    """
+    serial_count = int(serial_count)
+    switch_count = int(switch_count)
+    _require_serial_covers_inband(logger, serial_count, switch_count)
+    if workflow:
+        if switch_count <= 0 or switch_count != serial_count:
+            raise RuntimeError(
+                "workflow flash requires in-band switches normal: "
+                "inband=%s serial=%s; stop so baseline is not taken from a partial view"
+                % (switch_count, serial_count)
+            )
+        logger.info("[flash] workflow count check: inband==serial=%s", serial_count)
+        return serial_count
+    if switch_count < serial_count:
+        logger.warning(
+            "[flash] standalone: inband=%s <= serial=%s; environment may be abnormal, "
+            "flash the UART-visible switches",
+            switch_count, serial_count,
+        )
+    return serial_count if switch_count < serial_count else switch_count
+
+
+def _probe_sort_key(probe):
+    try:
+        sid = int(probe.get("switch_id"))
+    except (TypeError, ValueError):
+        sid = 99
+    return (sid, str(probe.get("port") or ""))
+
+
+def _append_standalone_uart_pairs(logger, pairs, images, map_detail, sid_counts):
+    """Standalone only: flash UART switches that in-band inventory did not list."""
+    used_ports = set()
+    for pair in pairs or []:
+        uart, _image, _sid = _pair_uart_image(pair)
+        if uart:
+            used_ports.add(uart)
+    leftovers = [
+        p for p in _live_serial_probes(map_detail)
+        if p.get("port") not in used_ports
+    ]
+    leftovers.sort(key=_probe_sort_key)
+    images = list(images or [])
+    out = list(pairs or [])
+    for probe in leftovers:
+        port = probe.get("port")
+        sid = probe.get("switch_id")
+        img = None
+        if sid is not None:
+            for cand in images:
+                want = _image_switch_index(cand)
+                if want is not None and int(want) == int(sid):
+                    img = cand
+                    break
+        if img is None:
+            shared = [cand for cand in images if _image_switch_index(cand) is None]
+            if len(set(shared)) == 1:
+                img = shared[0]
+        if not img:
+            raise RuntimeError(
+                "standalone UART %s sid=%s has no firmware image" % (port, sid)
+            )
+        out.append((port, img, sid))
+        logger.info(
+            "[flash] standalone pair board=%s uart=%s <-> image=%s (inband missed this switch)",
+            _board_tag(sid, fallback_index=len(out) - 1, sid_counts=sid_counts, mep_bdf=probe.get("mep_bdf") or ""),
+            port, img,
+        )
+    return out
+
+
 def _build_auto_uart_pairs(
     logger, images, mapped_uarts, map_detail, switch_count, inventory_rows=None,
+    workflow=False,
 ):
     """Pair images to UARTs；与 lane_margin 同源：选口 SID→SN→MEP→FW。
 
     mapped_uarts / map_detail come from reboottest.resolve_uart_map.
     inventory_rows: diagnostics --list 行（含 fw_version / pci_addr / index）。
+    workflow: require in-band count == UART count. Standalone may flash by UART
+    when in-band sees fewer switches.
     """
     from collections import Counter
     from comm.resolve_uart_map import (
-        pick_uart_for_switch, ok_uart_ports, board_label_for_switch, inventory_row_as_sw,
+        pick_uart_for_switch, board_label_for_switch, inventory_row_as_sw,
     )
 
     payload = (map_detail or {}).get("payload") or {}
@@ -682,7 +843,9 @@ def _build_auto_uart_pairs(
                 by_id.setdefault(str(i), port)
                 payload.setdefault("by_switch_id", {})[str(i)] = port
 
-    uart_ok_count = len(ok_uart_ports(payload) or [p["port"] for p in ok_probes])
+    # 只统计串口 devinfo 真正应答的口。快照或映射残留不能把带外数量抬高。
+    live_ports = _live_serial_ports(map_detail)
+    uart_ok_count = len(live_ports)
     logger.info(
         "[flash] auto-uart: ok=%s switch_count=%s by_sid=%s",
         uart_ok_count, switch_count, by_id,
@@ -693,21 +856,18 @@ def _build_auto_uart_pairs(
             p.get("port"), p.get("ok"), p.get("switch_id"),
             p.get("fw"), p.get("sn"), p.get("error"),
         )
-    if uart_ok_count < int(switch_count):
-        raise RuntimeError(
-            "auto-detected UART count (%s) < switch count (%s); "
-            "refuse to flash (need one usable UART per switch)"
-            % (uart_ok_count, switch_count)
-        )
+    flash_count = _check_flash_switch_counts(
+        logger, uart_ok_count, switch_count, workflow=workflow,
+    )
 
     images = list(images or [])
     tagged = [(_image_switch_index(img) is not None) for img in images]
-    if len(images) == 1 and not tagged[0] and int(switch_count) > 1:
+    if len(images) == 1 and not tagged[0] and int(flash_count) > 1:
         logger.info(
             "[flash] single shared all_image for %s switches; reuse same image",
-            switch_count,
+            flash_count,
         )
-        images = images * int(switch_count)
+        images = images * int(flash_count)
 
     def _find_row_for_image(img, used_indexes):
         idx = _image_switch_index(img)
@@ -764,6 +924,10 @@ def _build_auto_uart_pairs(
                 board, port, img, how, row.get("index"), sw.get("mep_bdf") or "-",
             )
         if pairs:
+            if (not workflow) and uart_ok_count > len(pairs):
+                pairs = _append_standalone_uart_pairs(
+                    logger, pairs, images, map_detail, sid_counts,
+                )
             return pairs
 
     # 无 inventory 时退回：按 sid 多口列表 / 空闲 probe 轮询
@@ -809,10 +973,10 @@ def _build_auto_uart_pairs(
         )
 
     unique_imgs = list(dict.fromkeys(images))
-    if len(pairs) < int(switch_count) and len(unique_imgs) == 1:
+    if len(pairs) < int(flash_count) and len(unique_imgs) == 1:
         shared = unique_imgs[0]
         for p in sorted(ok_probes, key=lambda x: (int(x["switch_id"]), str(x["port"]))):
-            if len(pairs) >= int(switch_count):
+            if len(pairs) >= int(flash_count):
                 break
             if p["port"] in used_ports:
                 continue
@@ -832,18 +996,32 @@ def _auto_map_uart_pairs(logger, ip, username, password, images, diag_bin, cmd_t
     from stress.reboottest.runner import collect_switch_inventory
     from stress.reboottest.remote_checks import resolve_uart_map
 
-    rows = collect_switch_inventory(
-        logger, ip, username, password, diag_bin,
-        cmd_timeout=90, retries=20, retry_delay=8, require_rows=True,
-    )
+    # 烧录前重新采带内清单和串口，避免沿用旧快照把已掉的串口算进去。
+    workflow = _flash_in_workflow()
+    try:
+        rows = collect_switch_inventory(
+            logger, ip, username, password, diag_bin,
+            cmd_timeout=90, retries=20, retry_delay=8, require_rows=True,
+            prefer_snapshot=False,
+        )
+    except RuntimeError as e:
+        if workflow:
+            raise
+        logger.warning(
+            "[flash] standalone in-band inventory unavailable (%s); flash by UART",
+            e,
+        )
+        rows = []
     switch_count = len(rows or [])
-    logger.info("[flash] switch inventory count=%s", switch_count)
+    logger.info(
+        "[flash] in-band switch count=%s workflow=%s",
+        switch_count, workflow,
+    )
 
-    # Same-boot uart_map from reboot / switchinfo gate → skip a second full probe.
     uart_sw0, uart_sw1, uart_sw2, uart_sw3, detail = resolve_uart_map(
         logger, ip, username, password, connect_timeout=30, diag_tool_name=diag_bin,
         uart1=None, uart2=None, uart3=None, uart4=None, cmd_timeout=cmd_timeout,
-        prefer_snapshot=True,
+        prefer_snapshot=False,
     )
     if (detail or {}).get("fallback") or (detail or {}).get("skipped"):
         raise RuntimeError("uart auto-map failed: %s" % detail)
@@ -852,6 +1030,7 @@ def _auto_map_uart_pairs(logger, ip, username, password, images, diag_bin, cmd_t
         (uart_sw0, uart_sw1, uart_sw2, uart_sw3),
         detail, switch_count,
         inventory_rows=rows,
+        workflow=workflow,
     )
 
 
@@ -969,7 +1148,10 @@ def flash_all_image(
     烧录所有项目的固件镜像文件。
 
     UART 默认自动对应 Switch ID（无需 --uart1..--uart4）。
-    若自动识别的可用串口数 < diagnostics --list 的 switch 数，直接报错。
+    烧录前重新统计带内 diagnostics --list 与串口 devinfo 应答数。
+    串口少于带内时按串口异常停止。
+    单独烧录允许带内数量少于或等于串口数，并按串口烧录。
+    workflow 要求带内 Switch 正常且数量与串口一致，当前配置才能作为后续基线。
     显式传入 uart1..uart4 时仍可用作覆盖（最多 4 路）。
 
     :return: (ok: bool, uart_pairs: list[(uart, image, switch_id)])
@@ -983,9 +1165,45 @@ def flash_all_image(
     ordered_uarts = [uart1, uart2, uart3, uart4]
     manual = [u for u in ordered_uarts if u]
     uart_pairs = []
+    workflow = _flash_in_workflow()
 
     if manual and len(manual) >= len(images):
         # Explicit override: uart1↔image0/sw-0 ... uart4↔image3/sw-3
+        from stress.reboottest.runner import collect_switch_inventory
+
+        try:
+            rows = collect_switch_inventory(
+                logger, ip, username, password, tool_bin,
+                cmd_timeout=90, retries=20, retry_delay=8, require_rows=True,
+                prefer_snapshot=False,
+            )
+        except RuntimeError as e:
+            if workflow:
+                logger.error("%s", e)
+                return False, []
+            logger.warning(
+                "[flash] standalone in-band inventory unavailable (%s); use explicit UART",
+                e,
+            )
+            rows = []
+        try:
+            _check_flash_switch_counts(
+                logger, len(manual), len(rows or []), workflow=workflow,
+            )
+        except RuntimeError as e:
+            logger.error("%s", e)
+            return False, []
+        if (
+            (not workflow)
+            and len(images) == 1
+            and _image_switch_index(images[0]) is None
+            and len(manual) > len(images)
+        ):
+            logger.info(
+                "[flash] standalone explicit UART: reuse shared image for %s ports",
+                len(manual),
+            )
+            images = list(images) * len(manual)
         for i, img in enumerate(images):
             if i >= len(ordered_uarts) or not ordered_uarts[i]:
                 logger.error("uart/image count mismatch for explicit uart override")
@@ -1145,20 +1363,114 @@ def check_fw_version(logger, ip, username, password, image_path, release='debug'
     return False
 
 
-def _verify_flashed_versions(logger, ip, username, password, uart_pairs, release, diag_bin=None):
+def _fw_version_matches(cur_version, expected, release):
+    exp_core = expected
+    m = re.search(r"(\d+\.\d+\.\d+\.\d+)", str(expected or ""))
+    if m:
+        exp_core = m.group(1)
+    cur_core = cur_version
+    m = re.search(r"(\d+\.\d+\.\d+\.\d+)", str(cur_version or ""))
+    if m:
+        cur_core = m.group(1)
+    if release == "debug":
+        return bool(exp_core) and (exp_core in str(cur_version) or exp_core == cur_core)
+    return bool(exp_core) and str(cur_core).strip() == exp_core
+
+
+def _uart_devinfo_version(logger, ip, username, password, uart, diag_bin):
+    """Read FW version over UART after reboot. Returns (fw, sid, sn) or Nones."""
+    from stress.reboottest.utils import remote_capture_output
+    from comm.resolve_uart_map import parse_devinfo
+
+    tool = str(diag_bin or "").strip()
+    if not tool or not uart:
+        return None, None, None
+    cmd = "%s -uart %s --baudrate 230400 devinfo" % (
+        shlex.quote(tool), shlex.quote(str(uart)),
+    )
+    rc, out, err = remote_capture_output(
+        logger, ip, username, password, cmd, timeout=40,
+    )
+    text = (out or "") + ("\n" + err if err else "")
+    sid, sn, fw = parse_devinfo(text)
+    if rc != 0 and not fw:
+        logger.warning("[flash] uart version read failed uart=%s rc=%s", uart, rc)
+        return None, sid, sn
+    return fw, sid, sn
+
+
+def _check_fw_version_via_uart(
+    logger, ip, username, password, image, uart, sid, release, diag_bin,
+):
+    """Standalone fallback when in-band cannot see the flashed switch."""
+    from stress.reboottest.remote_checks import resolve_uart_map
+
+    uart_sw0, uart_sw1, uart_sw2, uart_sw3, detail = resolve_uart_map(
+        logger, ip, username, password, connect_timeout=30,
+        diag_tool_name=diag_bin, cmd_timeout=40, prefer_snapshot=False,
+    )
+    probes = _live_serial_probes(detail)
+    port = None
+    if sid is not None:
+        hits = [p for p in probes if str(p.get("switch_id")) == str(sid)]
+        if len(hits) == 1:
+            port = hits[0].get("port")
+    if not port:
+        for cand in (uart, uart_sw0, uart_sw1, uart_sw2, uart_sw3):
+            if cand and any(p.get("port") == cand for p in probes):
+                port = cand
+                break
+    if not port:
+        logger.error("[flash] standalone uart version check: no port for sid=%s", sid)
+        return False
+    fw, got_sid, _sn = _uart_devinfo_version(
+        logger, ip, username, password, port, diag_bin,
+    )
+    expected, src = _read_version_from_image(logger, image, ip, username, password)
+    if not expected:
+        basename = _image_basename(image)
+        expected = _extract_expected_version(basename, release)
+        src = "filename:%s" % basename
+    logger.info(
+        "[flash] standalone uart version board=%s uart=%s sid=%s fw=%s expected=%s (%s)",
+        _board_tag(sid if sid is not None else got_sid), port, got_sid, fw, expected, src,
+    )
+    if fw and _fw_version_matches(fw, expected, release):
+        logger.info("Firmware version is same as target device.")
+        return True
+    logger.error("Firmware version is not same as target device.")
+    return False
+
+
+def _verify_flashed_versions(
+    logger, ip, username, password, uart_pairs, release, diag_bin=None, workflow=False,
+):
     """Verify FW version per flashed image; expected version from image@0x1000."""
     for index, pair in enumerate(uart_pairs or []):
-        _uart, image, sid = _pair_uart_image(pair)
+        uart, image, sid = _pair_uart_image(pair)
         # Prefer Switch ID as diagnostics -i index when known.
         dev_index = int(sid) if sid is not None else index
         logger.info(
             "[flash] verify board=%s image=%s diag_index=%s",
             _board_tag(sid, fallback_index=index), image, dev_index,
         )
-        ok = check_fw_version(
-            logger, ip, username, password, image,
-            release=release, index=dev_index, diag_bin=diag_bin,
-        )
+        try:
+            ok = check_fw_version(
+                logger, ip, username, password, image,
+                release=release, index=dev_index, diag_bin=diag_bin,
+            )
+        except Exception as e:
+            if workflow:
+                raise
+            logger.warning(
+                "[flash] standalone in-band version check unavailable (%s); try UART %s",
+                e, uart,
+            )
+            ok = False
+        if not ok and not workflow:
+            ok = _check_fw_version_via_uart(
+                logger, ip, username, password, image, uart, sid, release, diag_bin,
+            )
         if not ok:
             return False
     return True
@@ -1252,6 +1564,11 @@ def flashfw_main(
         diag_bin = resolve_diag_bin(pkg) or _resolve_diag_tool_path(pkg)
     logger.info("[flash] host support ready; diag=%s", diag_bin)
 
+    if _skip_outband_flash_without_serial(
+        logger, ip, username, password, diag_bin, (uart1, uart2, uart3, uart4),
+    ):
+        return "skip"
+
     # User-specified local archive and/or firmware files → upload to DUT.
     user_inputs = []
     if fw_tar:
@@ -1337,6 +1654,7 @@ def flashfw_main(
     try:
         verify_ok = _verify_flashed_versions(
             logger, ip, username, password, uart_pairs, release, diag_bin=diag_bin,
+            workflow=_flash_in_workflow(),
         )
     except Exception as e:
         logger.error("Firmware version verification error: %s", e)
@@ -1496,7 +1814,7 @@ def main():
         bmc_user=args.bmc_user,
         bmc_pass=args.bmc_pass,
     )
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if ok in (True, "skip") else 1)
 
 
 if __name__ == '__main__':

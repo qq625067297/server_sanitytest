@@ -753,7 +753,8 @@ def run_workflow(
             step_dir = None
             if out_dir:
                 step_dir = attach_step_log_dir(out_dir, label, entry, logger=logger)
-                if rc == 0:
+                # 基线只由 switchinfo_baseline 发布一次，后续步骤共用，不再覆盖。
+                if rc == 0 and entry == "switchinfo_baseline_main":
                     publish_switchinfo_std_to_workflow(
                         step_dir or resolve_entry_log_dir(entry),
                         out_dir,

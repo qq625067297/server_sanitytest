@@ -74,18 +74,21 @@ def register(cli):
             ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
             wait_os_timeout=wait_os_timeout, post_wait=post_wait,
         )
+        skipped = ok == "skip"
+        passed = ok is True
         _emit_final_verdict(
             logger,
             "flashfw_main",
-            bool(ok),
+            passed or skipped,
+            skipped=skipped,
             lines=[
                 "host: %s" % host,
-                "flash:         %s" % ("PASSED" if ok else "FAILED"),
+                "flash:         %s" % ("SKIPPED" if skipped else ("PASSED" if passed else "FAILED")),
                 "log: %s" % (get_log_dir(logger) or ""),
             ],
             extras=_collect_fw_version_msgs(get_log_file(logger)),
         )
-        sys.exit(0 if ok else 1)
+        sys.exit(0 if (passed or skipped) else 1)
 
     @cli.command("flashfw_inband_main")
     @flashfw_inband_cli()

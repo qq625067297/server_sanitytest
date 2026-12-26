@@ -21,8 +21,8 @@ def register(cli):
                     skip_init):
         """仅 reboot 压测。
 
-        在 workflow 中串行多个 reboot_main 时：当次 ``WORKFLOW_RUN_DIR/switchinfo_std.json``
-        已存在则自动跳过完整 initialize_host（不扫其它日志目录）。
+        在 workflow 中串行多个 reboot_main 时：只复用当次 ``WORKFLOW_RUN_DIR/switchinfo_std.json``，
+        不再另采基线。没有这份基线则失败。
         """
         import shutil
         from comm.logger import get_log_dir
@@ -117,7 +117,27 @@ def register(cli):
         wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip()
         wf_std = workflow_std_path(wf_dir) if wf_dir else None
         auto_skip = bool(wf_std and os.path.isfile(wf_std))
-        if skip_init is None:
+        in_workflow = bool(wf_dir)
+        if in_workflow:
+            # 基线只在 workflow 的 switchinfo_baseline 生成，后面 reboot 共用，不再另采。
+            if not auto_skip:
+                logger.error(
+                    "workflow baseline missing: %s/%s; reboot will not collect a new one",
+                    wf_dir, WORKFLOW_STD_NAME,
+                )
+                _emit_final_verdict(
+                    logger, "reboot_main", False,
+                    lines=[
+                        "host: %s" % host,
+                        "mode: %s" % mode,
+                        "init: FAILED",
+                        "detail: workflow baseline missing",
+                    ],
+                    exit_code=2,
+                )
+                sys.exit(2)
+            do_skip_init = True
+        elif skip_init is None:
             do_skip_init = auto_skip
         else:
             do_skip_init = bool(skip_init)
@@ -154,6 +174,22 @@ def register(cli):
                     cmd_timeout=max(600, int(cmd_timeout or 120)),
                 )
             except Exception as e:
+                if in_workflow:
+                    logger.error(
+                        "reuse workflow baseline failed: %s; not collecting a new baseline",
+                        e,
+                    )
+                    _emit_final_verdict(
+                        logger, "reboot_main", False,
+                        lines=[
+                            "host: %s" % host,
+                            "mode: %s" % mode,
+                            "init: FAILED",
+                            "detail: %s" % e,
+                        ],
+                        exit_code=2,
+                    )
+                    sys.exit(2)
                 logger.error("light init (reuse workflow std) failed: %s; fallback full initialize_host", e)
                 do_skip_init = False
 
@@ -186,7 +222,9 @@ def register(cli):
                     exit_code=2,
                 )
                 sys.exit(2)
-            publish_switchinfo_std_to_workflow(get_log_dir(logger), wf_dir or None, logger=logger)
+            # 单独跑 reboot 才发布自己采的基线。workflow 内基线已由 baseline 步发布。
+            if not in_workflow:
+                publish_switchinfo_std_to_workflow(get_log_dir(logger), wf_dir or None, logger=logger)
 
         ret = reboottest_main(logger, host, username, password, bmc_ip, bmc_user, bmc_pass, pdu_ip, pdu_ports, count=count, fail_policy=fail_policy, mode=mode,
                         diagtools=tool, uart1=uart1, uart2=uart2, uart3=uart3, uart4=uart4, post_wait=post_wait, wait_timeout=wait_os_timeout, cmd_timeout=cmd_timeout, ssh_timeout=ssh_timeout, crosslink=crosslink, script=script, uart_cmd=uart_cmd, swvendor=switch_vendor,

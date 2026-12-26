@@ -554,6 +554,7 @@ def resolve_uart_map(
         "by_sn": (payload or {}).get("by_sn") or {},
         "by_mep_bdf": (payload or {}).get("by_mep_bdf") or {},
         "inventory": (payload or {}).get("inventory") or [],
+        "candidates": (payload or {}).get("candidates") or [],
         "active_boards": (payload or {}).get("active_boards") or [],
         "probes": [
             {

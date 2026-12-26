@@ -27,6 +27,7 @@ def register(cli):
         """烧录后采集当次 switchinfo 基线（写入日志目录 / WORKFLOW_RUN_DIR）。
 
         workflow 中放在 flash 之后、其它压测之前；后续非 reboot 步会 pre/post 对比。
+        采集后按 port_bdf 改写 switchid，再写入当次目录。
         workflow 内写入 ``WORKFLOW_RUN_DIR/steps/<id>/``；单独跑则本命令当次目录。
         """
         from comm.switchinfo_gate import collect_and_publish_baseline

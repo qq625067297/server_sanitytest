@@ -547,7 +547,154 @@ def _remap_switchinfo_baseline_ids(logger, host, username, password, port_bdf_pa
     return True
 
 
-def collect_switchinfo_baseline(logger, host, username, password, swvendor=None, ignore_mep_driver=None):
+def align_baseline_switchids_after_port_bdf(
+    logger, host, username, password, port_bdf_payload=None,
+):
+    """Rewrite baseline switchid after port_bdf. Used by reboot init and the baseline step.
+
+    Dual-uplink USP ordinals become diagnostics Index. Single-uplink ids stay
+    unchanged. Failure only warns: the caller still keeps the collected baseline.
+    """
+    try:
+        return _remap_switchinfo_baseline_ids(
+            logger, host, username, password, port_bdf_payload,
+        )
+    except Exception as e:
+        logger.warning("[switchinfo] remapping switchid after port_bdf failed: %s", e)
+        return False
+
+
+def baseline_refuse_reason(inband_count, serial_ok_count=0, serial_present=False):
+    """Why this view must not become a baseline. None means the baseline may be kept.
+
+    No in-band switch is SW abnormal. Serial count is not the baseline criterion:
+    environments may have no UART. When serial is present it can show that in-band
+    missed a switch; a short serial count alone does not refuse the baseline.
+    """
+    try:
+        inband_count = int(inband_count)
+        serial_ok_count = int(serial_ok_count or 0)
+    except (TypeError, ValueError):
+        return "in-band switch count unavailable"
+    if inband_count <= 0:
+        return "no in-band switch"
+    if serial_present and serial_ok_count > inband_count:
+        return (
+            "serial sees %s switches but in-band sees %s"
+            % (serial_ok_count, inband_count)
+        )
+    return None
+
+
+def baseline_view_is_normal(inband_count, serial_count=0, serial_present=False):
+    """True when the in-band switch view can be saved as a baseline."""
+    return baseline_refuse_reason(
+        inband_count, serial_count, serial_present=serial_present,
+    ) is None
+
+
+def _live_uart_ok_count(map_detail):
+    payload = (map_detail or {}).get("payload") or {}
+    ports = []
+    for probe in payload.get("probes") or []:
+        port = probe.get("port")
+        if probe.get("ok") and port and port not in ports:
+            ports.append(port)
+    return len(ports)
+
+
+def _serial_present(map_detail):
+    """True when the DUT scan found UART devices, even if devinfo failed."""
+    payload = (map_detail or {}).get("payload") or {}
+    if payload.get("candidates"):
+        return True
+    for probe in payload.get("probes") or []:
+        if probe.get("port"):
+            return True
+    return False
+
+
+def _discard_local_baseline(local_std):
+    if local_std and os.path.isfile(local_std):
+        try:
+            os.remove(local_std)
+        except OSError:
+            pass
+
+
+def require_normal_view_for_baseline(
+    logger, host, username, password, diag_tool_name, local_std=None, cmd_timeout=90,
+):
+    """Refuse baseline only when the switch view is abnormal.
+
+    No UART: keep the in-band baseline. UART present: compare counts; refuse
+    only if serial sees switches that in-band did not.
+    """
+    from .remote_checks import resolve_uart_map
+
+    tool = str(diag_tool_name or diag_tools or "").strip()
+    if not tool:
+        _discard_local_baseline(local_std)
+        raise IterationFailure(
+            "switchinfo_baseline_abnormal", "init",
+            "refuse baseline: diagnostics tool missing, cannot confirm switches",
+            rc=1,
+        )
+    try:
+        rows = collect_switch_inventory(
+            logger, host, username, password, tool,
+            cmd_timeout=cmd_timeout, retries=5, retry_delay=8,
+            require_rows=True, prefer_snapshot=False,
+        )
+    except Exception as e:
+        _discard_local_baseline(local_std)
+        raise IterationFailure(
+            "switchinfo_baseline_abnormal", "init",
+            "refuse baseline: in-band switch abnormal: %s" % e,
+            rc=1,
+        )
+    inband = len(rows or [])
+    serial = 0
+    serial_present = False
+    try:
+        _u0, _u1, _u2, _u3, detail = resolve_uart_map(
+            logger, host, username, password, connect_timeout=30,
+            diag_tool_name=tool, cmd_timeout=40, prefer_snapshot=False,
+        )
+        serial_present = _serial_present(detail)
+        if serial_present and not (detail or {}).get("skipped"):
+            serial = _live_uart_ok_count(detail)
+    except Exception as e:
+        logger.warning(
+            "[switchinfo] serial compare skipped: %s; baseline follows in-band switches",
+            e,
+        )
+        serial_present = False
+    if serial_present:
+        logger.info(
+            "[switchinfo] baseline compare: inband=%s serial=%s",
+            inband, serial,
+        )
+    else:
+        logger.info(
+            "[switchinfo] no serial; baseline uses in-band switches=%s",
+            inband,
+        )
+    reason = baseline_refuse_reason(inband, serial, serial_present=serial_present)
+    if reason:
+        _discard_local_baseline(local_std)
+        raise IterationFailure(
+            "switchinfo_baseline_abnormal", "init",
+            "refuse baseline: %s" % reason,
+            rc=1, detail={"inband": inband, "serial": serial, "serial_present": serial_present},
+        )
+    return inband, serial
+
+
+def collect_switchinfo_baseline(
+    logger, host, username, password, swvendor=None, ignore_mep_driver=None,
+    diag_tool_name=None, require_normal_view=False,
+):
     log_dir = get_log_dir_path(logger)
     local_std = f"{log_dir}/switchinfo_std.json"
     effective_vendor = _resolve_switchinfo_vendor(swvendor)
@@ -612,6 +759,12 @@ def collect_switchinfo_baseline(logger, host, username, password, swvendor=None,
                 "width_fault": width_hits,
                 "error_info": error_info,
             },
+        )
+    # 只约束 switchinfo_baseline 入口。reboot 初始化仍只看 switchinfo，避免改原路径。
+    if require_normal_view:
+        require_normal_view_for_baseline(
+            logger, host, username, password,
+            diag_tool_name or diag_tools, local_std=local_std,
         )
     if not _push_local_switchinfo_baseline(logger, host, username, password, local_std):
         raise IterationFailure(
@@ -728,7 +881,10 @@ def initialize_host(logger, host, username, password, timeout, ssh_timeout, cmd_
             diag_tools = pkg
             globals()["diag_tools"] = pkg
         # switchinfo first: diagnostics --list / port map may auto-bind drivers.
-        collect_switchinfo_baseline(logger, host, username, password, effective_vendor, ignore_mep_driver=effective_ignore_mep)
+        collect_switchinfo_baseline(
+            logger, host, username, password, effective_vendor,
+            ignore_mep_driver=effective_ignore_mep, diag_tool_name=diag_tools,
+        )
         inv_rows = collect_switch_inventory(logger, host, username, password, diag_tools, cmd_timeout=cmd_timeout)
         inv_indices = None
         if inv_rows:
@@ -742,12 +898,9 @@ def initialize_host(logger, host, username, password, timeout, ssh_timeout, cmd_
             switch_indices=inv_indices,
         )
         # 基线若按 USP 序号编号，双上行会变成 2×SW；port_bdf 就绪后改写成 diagnostics Index。
-        try:
-            _remap_switchinfo_baseline_ids(
-                logger, host, username, password, port_bdf_payload,
-            )
-        except Exception as e:
-            logger.warning("[switchinfo] remapping switchid after port_bdf failed: %s", e)
+        align_baseline_switchids_after_port_bdf(
+            logger, host, username, password, port_bdf_payload,
+        )
         logger.info("========== initialize host done ==========")
     except IterationFailure as e:
         # 全文已在抛出处打过；这里只记 code，避免 USP降Gen 等长文连打三遍。

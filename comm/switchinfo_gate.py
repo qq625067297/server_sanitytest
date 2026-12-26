@@ -102,9 +102,15 @@ def collect_and_publish_baseline(
     cmd_timeout: int = 180,
     crosslink=None,
 ) -> str:
-    """Upload support files, collect std into logger dir, publish to WORKFLOW_RUN_DIR."""
+    """Upload support files, collect std, align switchid with port_bdf, then publish.
+
+    Same order as reboot ``initialize_host``: switchinfo first, then port_bdf,
+    then rewrite dual-uplink USP ordinals to diagnostics Index. The shared
+    ``switchinfo_std.json`` is the remapped file.
+    """
     from stress.reboottest.host_inventory import collect_host_inventory
     from stress.reboottest.runner import (
+        align_baseline_switchids_after_port_bdf,
         collect_switchinfo_baseline,
         prepare_host_support_files,
     )
@@ -133,19 +139,14 @@ def collect_and_publish_baseline(
     collect_switchinfo_baseline(
         logger, host, username, password,
         swvendor=switch_vendor, ignore_mep_driver=ignore_mep_driver,
+        diag_tool_name=pkg or tool, require_normal_view=True,
     )
     log_dir = get_log_dir(logger) or ""
     local_std = os.path.join(log_dir, WORKFLOW_STD_NAME) if log_dir else ""
     if not local_std or not os.path.isfile(local_std):
         raise RuntimeError("switchinfo baseline missing after collect: %s" % local_std)
 
-    wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
-    published = publish_switchinfo_std_to_workflow(log_dir, wf_dir, logger=logger)
-    if logger:
-        logger.info(
-            "[switchinfo-gate] baseline ready local=%s published=%s",
-            local_std, published or "(no WORKFLOW_RUN_DIR)",
-        )
+    # switchinfo first; diagnostics --list / port map may auto-bind drivers.
     if pkg:
         try:
             from stress.reboottest.runner import (
@@ -170,11 +171,22 @@ def collect_and_publish_baseline(
             )
             if not port_map and logger:
                 logger.warning("[switchinfo-gate] port↔bdf snapshot missing; later steps may collect it")
+            align_baseline_switchids_after_port_bdf(
+                logger, host, username, password, port_map,
+            )
         except Exception as e:
             if logger:
                 logger.warning("[switchinfo-gate] port↔bdf snapshot skipped: %s", e)
     elif logger:
         logger.warning("[switchinfo-gate] no diagnostics package; skip port↔bdf snapshot")
+
+    wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
+    published = publish_switchinfo_std_to_workflow(log_dir, wf_dir, logger=logger)
+    if logger:
+        logger.info(
+            "[switchinfo-gate] baseline ready local=%s published=%s",
+            local_std, published or "(no WORKFLOW_RUN_DIR)",
+        )
     return published or local_std
 
 
