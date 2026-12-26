@@ -31,6 +31,8 @@ __all__ = [
     "ltssm_confirms_equalization",
     "ltssm_confirms_link_down",
     "ltssm_confirms_l0",
+    "parse_ltssm_current_link",
+    "format_ltssm_stay",
 ]
 
 # 带内 ``diagnostics … ltssm``：STATE0: L0 SPEED: Gen5（旧格式）
@@ -41,6 +43,11 @@ _LTSSM_STATE_RE = re.compile(
 # 串口 ``lt_his``（serial_check 直连，不进 cli）：[11] - L0, GEN5
 _LTSSM_UART_RE = re.compile(
     r"\[\s*[0-9a-fA-F]+\]\s*-\s*([^,\r\n]+),\s*GEN\s*(\d+)",
+    re.IGNORECASE,
+)
+# 串口 lt_his 当前链路：Cur link Status Cap: 0x10010c40 - GEN1 X0
+_LTSSM_CUR_LINK_RE = re.compile(
+    r"Cur\s+link\s+Status(?:\s+Cap)?\s*:\s*(0x[0-9a-fA-F]+)\s*-\s*GEN\s*(\d+)\s*X\s*(\d+)",
     re.IGNORECASE,
 )
 
@@ -69,6 +76,34 @@ def parse_ltssm_states(text: str) -> List[Tuple[int, str, int]]:
 def ltssm_text_has_states(text: str) -> bool:
     """回包是否含可解析状态（带内 STATEx 或串口 [nn]-Name,GENx）。"""
     return bool(parse_ltssm_states(text or ""))
+
+
+def parse_ltssm_current_link(text: str) -> Optional[Tuple[str, int, int]]:
+    """解析 lt_his 当前链路。返回 (raw, gen, width)；没有该行则 None。"""
+    from .switch_serial import normalize_uart_text
+
+    raw = normalize_uart_text(text or "")
+    m = _LTSSM_CUR_LINK_RE.search(raw)
+    if not m:
+        return None
+    return m.group(1).lower(), int(m.group(2)), int(m.group(3))
+
+
+def format_ltssm_stay(text: str) -> str:
+    """失败日志用的停留状态：当前 Gen/Width、最新 LTSSM、前一状态。"""
+    states = parse_ltssm_states(text or "")
+    current, previous = ltssm_current_and_previous(states)
+    link = parse_ltssm_current_link(text or "")
+    parts: List[str] = []
+    if link is not None:
+        parts.append("当前 GEN%s X%s" % (link[1], link[2]))
+    elif current is not None:
+        parts.append("当前 GEN%s" % current[2])
+    if current is not None:
+        parts.append("停留 %s" % current[1])
+    if previous is not None:
+        parts.append("前一状态 %s" % previous[1])
+    return "，".join(parts)
 
 
 def group_ltssm_states(

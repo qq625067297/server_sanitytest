@@ -887,6 +887,9 @@ def main():
                 "测试完成: %s [FAIL] (循环 success=%s，但 %s)",
                 r.mode_name, r.success, err_msg,
             )
+            stay = tester.log_link_stay()
+            if stay:
+                r.errors.append(stay)
             stop_event.set()
             _dump_diag_on_failure([device_bdf])
             report_path = tester.generate_report()
@@ -1209,7 +1212,7 @@ def main():
             except Exception:
                 pass
         try:
-            logger.info("全部测试项目结束：清除 driver_override 钉死")
+            logger.info("全部测试项目结束：清除 driver_override")
             PCIeDevice.clear_all_driver_autobind_blocks(logger)
         except Exception as e:
             try:

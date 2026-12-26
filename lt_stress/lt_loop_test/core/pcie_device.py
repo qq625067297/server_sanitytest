@@ -40,7 +40,7 @@ _NVIDIA_PERF_LOCK = threading.Lock()
 _PCI_DRIVERS_AUTOPROBE_PATH = "/sys/bus/pci/drivers_autoprobe"
 _PCI_DRIVERS_AUTOPROBE_SAVED: Optional[str] = None
 _PCI_DRIVERS_AUTOPROBE_LOCK = threading.Lock()
-# drivers_autoprobe=0 在部分内核/rescan 路径上仍挡不住 nvidia 回绑；用 driver_override 钉死
+# drivers_autoprobe=0 在部分内核/rescan 路径上仍挡不住 nvidia 回绑；用 driver_override 阻止自动绑定
 _PCI_DRIVER_OVERRIDE_BLOCK = "pcie_lt_nobind"
 _PCI_DRIVER_OVERRIDE_BLOCKED: set = set()
 _PCI_DRIVER_OVERRIDE_LOCK = threading.Lock()
@@ -687,7 +687,7 @@ class PCIeDevice:
     def block_driver_autobind(self, bdf: str) -> bool:
         """写 driver_override=pcie_lt_nobind，阻止 nvidia 等自动匹配（比 autoprobe=0 更硬）。
 
-        若当前已绑定，先 unbind 再钉死。MEP 需要 bind 时用 clear_driver_autobind_block。
+        若当前已绑定，先 unbind 再写入 driver_override。MEP 需要 bind 时用 clear_driver_autobind_block。
         """
         target = _normalize_pci_bdf(bdf)
         if not os.path.exists(self._sysfs_path(target)):
@@ -741,10 +741,10 @@ class PCIeDevice:
             except Exception as e:
                 log.warning("结束时清 driver_override 失败: bdf=%s err=%s", bdf, e)
         if blocked:
-            log.info("已清除本场 driver_override 钉死: n=%s", len(blocked))
+            log.info("已清除本场 driver_override: n=%s", len(blocked))
 
     def unbind_suite_endpoint_drivers(self, root_bdfs: List[str]) -> None:
-        """整场开始：卸掉受测树下外设 EP 驱动，并用 driver_override 钉死防 rescan 回绑。
+        """整场开始：卸掉受测树下外设 EP 驱动，并用 driver_override 阻止 rescan 后自动回绑。
 
         整场仍保留 MEP（UART/带内 diagnostics 共用）。MEP 只在 USP SBR / Link Disable
         等单次操作前由 detach_eps_for_bus_reset 临时卸掉，事后 revive。
@@ -1025,7 +1025,7 @@ class PCIeDevice:
                 if cur_drv != "nvme":
                     self.revive_dead_nvme_controller(ep)
                 continue
-            # 非 MEP：卸掉 + driver_override 钉死（防下次 rescan 再绑 nvidia）
+            # 非 MEP：卸掉驱动并写入 driver_override，防止下次 rescan 再绑 nvidia
             if cur_drv:
                 self.logger.info(
                     "驱动保持卸除: bdf=%s 卸掉自动 probe 的 %s",

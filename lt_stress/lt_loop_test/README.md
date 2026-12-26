@@ -40,7 +40,7 @@ USP 相关测试（SBR/D3hot 等）会影响下游 EP；同场混测时已按 DS
 - **并行**：`--parallel`（等价 `-j 0`，全部 device）或 `-j N`
 - **Type2**：并行时全局 `/sys/bus/pci/rescan` 与 port rescan **仍串行加锁**
 - **Type0 SBR / Type3 D3hot**：跟 `-j`。`-j 1` 串行，`-j 0` 全并行。USP Type0 并行时各口先做完脉冲和「rescan 前 EP 不可读」，再共用一次 `pci_rescan`。`pci_rescan` 与 diagnostics 的 LTSSM 查询仍全局加锁
-- **整场驱动策略**：仅当本场 mode **含 Type0/2/3**（SBR / LinkDisable / D3hot）时关 `drivers_autoprobe`、unbind 外设 EP，并用 `driver_override=pcie_lt_nobind` 钉死（整场开头**仍保留 MEP**）。只跑 Type1/4/5/6/7 时**不解绑**外设驱动。结束清 override、恢复 autoprobe
+- **整场驱动策略**：仅当本场 mode **含 Type0/2/3**（SBR / LinkDisable / D3hot）时关 `drivers_autoprobe`、unbind 外设 EP，并用 `driver_override=pcie_lt_nobind` 阻止自动绑定（整场开头**仍保留 MEP**）。只跑 Type1/4/5/6/7 时**不解绑**外设驱动。结束清 override、恢复 autoprobe
 - **UART 与 MEP 共存**：LTSSM 优先串口 `lt_his`，失败可回退带内；平常保留 MEP，失败现场可 dump fwlog
 - **AER CE 提示**：开跑前采宿主机 `aer_dev_correctable` + 串口 `aer all`；每个 Type 测完再采并对比。有新增 CE 只打 WARNING 并写入 `logs/<session>/aer_ce/`，**不作判定**
 - **MEP 临时卸载**：仅在 **USP SBR / Link Disable**（以及同类会断树/断链的操作）**前**卸 MEP 并 sysfs remove，避免复位/断链时仍有 NVMe 数据交互把系统搞挂；操作后再 revive。与是否开 UART 无关

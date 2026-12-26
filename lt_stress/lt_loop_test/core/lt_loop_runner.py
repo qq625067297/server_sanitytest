@@ -162,6 +162,9 @@ class LTLoopTest:
             self.log(pre_mode, "ERROR")
             failed = 1
             errors.append(pre_mode)
+            stay = self.log_link_stay()
+            if stay:
+                errors.append(stay)
         else:
             snap0 = self._snapshot_link(self.device.bdf) if self.device else None
             if snap0:
@@ -195,6 +198,9 @@ class LTLoopTest:
                             failed += 1
                             errors.append(pre_err)
                             self.log(pre_err, "ERROR")
+                            stay = self.log_link_stay()
+                            if stay:
+                                errors.append(stay)
                             break
                         result = self._execute_single_test(mode)
                         if result == TEST_SKIP:
@@ -213,6 +219,9 @@ class LTLoopTest:
                             detail = "单轮返回失败（请向上查找本文件中带 [ERROR] 的具体原因）"
                             errors.append(f"Loop {i}: {detail}")
                             self.log("本轮失败，终止本模式测试: %s" % detail, "ERROR")
+                            stay = self.log_link_stay()
+                            if stay:
+                                errors.append(stay)
                             break
                         post_err = self.check_link_state(
                             "Loop %s 执行后" % i, min_width=baseline_width, timeout_s=10.0,
@@ -222,6 +231,9 @@ class LTLoopTest:
                             failed += 1
                             errors.append(post_err)
                             self.log(post_err, "ERROR")
+                            stay = self.log_link_stay()
+                            if stay:
+                                errors.append(stay)
                             break
                         success += 1
                     except TestAborted as e:
@@ -236,6 +248,9 @@ class LTLoopTest:
                         failed += 1
                         errors.append(f"Loop {i}: {type(e).__name__}: {e}")
                         self.log(f"异常: {type(e).__name__}: {e}", "ERROR")
+                        stay = self.log_link_stay()
+                        if stay:
+                            errors.append(stay)
                         break
 
                     if mode == TestMode.LINK_DISABLE_ENABLE:
@@ -272,6 +287,38 @@ class LTLoopTest:
         self._print_result(result)
         self.results.append(result)
         return result
+
+    def log_link_stay(self) -> str:
+        """失败时记录配置空间和 LTSSM 停留状态。读不到 LTSSM 时仍保留 LnkSta。"""
+        if self.device is None:
+            return ""
+        bdf = self.device.bdf
+        parts: List[str] = []
+        snap = self._snapshot_link(bdf)
+        if snap is None:
+            parts.append("LnkSta DUT=%s 不可读" % bdf)
+        else:
+            spd, width, training, dll_active, raw = snap
+            parts.append(
+                "LnkSta DUT=%s Gen%s x%s trn=%s dll=%s lnk_sta=0x%04x"
+                % (bdf, spd, width, int(training), int(dll_active), raw)
+            )
+        stay = ""
+        spm = getattr(self.device, "_switch_port_map", None)
+        if spm is not None:
+            try:
+                text = spm.dump_ltssm_for_bdf(bdf, logger=None)
+                from .ltssm_parse import format_ltssm_stay
+                stay = format_ltssm_stay(text or "")
+            except Exception as e:
+                self.log("读取链路停留状态失败: %s" % e, "WARN")
+        if stay:
+            parts.append("LTSSM %s" % stay)
+        else:
+            parts.append("LTSSM 未读到停留状态")
+        msg = "链路停留: " + "；".join(parts)
+        self.log(msg, "ERROR")
+        return msg
 
     def _snapshot_link(self, bdf: str) -> Optional[Tuple[int, int, bool, bool, int]]:
         if self.device is None or not self.device.is_config_readable(bdf):
