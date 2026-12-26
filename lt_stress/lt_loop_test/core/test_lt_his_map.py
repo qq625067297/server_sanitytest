@@ -4,15 +4,27 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
+from pathlib import Path
 
-from .switch_serial import (
+_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_ROOT / "tests"))
+
+from core_path import ensure_project_root  # noqa: E402
+
+ensure_project_root()
+
+from lt_stress.lt_loop_test.core.switch_serial import (  # noqa: E402
     annotate_lt_his_fields,
     infer_lt_his_modulus,
     lt_his_cmd,
     resolve_lt_his,
 )
-from .switch_diag import ltssm_confirms_l1, parse_ltssm_states
+from lt_stress.lt_loop_test.core.switch_diag import (  # noqa: E402
+    ltssm_confirms_l1,
+    parse_ltssm_states,
+)
 
 
 # 图一：站间距约 4

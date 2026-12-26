@@ -7,9 +7,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "flash_fw"))
 
-from flashfw_main import (  # noqa: E402
+from flash_fw.flashfw_main import (  # noqa: E402
     _build_auto_uart_pairs,
     _check_flash_switch_counts,
     _live_serial_ports,

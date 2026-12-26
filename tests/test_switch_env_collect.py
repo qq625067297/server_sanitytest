@@ -8,11 +8,14 @@ import threading
 import unittest
 from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "lt_stress", "multi_stress"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.temp_monitor import TempMonitor  # noqa: E402
-from core.utils import (  # noqa: E402
+from core_path import ensure_project_root  # noqa: E402
+
+ensure_project_root()
+
+from lt_stress.multi_stress.core.temp_monitor import TempMonitor  # noqa: E402
+from lt_stress.multi_stress.core.utils import (  # noqa: E402
     clock_drop_messages,
     parse_gpu_temp_csv,
     parse_switch_clocks,
