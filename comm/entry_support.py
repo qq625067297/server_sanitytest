@@ -13,6 +13,35 @@ from comm.paths import get_logs_dir
 LOGS_ROOT = get_logs_dir()
 
 
+def failure_reason(log_dir, rc, fallback=""):
+    """从当次日志里取出最后一条失败原因。找不到时退回 fallback 或退出码。"""
+    markers = ("没有发现", "未找到", "失败", "ERROR", "Error", "error:")
+    found = ""
+    if log_dir and os.path.isdir(log_dir):
+        names = []
+        for root, _dirs, files in os.walk(log_dir):
+            for name in files:
+                if name.endswith((".log", ".txt")):
+                    names.append(os.path.join(root, name))
+        for path in sorted(names):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.readlines()
+            except OSError:
+                continue
+            for line in lines:
+                text = line.strip()
+                if " - " in text:
+                    text = text.rsplit(" - ", 1)[-1].strip()
+                if text and any(mark in text for mark in markers):
+                    found = text
+    if found:
+        return found
+    if fallback:
+        return fallback
+    return "退出码 %s，详见当次日志" % rc
+
+
 def _ensure_host(host, username, password):
     try:
         require_host_credentials(host, username, password)

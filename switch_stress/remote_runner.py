@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -30,6 +31,7 @@ _COMM_UPLOAD = (
     ("comm/crosslink_fun.py", "comm/crosslink_fun.py"),
     ("comm/tool_resolve.py", "comm/tool_resolve.py"),
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
+    ("comm/probe.py", "comm/probe.py"),
 )
 
 
@@ -140,7 +142,20 @@ def run_local(extra_argv, logger=None):
     cmd = ["/bin/bash", script] + list(extra_argv or [])
     if logger:
         logger.info("switch_stress local cmd: %s", " ".join(cmd))
-    return int(subprocess.run(cmd, cwd=HERE, check=False).returncode)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.path.abspath(os.path.join(HERE, ".."))
+    proc = subprocess.Popen(
+        cmd, cwd=HERE, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        universal_newlines=True,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        if logger:
+            logger.info("%s", line.rstrip())
+        else:
+            sys.stdout.write(line)
+    return int(proc.wait())
 
 
 def run_remote(

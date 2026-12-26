@@ -52,6 +52,7 @@ def run_remote(logger, host, username, password, remote_dir,
 约定：
 
 - **远端 cwd** 固定为 `remote_dir`；产物写在 `remote_dir/logs/<run_id>/`（或等价），再 **tar 拉到 `pull_to`**（调用方传入的当次日志目录）。
+- 上传、建目录用 `comm.remote_run.upload_bundle`；拉回当次日志用 `pull_tar`。不要再为每个新功能重写一套 ssh/scp。
 - 使用现有 `sshpass` + `ssh/scp` 即可（可抄 `gpu_perf/remote_runner.py` / `net_perf/remote_runner.py`）。
 - 判定：脚本 exit code；若有 `summary.json`，再解析 `pass` / `FAIL` 行（可选）。
 - **不要**去扫 `artifacts/logs` 历史目录；只认本次 `pull_to`。
@@ -146,7 +147,7 @@ Entry("net_perf_main", "net_perf", (
 | 步骤 | 粗估 |
 |------|------|
 | 拷贝源码 + `__init__.py` | 10–20 min |
-| `remote_runner`（上传/执行/拉取） | 1–2 h |
+| `remote_runner`（调用 `upload_bundle` / `pull_tar`） | 30–60 min |
 | CLI + `entry_registry.ENTRIES` 一行 | 30–60 min |
 | workflow 一步 + 自测 | 30–60 min |
 | **合计** | **约半天**（脚本已是 DUT 可跑、仅需包装时） |

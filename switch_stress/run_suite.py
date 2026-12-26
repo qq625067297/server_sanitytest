@@ -1877,6 +1877,20 @@ def capture_start(ctx):
     ctx.write("nccl=%s" % ctx.nccl)
     ctx.write("nvbandwidth=%s" % ctx.nvb)
     ctx.write("NCCL_P2P_LEVEL=SYS")
+    topo = load_topo(ctx) if shutil.which("nvidia-smi") else None
+    inventory = {
+        "nccl_home": ctx.nccl or "",
+        "nvbandwidth": ctx.nvb or "",
+        "pattern": ctx.pattern or "",
+        "groups": [] if topo is None else topo.groups,
+        "cross": "" if topo is None else topo.cross,
+        "numa": {} if topo is None else topo.numa,
+    }
+    inv_path = os.path.join(ctx.logdir, "inventory.json")
+    with open(inv_path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(inventory, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    ctx.write("inventory=%s" % inv_path)
     execute(ctx, ["uname", "-a"], 15)
     if shutil.which("nvidia-smi"):
         execute(ctx, ["nvidia-smi", "--query-gpu=index,name,driver_version,pci.bus_id", "--format=csv"], 30)

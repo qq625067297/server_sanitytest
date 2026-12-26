@@ -19,6 +19,37 @@ import json
 import os
 import re
 import shlex
+import sys
+
+
+def _ensure_comm_importable():
+    """Put the project ``comm`` package ahead of a same-named site package.
+
+    ``crosslink_tokens`` imports ``comm.crosslink_fun``. The suite may be
+    started from ``gpu_perf/`` or from a flat DUT directory that carries the
+    uploaded ``comm`` package. Jupyter also installs a package named ``comm``.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    chosen = ""
+    for root in (here, os.path.dirname(here)):
+        if os.path.isfile(os.path.join(root, "comm", "crosslink_fun.py")):
+            chosen = root
+            break
+    if not chosen:
+        return
+    if chosen in sys.path:
+        sys.path.remove(chosen)
+    sys.path.insert(0, chosen)
+    loaded = sys.modules.get("comm")
+    loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
+    expected = os.path.abspath(os.path.join(chosen, "comm"))
+    if loaded is not None and os.path.dirname(loaded_file) != expected:
+        for name in list(sys.modules):
+            if name == "comm" or name.startswith("comm."):
+                del sys.modules[name]
+
+
+_ensure_comm_importable()
 
 __all__ = [
     "ANSI",
@@ -237,47 +268,18 @@ def parse_gpus(text):
 
 
 def parse_topo(text):
-    rows = []
-    for line in strip_ansi(text).splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not re.fullmatch(r"GPU\d+", parts[0]):
-            continue
-        if parts[1] not in ("X", "PIX", "PXB", "PHB", "NODE", "SYS") and not parts[1].startswith("NV"):
-            continue
-        rows.append(parts)
-    if not rows:
+    """``nvidia-smi topo -m`` → 同挂一个 PCIe switch 的 GPU 组。
+
+    矩阵解析在 ``comm.probe``。这里只保留本套件的输出：组内升序，只留至少
+    2 张卡的组；没有 GPU 行时返回 ``None``。
+    """
+    from comm.probe import topo_components, topo_rows
+
+    parsed = topo_rows(text)
+    if parsed is None:
         return None
-    n = len(rows)
-    ids = []
-    conns = []
-    for parts in rows:
-        if len(parts) < 1 + n:
-            return None
-        ids.append(int(parts[0][3:]))
-        conns.append(parts[1:1 + n])
-    parent = {g: g for g in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for a in range(n):
-        for b in range(n):
-            if conns[a][b] == "PIX":
-                union(ids[a], ids[b])
-    comp = {}
-    for g in ids:
-        comp.setdefault(find(g), []).append(g)
-    groups = [sorted(v) for v in comp.values() if len(v) >= 2]
-    groups.sort(key=lambda g: g[0])
-    return groups
+    ids, conns, _tails = parsed
+    return [group for group in topo_components(ids, conns) if len(group) >= 2]
 
 
 def apply_group_override(groups):

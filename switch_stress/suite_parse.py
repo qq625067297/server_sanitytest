@@ -16,6 +16,32 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+
+
+def _ensure_comm_importable():
+    """让套件目录启动和 DUT 扁平目录都能导入工程 ``comm``。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    chosen = ""
+    for root in (here, os.path.dirname(here)):
+        if os.path.isfile(os.path.join(root, "comm", "probe.py")):
+            chosen = root
+            break
+    if not chosen:
+        return
+    if chosen in sys.path:
+        sys.path.remove(chosen)
+    sys.path.insert(0, chosen)
+    loaded = sys.modules.get("comm")
+    loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
+    expected = os.path.abspath(os.path.join(chosen, "comm"))
+    if loaded is not None and os.path.dirname(loaded_file) != expected:
+        for name in list(sys.modules):
+            if name == "comm" or name.startswith("comm."):
+                del sys.modules[name]
+
+
+_ensure_comm_importable()
 
 __all__ = [
     "THRESHOLDS",
@@ -327,50 +353,22 @@ def sw_name(index):
 
 
 def parse_topo(text):
-    rows = []
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not re.fullmatch(r"GPU\d+", parts[0]):
-            continue
-        if not CONN_RE.match(parts[1]):
-            continue
-        rows.append(parts)
-    if not rows:
+    """``nvidia-smi topo -m`` → ``Topo``。
+
+    矩阵解析在 ``comm.probe``。这里保留本套件判定：PIX 分组，多组不是 2 组
+    时按 NUMA 再分，cross 取两组之间出现最多的互连标记。
+    """
+    from comm.probe import topo_components, topo_rows
+
+    parsed = topo_rows(text)
+    if parsed is None:
         return None
-    n = len(rows)
-    ids = []
-    conns = []
+    ids, conns, tails = parsed
     numa = {}
-    for parts in rows:
-        gid = int(parts[0][3:])
-        if len(parts) < 1 + n:
-            return None
-        ids.append(gid)
-        conns.append(parts[1 : 1 + n])
-        rest = parts[1 + n :]
+    for index, gid in enumerate(ids):
+        rest = tails[index]
         numa[gid] = rest[1] if len(rest) > 1 else ""
-    parent = {g: g for g in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for a in range(n):
-        for b in range(n):
-            if conns[a][b] == "PIX":
-                union(ids[a], ids[b])
-    comp = {}
-    for g in ids:
-        comp.setdefault(find(g), []).append(g)
-    groups = [sorted(v) for v in comp.values()]
-    groups.sort(key=lambda g: g[0])
+    groups = topo_components(ids, conns)
     multi = [g for g in groups if len(g) >= 2]
     if len(multi) != 2:
         by_numa = {}

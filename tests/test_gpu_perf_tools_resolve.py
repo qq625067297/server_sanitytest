@@ -2,6 +2,7 @@
 """gpu_perf tools.json: short names stay short; resolve fills abs at runtime."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,71 @@ class GpuPerfToolsResolveTest(unittest.TestCase):
             # File keeps portable short name, not absolute path
             self.assertEqual(saved["nvbandwidth"], "nvbandwidth")
             self.assertEqual(amb, [])
+
+    def test_load_tools_from_suite_directory(self):
+        """Starting inside gpu_perf/ must still import the project comm package."""
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        script = (
+            "import tool_discovery as t\n"
+            "cfg, _path = t.load_tools('tools.json')\n"
+            "import comm\n"
+            "print(cfg['nccl_home'])\n"
+            "print(comm.__file__)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=os.path.join(ROOT, "gpu_perf"),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [line for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(lines[0], "nccl_home")
+        self.assertEqual(
+            os.path.realpath(lines[1]),
+            os.path.realpath(os.path.join(ROOT, "comm", "__init__.py")),
+        )
+
+    def test_load_tools_from_flat_dut_directory(self):
+        """Uploaded layout keeps comm beside the suite files."""
+        import shutil
+
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        with tempfile.TemporaryDirectory() as td:
+            shutil.copy2(os.path.join(ROOT, "gpu_perf", "tool_discovery.py"), td)
+            shutil.copy2(os.path.join(ROOT, "gpu_perf", "tools.json"), td)
+            os.makedirs(os.path.join(td, "comm"))
+            shutil.copy2(os.path.join(ROOT, "comm", "__init__.py"), os.path.join(td, "comm"))
+            shutil.copy2(
+                os.path.join(ROOT, "comm", "crosslink_fun.py"),
+                os.path.join(td, "comm"),
+            )
+            script = (
+                "import tool_discovery as t\n"
+                "cfg, _path = t.load_tools('tools.json')\n"
+                "import comm\n"
+                "print('crosslink=' + cfg['crosslink_json'])\n"
+                "print(comm.__file__)\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=td,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [line for line in proc.stdout.splitlines() if line.strip()]
+            self.assertEqual(lines[0], "crosslink=")
+            self.assertEqual(
+                os.path.realpath(lines[1]),
+                os.path.realpath(os.path.join(td, "comm", "__init__.py")),
+            )
 
 
 if __name__ == "__main__":

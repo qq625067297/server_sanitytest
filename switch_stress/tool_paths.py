@@ -27,6 +27,31 @@ __all__ = [
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
+def _ensure_comm_importable():
+    """工具查找要导入 ``comm.tool_resolve``，路径规则与套件解析相同。"""
+    here = ROOT
+    chosen = ""
+    for root in (here, os.path.dirname(here)):
+        if os.path.isfile(os.path.join(root, "comm", "tool_resolve.py")):
+            chosen = root
+            break
+    if not chosen:
+        return
+    if chosen in sys.path:
+        sys.path.remove(chosen)
+    sys.path.insert(0, chosen)
+    loaded = sys.modules.get("comm")
+    loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
+    expected = os.path.abspath(os.path.join(chosen, "comm"))
+    if loaded is not None and os.path.dirname(loaded_file) != expected:
+        for name in list(sys.modules):
+            if name == "comm" or name.startswith("comm."):
+                del sys.modules[name]
+
+
+_ensure_comm_importable()
+
+
 def child_env(extra=None):
     env = os.environ.copy()
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -61,12 +86,15 @@ def find_nccl():
         for cand in cands:
             if _nccl_home_ok(cand):
                 return os.path.abspath(cand)
-    # Prefer unified resolve (basename walk) when available.
+    # 短名解析与工程其它入口同一套规则；歧义时不改走目录扫描里的第一份。
     try:
-        from comm.tool_resolve import expand_tool_field
+        from comm.tool_resolve import ToolResolveError, expand_tool_field
         resolved = expand_tool_field("nccl_home", prefer="path")
         if _nccl_home_ok(resolved):
             return os.path.abspath(resolved)
+    except ToolResolveError as ex:
+        if "ambiguous" in str(ex).lower():
+            return ""
     except Exception:
         pass
     patterns = (
@@ -109,10 +137,13 @@ def find_nccl():
 def find_nvb():
     env = (os.environ.get("NVBANDWIDTH") or "").strip()
     try:
-        from comm.tool_resolve import expand_tool_field
+        from comm.tool_resolve import ToolResolveError, expand_tool_field
         resolved = expand_tool_field("nvbandwidth", prefer="binary")
         if resolved and os.path.isfile(resolved) and os.access(resolved, os.X_OK):
             return os.path.abspath(resolved)
+    except ToolResolveError as ex:
+        if "ambiguous" in str(ex).lower():
+            return ""
     except Exception:
         pass
     cands = [

@@ -43,6 +43,8 @@ _COMM_UPLOAD = (
     ("comm/__init__.py", "comm/__init__.py"),
     ("comm/crosslink_fun.py", "comm/crosslink_fun.py"),
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
+    ("comm/probe.py", "comm/probe.py"),
+    ("comm/tool_resolve.py", "comm/tool_resolve.py"),
 )
 
 
@@ -125,7 +127,7 @@ def load_fail_lines(summary_path, limit=30):
     return bool(passed), fails
 
 
-def run_local(extra_argv, logger=None, diag_home=None):
+def run_local(extra_argv, logger=None, diag_home=None, log_dir=None):
     """Run gpu_perf on this host (must be GPU machine)."""
     tools = os.path.join(HERE, "tools.json")
     cfg = tools
@@ -143,8 +145,22 @@ def run_local(extra_argv, logger=None, diag_home=None):
         logger.info("gpu_perf local cmd: %s", " ".join(cmd))
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONPATH"] = os.path.abspath(os.path.join(HERE, ".."))
+    if log_dir:
+        env["GPU_PERF_LOG_DIR"] = log_dir
     try:
-        return int(subprocess.run(cmd, cwd=HERE, env=env, check=False).returncode)
+        proc = subprocess.Popen(
+            cmd, cwd=HERE, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if logger:
+                logger.info("%s", line.rstrip())
+            else:
+                sys.stdout.write(line)
+        return int(proc.wait())
     finally:
         if td:
             shutil.rmtree(td, ignore_errors=True)

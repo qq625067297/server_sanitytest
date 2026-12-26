@@ -41,15 +41,15 @@ from comm.logger import get_log_dir
 )
 @click.pass_context
 def cli(ctx, job):
-    """flashfw / reboot / lane_margin / gpu_perf / lt_stress / run.
+    """整机测试入口。
 
-    Shared CLI options live in comm/cli_options.py.
-    One job YAML for all entries; pick entry on the CLI:
-    ``sanitytest.py run --job FILE --entry reboot_main`` or
-    ``sanitytest.py --job FILE flashfw_main``.
+    单台机器直接跑：
+      sanitytest.py gpu_perf_main HOST USER PASS --quick
+      sanitytest.py switch_stress_main --list
 
-    工程级串行（YAML ``workflow.steps``）::
-    ``sanitytest.py run --job comm/config/workflow.example.yaml``
+    平台或整条流水线：
+      sanitytest.py run --job FILE --entry gpu_perf_main
+      sanitytest.py run --job comm/config/workflow.example.yaml
     """
     ctx.ensure_object(dict)
     path = job or os.environ.get("REBOOT_JOB_CONFIG")

@@ -492,6 +492,7 @@ class Runner(object):
         self.note("NCCL 环境 %s" % (shown or "不额外设置"))
         if "NCCL_P2P_LEVEL" not in self.nccl_env:
             self.note("fabric 场景另加 NCCL_P2P_LEVEL=SYS，否则不走 fabric")
+        self.write_inventory()
 
     def discover_enflame(self):
         code, out = self.sh(["efsmi"], 40)
@@ -522,6 +523,25 @@ class Runner(object):
         self.note("PCIe MaxPayload %s" % (self.mps or "未知"))
         self.note_tool("diagnostics", "diag_home", self.diag)
         self.note("明细日志 %s" % self.detail_dir)
+        self.write_inventory()
+
+    def write_inventory(self):
+        """把本次认出的 GPU、分组和工具路径写入当次日志，不参与判定。"""
+        payload = {
+            "vendor": getattr(self.args, "vendor", ""),
+            "gpus": list(self.gpus or []),
+            "groups": self.groups or [],
+            "mps": self.mps or "",
+            "nccl_home": self.nccl or "",
+            "nvbandwidth": self.nvb or "",
+            "p2p": self.p2p or "",
+            "diag_home": self.diag or "",
+        }
+        path = os.path.join(self.logdir, "inventory.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        self.note("现场信息 %s" % path)
 
     def scenario_gpus(self, key):
         if key == "sw4":

@@ -73,16 +73,13 @@ def job_option():
     )
 
 
-def crosslink_option():
+def crosslink_option(when_omitted="不写则本入口不配置 fabric"):
     """各入口共用的 fabric 配置，只认 ``--crosslink`` / YAML ``crosslink``。"""
     from comm.crosslink_fun import crosslink_help
 
     return click.option(
         "--crosslink", default=None, type=str,
-        help=crosslink_help(
-            "不写：FUN_023 / mixed_stress 等同 auto；reboot / switch_stress / gpu_perf / multi_stress 不配 fabric。"
-            "写 auto：开跑前 cs get 自动 cs set；lt_stress 入口会注入套件透传"
-        ),
+        help=crosslink_help(when_omitted),
     )
 
 
@@ -201,7 +198,7 @@ def reboot_core_options(include_mode=True, include_fail_policy=True, count_help=
             "--script", default=None, type=str,
             help="DUT 上执行的命令（可带参数）。首个程序路径不存在时按 basename 自动检索并复用参数",
         ),
-        crosslink_option(),
+        crosslink_option("不写则本步不配置 fabric。写 auto 则开跑前自动选口并 cs set"),
         click.option(
             "--lane-margin/--no-lane-margin", default=False, show_default=True,
             help="每轮 reboot 起来后收集 PCIe lane margin（comm/lane_margin_test.py；默认关闭；失败只告警）",
@@ -402,7 +399,7 @@ def gpu_perf_cli():
         ),
         click.option(
             "--crosslink", default=None,
-            help='fabric：auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"',
+            help='不写则本入口不配置 fabric。可写 auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"',
         ),
         click.option(
             "--pcie-theory-pct", type=float, default=65.0, show_default=True,
@@ -443,7 +440,7 @@ def switch_stress_cli():
         click.option("--stress", type=int, default=0, show_default=True, help="加长并发压测秒数"),
         click.option("--soak", type=int, default=0, show_default=True, help="TC-P0-08 压测秒数"),
         click.option("--bytes", "bytes_size", default="256M", show_default=True, help="P2P 拷贝大小"),
-        crosslink_option(),
+        crosslink_option("不写则本入口不配置 fabric。写 auto 则开跑前自动选口并 cs set"),
         click.option(
             "--no-fabric", is_flag=True, default=False,
             help="无 fabric：不调 diagnostics，TC-P0-05 不按同 Switch 比例判失败",
@@ -534,7 +531,9 @@ def lt_stress_cli():
             "--remote-dir", default="/home/lt_stress", show_default=True,
             help="远端部署根目录",
         ),
-        crosslink_option(),
+        crosslink_option(
+            "不写则不向套件注入。mixed_stress 和 multi_stress 需要 fabric 时再写 auto、json 或六个整数"
+        ),
         click.option(
             "--companion", default="auto", show_default=True,
             type=click.Choice(["auto", "require"]),

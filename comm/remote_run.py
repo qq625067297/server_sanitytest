@@ -162,6 +162,38 @@ def pipe_transfer(source_cmd, sink_cmd, timeout):
             raise
 
 
+def upload_bundle(host, user, password, local_dir, remote_dir, names, extra_files=()):
+    """Upload a flat suite directory to the DUT.
+
+    ``names`` are files beside the suite. ``extra_files`` is a sequence of
+    ``(project_relative_src, remote_relative_dst)`` for shared ``comm`` modules.
+    Missing required files raise ``RuntimeError``.
+    """
+    ssh = ssh_base(host, user, password)
+    control_command(
+        ssh + ["mkdir -p %s" % shlex.quote(remote_dir)],
+        label="创建远端目录", check=False,
+    )
+    for name in names:
+        src = os.path.join(local_dir, name)
+        if not os.path.isfile(src):
+            raise RuntimeError("missing %s for remote upload" % src)
+        scp(host, user, password, src, "%s/%s" % (remote_dir, name))
+    project_root = os.path.abspath(os.path.join(local_dir, ".."))
+    for rel_src, rel_dst in extra_files:
+        src = os.path.join(project_root, rel_src)
+        if not os.path.isfile(src):
+            raise RuntimeError("missing %s for remote upload" % src)
+        parent = os.path.dirname(rel_dst)
+        if parent:
+            control_command(
+                ssh + ["mkdir -p %s" % shlex.quote("%s/%s" % (remote_dir, parent))],
+                label="创建远端依赖目录", check=False,
+            )
+        scp(host, user, password, src, "%s/%s" % (remote_dir, rel_dst))
+    return ssh
+
+
 def pull_tar(ssh, remote_path, dest, timeout=300, *, on_issue=None):
     """Stream ``tar -C remote_path -cf - .`` over ssh and extract into ``dest``.
 

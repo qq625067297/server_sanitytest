@@ -49,6 +49,35 @@ __all__ = [
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
 
+
+def _ensure_comm_importable():
+    """Put the project ``comm`` package ahead of a same-named site package.
+
+    ``run_gpu_perf.py`` is started from the ``gpu_perf`` directory, so the repo
+    root is otherwise absent from ``sys.path``. On the DUT the uploaded ``comm``
+    sits beside this file. Jupyter also installs a package named ``comm``.
+    """
+    chosen = ""
+    for root in (ROOT, PROJECT_ROOT):
+        if os.path.isfile(os.path.join(root, "comm", "crosslink_fun.py")):
+            chosen = root
+            break
+    if not chosen:
+        return
+    if chosen in sys.path:
+        sys.path.remove(chosen)
+    sys.path.insert(0, chosen)
+    loaded = sys.modules.get("comm")
+    loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
+    expected = os.path.abspath(os.path.join(chosen, "comm"))
+    if loaded is not None and os.path.dirname(loaded_file) != expected:
+        for name in list(sys.modules):
+            if name == "comm" or name.startswith("comm."):
+                del sys.modules[name]
+
+
+_ensure_comm_importable()
+
 PATH_KEYS = ("nccl_home", "nvbandwidth", "p2p_test", "diag_home", "crosslink_json")
 
 NCCL_TESTS = [

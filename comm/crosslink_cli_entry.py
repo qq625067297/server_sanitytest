@@ -17,7 +17,7 @@ def register(cli):
         "--tool", default=_diag_default, show_default="lab_config.diagnostics_tools",
         help="diagnostics 包名/zip/DUT 路径",
     )
-    @crosslink_option()
+    @crosslink_option("不写则按 auto 自动选口")
     @click.option("--cycles", default=2, type=int, show_default=True, help="set/clear 往返次数")
     @click.option("--expect-speed", default="Gen5", show_default=True, help="F-USP/F-DSP 协商速率，如 Gen5")
     @click.option("--expect-width", default="x16", show_default=True, help="F-USP/F-DSP 协商宽度，如 x16")

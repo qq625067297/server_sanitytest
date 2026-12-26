@@ -5,7 +5,7 @@ import sys
 import click
 
 from comm.cli_options import switch_stress_cli
-from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _prepare_tool
+from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _prepare_tool, failure_reason
 from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 
 
@@ -120,7 +120,9 @@ def register(cli):
             extras.append("failures (%s):" % len(fail_lines))
             extras.extend(fail_lines[:20])
         elif rc != 0:
-            extras.append("failures: (no RESULT.txt detail; rc=%s)" % rc)
+            log_dir = get_log_dir(logger) or suite_local
+            extras.append("原因: %s" % failure_reason(pulled or suite_local or log_dir, rc))
+            extras.append("日志: %s" % log_dir)
         if result_path:
             extras.append("result: %s" % result_path)
 

@@ -8,18 +8,19 @@
 #
 # 顶层 dut/bmc/pdu/tool/timings 为各步共用；steps 内可覆盖或写 extra 透传。
 
+# 执行前改成目标机器。示例值不能直接用于实验室。
 dut:
-  host: 192.168.10.175
-  username: root
-  password: "1"
+  host: example.invalid
+  username: example_user
+  password: "example_only"
 
 bmc:
-  ip: 192.168.10.176
-  user: admin
-  pass: admin
+  ip: example.invalid
+  user: example_user
+  pass: example_only
 
 pdu:
-  ip: 192.168.10.200
+  ip: example.invalid
   ports: "1,2"
 
 timings:

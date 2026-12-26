@@ -5,7 +5,7 @@ import sys
 import click
 
 from comm.cli_options import gpu_perf_cli
-from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _prepare_tool
+from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _prepare_tool, failure_reason
 from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
 
 def register(cli):
@@ -48,7 +48,7 @@ def register(cli):
             ):
                 diag_home = os.path.dirname(str(tool_name).rstrip("/"))
             logger.info("gpu_perf_main local diag_home=%s", diag_home)
-            rc = run_local(extra, logger=logger, diag_home=diag_home or None)
+            rc = run_local(extra, logger=logger, diag_home=diag_home or None, log_dir=pull_to)
             host_disp = "local"
         else:
             _ensure_host(host, username, password)
@@ -87,7 +87,9 @@ def register(cli):
             extras.append("failures (%s):" % len(fail_lines))
             extras.extend(fail_lines)
         elif rc != 0:
-            extras.append("failures: (no summary.json checks; rc=%s)" % rc)
+            log_dir = pulled or get_log_dir(logger) or pull_to
+            extras.append("原因: %s" % failure_reason(log_dir, rc))
+            extras.append("日志: %s" % log_dir)
         if summary:
             extras.append("summary: %s" % summary)
 

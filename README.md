@@ -3,6 +3,29 @@
 整机测试组（Server Sanity）自动化工程：固件烧录、reboot 压测、GPU/网卡性能、LT/mixed 压测与 workflow 编排。  
 （原目录名 `reboot_new_20260724`；入口仍为 `sanitytest.py`。）
 
+## 第一次使用
+
+推荐入口只有 `sanitytest.py`。先改自己的机器信息，再按下面三条之一执行。
+
+1. 先看有哪些用例，不连机器：
+   ```bash
+   python3 sanitytest.py switch_stress_main --list
+   python3 sanitytest.py gpu_perf_main --help
+   ```
+2. 在一台机器上短测：
+   ```bash
+   python3 sanitytest.py gpu_perf_main HOST USER PASS --quick
+   python3 sanitytest.py switch_stress_main HOST USER PASS --priority P0
+   ```
+   人就在 GPU 机器上时，把 `HOST USER PASS` 换成 `--local`。
+3. 跑整条发布线：先把 `comm/config/workflow.example.yaml` 里的地址和口令改成目标机器，再执行：
+   ```bash
+   python3 sanitytest.py run --job comm/config/workflow.example.yaml --list-steps
+   python3 sanitytest.py run --job comm/config/workflow.example.yaml
+   ```
+
+平台或脚本调用可以用 `sanitytest.py run --job FILE --entry <入口>`。`scripts/run_*.sh` 只是上述命令的包装。结果和失败原因在当次 `artifacts/logs/` 目录，结束时的 `FINAL RESULT` 会写出这个路径。
+
 ## 目录约定
 
 - `comm/`：通用通信与基础设施
