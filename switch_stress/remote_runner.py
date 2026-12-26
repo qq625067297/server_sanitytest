@@ -24,12 +24,13 @@ UPLOAD_NAMES = (
     "测试用例.md",
 )
 
-# DUT 上 run_suite.py 会 import comm.*（crosslink / tool_resolve / cpu governor）
+# DUT 上 run_suite.py 会 import comm.*（crosslink / tool_resolve / cpu governor / probe）
 _COMM_UPLOAD = (
     ("comm/__init__.py", "comm/__init__.py"),
     ("comm/crosslink_fun.py", "comm/crosslink_fun.py"),
     ("comm/tool_resolve.py", "comm/tool_resolve.py"),
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
+    ("comm/probe.py", "comm/probe.py"),
 )
 
 

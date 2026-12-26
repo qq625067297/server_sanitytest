@@ -327,50 +327,22 @@ def sw_name(index):
 
 
 def parse_topo(text):
-    rows = []
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not re.fullmatch(r"GPU\d+", parts[0]):
-            continue
-        if not CONN_RE.match(parts[1]):
-            continue
-        rows.append(parts)
-    if not rows:
+    """``nvidia-smi topo -m`` → ``Topo``（groups / numa / cross）。
+
+    解析统一放在 ``comm.probe``；此处保留既有语义：PIX 分组，多组不等于
+    2 时按 NUMA 兜底，cross 取两组间最多的互连标记。
+    """
+    from comm.probe import topo_components, topo_rows
+
+    parsed = topo_rows(text)
+    if parsed is None:
         return None
-    n = len(rows)
-    ids = []
-    conns = []
+    ids, conns, tails = parsed
     numa = {}
-    for parts in rows:
-        gid = int(parts[0][3:])
-        if len(parts) < 1 + n:
-            return None
-        ids.append(gid)
-        conns.append(parts[1 : 1 + n])
-        rest = parts[1 + n :]
+    for index, gid in enumerate(ids):
+        rest = tails[index]
         numa[gid] = rest[1] if len(rest) > 1 else ""
-    parent = {g: g for g in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for a in range(n):
-        for b in range(n):
-            if conns[a][b] == "PIX":
-                union(ids[a], ids[b])
-    comp = {}
-    for g in ids:
-        comp.setdefault(find(g), []).append(g)
-    groups = [sorted(v) for v in comp.values()]
-    groups.sort(key=lambda g: g[0])
+    groups = topo_components(ids, conns)
     multi = [g for g in groups if len(g) >= 2]
     if len(multi) != 2:
         by_numa = {}

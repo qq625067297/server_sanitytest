@@ -237,47 +237,18 @@ def parse_gpus(text):
 
 
 def parse_topo(text):
-    rows = []
-    for line in strip_ansi(text).splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not re.fullmatch(r"GPU\d+", parts[0]):
-            continue
-        if parts[1] not in ("X", "PIX", "PXB", "PHB", "NODE", "SYS") and not parts[1].startswith("NV"):
-            continue
-        rows.append(parts)
-    if not rows:
+    """``nvidia-smi topo -m`` → 同挂一个 PCIe switch（PIX）的 GPU 组。
+
+    解析统一放在 ``comm.probe``；此处只保留既有输出形状（组内升序、
+    只留 ≥2 张卡的分组、无 GPU 行返回 None）。
+    """
+    from comm.probe import topo_components, topo_rows
+
+    parsed = topo_rows(text)
+    if parsed is None:
         return None
-    n = len(rows)
-    ids = []
-    conns = []
-    for parts in rows:
-        if len(parts) < 1 + n:
-            return None
-        ids.append(int(parts[0][3:]))
-        conns.append(parts[1:1 + n])
-    parent = {g: g for g in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for a in range(n):
-        for b in range(n):
-            if conns[a][b] == "PIX":
-                union(ids[a], ids[b])
-    comp = {}
-    for g in ids:
-        comp.setdefault(find(g), []).append(g)
-    groups = [sorted(v) for v in comp.values() if len(v) >= 2]
-    groups.sort(key=lambda g: g[0])
-    return groups
+    ids, conns, _tails = parsed
+    return [group for group in topo_components(ids, conns) if len(group) >= 2]
 
 
 def apply_group_override(groups):
