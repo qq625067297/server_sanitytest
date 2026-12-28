@@ -49,6 +49,23 @@ def _ensure_host(host, username, password):
         raise click.UsageError(str(e))
 
 
+def _result_json_written(logger) -> bool:
+    log_dir = get_log_dir(logger) if logger is not None else None
+    return bool(log_dir) and os.path.isfile(os.path.join(log_dir, "result.json"))
+
+
+def _emit_failed_result_if_missing(logger, entry, exit_code=1, lines=None):
+    """Write a failed result.json when an entry exits before FINAL RESULT."""
+    if _result_json_written(logger):
+        return
+    code = 1 if exit_code in (None, 0) else int(exit_code)
+    _emit_final_verdict(
+        logger, entry, False,
+        lines=lines or ["entry failed before FINAL RESULT"],
+        exit_code=code,
+    )
+
+
 def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
                         exit_code=None, host=None, artifacts=None, metrics=None,
                         cases=None, case_map=None, case_ids=None, diagnostics=None,

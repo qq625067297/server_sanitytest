@@ -4,7 +4,8 @@
 
 流程：
   1. diagnostics --list / port all 获取 station、port、LinkSpeed
-  2. 仅测链路 UP 且协商 Gen4/Gen5 的端口；linkdown / 其它 Gen 直接跳过（无法做 lane margin）
+  2. 仅测链路 UP、协商 Gen4/Gen5、且 LTSSM 当前为 L0 的端口。
+     linkdown、其它 Gen、或状态机不是 L0 的口直接跳过，不跑 lm，避免空等约 30s。
      NVIDIA GPU 默认锁频后再测
   3. 有串口：resolve_uart_map 绑定 /dev/ttyUSB*；先 ``help`` 探是否有 lm，再执行
      ``lm <stid> <portid> <rec>``（无 lm 则该片改带内 rxm）
@@ -118,9 +119,12 @@ except ImportError:
 DEFAULT_HOST = "192.168.10.175"
 DEFAULT_USER = "root"
 DEFAULT_PASSWORD = "1"
-# lm 固件常先打 “Please wait for about 30 seconds...” 再出 lane 表；
-# 40s 边界上偶发只收到 wait 行 → NO_DATA（端口本身 Gen4/5+UP 已满足准入）。
-DEFAULT_SERIAL_TIMEOUT = 70
+# lm 固件常先打 “Please wait for about 30 seconds...” 再出 lane 表。
+# 238 出表约 30s；211 DSP 约 60s。40s 截断时表还没出来。
+DEFAULT_SERIAL_TIMEOUT = 120
+# 单次 lm 的等待上限。出表并回到 cmd> 会提前结束。
+# 低于 120s 时，DSP 在 Please wait 之后可能还没出表就被截断。
+LM_SERIAL_MIN_TIMEOUT = 120
 LM_REC_CHOICES = (1, 6)
 
 
@@ -504,6 +508,10 @@ _LINK_SPEED_RE = re.compile(
     r"((?:Gen\d+|-)\s*/\s*(?:Gen\d+|-))",
     re.I,
 )
+_LINK_WIDTH_RE = re.compile(
+    r"((?:x\d+|-)\s*/\s*(?:x\d+|-))",
+    re.I,
+)
 
 
 def parse_port_all(text: str) -> List[Dict[str, str]]:
@@ -523,11 +531,15 @@ def parse_port_all(text: str) -> List[Dict[str, str]]:
         # LinkSpeed 形如 "Gen5 / Gen5" 或 "- / Gen5"；取第一个匹配即可。
         m = _LINK_SPEED_RE.search(s)
         speed = m.group(1) if m else ""
+        wm = _LINK_WIDTH_RE.search(s)
+        width = wm.group(1) if wm else ""
         ports.append({
             "stn": parts[0],
             "port": parts[1],
             "type": parts[2],
             "speed": speed,
+            "width": width,
+            "width_lanes": negotiated_width_lanes(width),
             "pbus": parts[-2].lower(),
             "state": parts[-1],
         })
@@ -551,6 +563,19 @@ def get_switch_ports(diag: str, index: int) -> List[Dict[str, str]]:
     if not ports and (rc != 0 or "[error]" in low):
         raise RuntimeError("port all failed index=%s rc=%s" % (index, rc))
     return ports
+
+
+def read_port_ltssm(diag: str, index: int, port: int) -> str:
+    """Read one port LTSSM. ``port`` is the diagnostics port number, not lm portid."""
+    rc, out, err = run_local(
+        [diag, "-i", str(index), "ltssm", "-p", str(int(port)), "-c", "1"],
+        timeout=30,
+        cwd=os.path.dirname(diag) or None,
+    )
+    text = (out or "") + "\n" + (err or "")
+    if rc != 0 and not parse_ltssm_current_state(text):
+        return text
+    return text
 
 
 def host_has_nvidia() -> bool:
@@ -775,6 +800,49 @@ def probe_serial_lm_via_help(
         return hit
 
 
+def _serial_text_has_lane_table(text: str) -> bool:
+    low = (text or "").lower()
+    return "lane" in low and "timing" in low
+
+
+def _read_serial_save(save_path: str, out: str, err: str) -> str:
+    raw = ""
+    if os.path.isfile(save_path):
+        with open(save_path, "rb") as f:
+            raw = f.read().decode(errors="ignore").replace("\x00", "")
+    return raw or ((out or "") + "\n" + (err or ""))
+
+
+def _listen_lm_serial(
+    uart: str,
+    board: str,
+    serial_py: str,
+    timeout: int,
+    save_path: str,
+    logger: logging.Logger,
+) -> Tuple[int, str]:
+    """Collect a lane table that is still being printed. Do not send ``lm`` again."""
+    if os.path.isfile(save_path):
+        try:
+            os.remove(save_path)
+        except Exception:
+            pass
+    argv = [
+        "python3", serial_py,
+        "--timeout", str(int(timeout)),
+        "--early-exit",
+        "--listen",
+        "--save", save_path,
+        uart, board,
+    ]
+    logger.info(
+        "%s listen for in-flight lm (timeout=%ss), not resending",
+        board, timeout,
+    )
+    rc, out, err = run_local(argv, timeout=float(timeout) + 45)
+    return rc, _read_serial_save(save_path, out, err)
+
+
 def run_lm_serial(
     uart: str,
     board: str,
@@ -785,55 +853,62 @@ def run_lm_serial(
     timeout: int,
     save_path: str,
     logger: logging.Logger,
-    retries: int = 2,
 ) -> Tuple[int, str]:
-    cmd = "lm %s %s %s" % (int(stid), int(portid), int(rec))
-    last_rc, text = 1, ""
-    # 首轮用调用方 timeout；若只收到 Please wait / 超时，加长再试一次
-    attempt_timeout = max(35, int(timeout or DEFAULT_SERIAL_TIMEOUT))
-    with _uart_lock(uart):
-        for attempt in range(1, max(1, int(retries)) + 1):
-            if os.path.isfile(save_path):
-                try:
-                    os.remove(save_path)
-                except Exception:
-                    pass
-            argv = [
-                "python3", serial_py,
-                "--timeout", str(int(attempt_timeout)),
-                # early-exit：出表后见 cmd>/idle 即返回；Please wait 静默窗内不提前退出
-                "--early-exit",
-                "--save", save_path,
-                uart, board, cmd,
-            ]
-            logger.debug(
-                "serial attempt %s/%s (timeout=%ss): %s",
-                attempt, retries, attempt_timeout,
-                " ".join(shlex.quote(a) for a in argv),
-            )
-            # 捕获 serial_check 输出，避免刷屏；细节只落 raw 文件
-            rc, out, err = run_local(argv, timeout=float(attempt_timeout) + 45)
+    """Send ``lm`` once and wait for the lane table.
 
-            raw = ""
-            if os.path.isfile(save_path):
-                with open(save_path, "rb") as f:
-                    raw = f.read().decode(errors="ignore").replace("\x00", "")
-            text = raw or (out + "\n" + err)
-            last_rc = rc
-            if "lane" in text.lower() and "timing" in text.lower():
-                return rc, text
-            if attempt < retries:
-                waited_only = "please wait" in text.lower()
-                # 固件已应答 wait 但未出表：多半是 40s 不够，而不是端口不满足 Gen/UP
-                attempt_timeout = max(attempt_timeout + 30, 90)
-                logger.warning(
-                    "%s %s 无 lane 表 rc=%s%s，%ss 后重试 (timeout→%ss)",
-                    board, cmd, rc,
-                    " (仅 Please wait，端口准入已满足)" if waited_only else "",
-                    2, attempt_timeout,
-                )
-                time.sleep(2)
-    return last_rc, text
+    A second ``lm`` is not sent. If the reader returns before ``cmd>`` and the
+    table is still missing, keep listening for the rest of the same wait.
+    """
+    cmd = "lm %s %s %s" % (int(stid), int(portid), int(rec))
+    # 这是等待上限。lm 异步执行，结束时出现 cmd>；出表后会提前结束。
+    attempt_timeout = max(LM_SERIAL_MIN_TIMEOUT, int(timeout or DEFAULT_SERIAL_TIMEOUT))
+    with _uart_lock(uart):
+        if os.path.isfile(save_path):
+            try:
+                os.remove(save_path)
+            except Exception:
+                pass
+        argv = [
+            "python3", serial_py,
+            "--timeout", str(int(attempt_timeout)),
+            # early-exit：出表后见 cmd>/idle 即返回；Please wait 静默窗内不提前退出
+            "--early-exit",
+            "--save", save_path,
+            uart, board, cmd,
+        ]
+        logger.debug(
+            "serial lm (timeout=%ss): %s",
+            attempt_timeout,
+            " ".join(shlex.quote(a) for a in argv),
+        )
+        started = time.time()
+        # 捕获 serial_check 输出，避免刷屏；细节只落 raw 文件
+        rc, out, err = run_local(argv, timeout=float(attempt_timeout) + 45)
+        text = _read_serial_save(save_path, out, err)
+        if _serial_text_has_lane_table(text):
+            return rc, text
+        prompt_back = "cmd>" in text.lower()
+        waited_only = "please wait" in text.lower()
+        # lm 异步执行，结束时出现 cmd>。已经回到 cmd> 就不再等，也不重发。
+        # 提示还没回来时，把这次测量继续听完。
+        remain = int(attempt_timeout - (time.time() - started))
+        if (waited_only or rc == 124) and not prompt_back and remain >= 5:
+            listen_rc, listen_text = _listen_lm_serial(
+                uart, board, serial_py, remain, save_path, logger,
+            )
+            if _serial_text_has_lane_table(listen_text):
+                return listen_rc, listen_text
+            rc, text = listen_rc, listen_text or text
+            prompt_back = "cmd>" in text.lower()
+        if not _serial_text_has_lane_table(text):
+            logger.warning(
+                "%s %s 无 lane 表 rc=%s%s",
+                board, cmd, rc,
+                " (已回到 cmd>)" if prompt_back else (
+                    " (仅 Please wait)" if waited_only else ""
+                ),
+            )
+        return rc, text
 
 
 def serial_ports_present() -> bool:
@@ -1011,6 +1086,8 @@ def select_targets(
             # F-USP→USP / F-DSP→DSP：后续 rec 与汇总按归一类型
             "type": kind,
             "speed": p.get("speed"),
+            "width": p.get("width"),
+            "width_lanes": p.get("width_lanes") or negotiated_width_lanes(p.get("width")),
             "state": p.get("state"),
             "gen": nego,
             "lm_cmd": "lm %s %s" % (stn, portid),
@@ -1117,6 +1194,8 @@ def run_one_switch_lm(
                 "type": t["type"],
                 "gen": t["gen"],
                 "speed": t["speed"],
+                "width": t.get("width"),
+                "width_lanes": t.get("width_lanes"),
                 "serial_rc": rc,
                 "save": save_path,
                 "cmd": cmd,
@@ -1135,6 +1214,14 @@ def run_one_switch_lm(
                 why = "no lane table / summary"
                 if parsed.get("env_error"):
                     why = "MEP/env error in rxm output (link state / raw length)"
+                if diag and not inband:
+                    ltssm_now = ltssm_skip_reason(
+                        read_port_ltssm(diag, index, int(t["port"]))
+                    )
+                    if ltssm_now:
+                        why = "%s; after lm %s" % (why, ltssm_now)
+                    else:
+                        why = "%s; after lm ltssm=L0" % why
                 logger.error(
                     "[collect] %s %s  NO_DATA rc=%s "
                     "(eligible Gen%s UP — %s)",
@@ -1146,12 +1233,18 @@ def run_one_switch_lm(
             n_pass = parsed["pass_count"]
             n_fail = parsed["fail_count"]
             n_all = n_pass + n_fail
-            status = "FAIL" if (n_fail > 0 or rc != 0) else "PASS"
+            expect_lanes = t.get("width_lanes")
+            # 带内 rxm 在部分固件上只回 lane0 摘要，不能按 x16 卡 lane 数。
+            if inband and n_all == 1 and (parsed.get("lanes") or [{}])[0].get("lane") == 0:
+                expect_lanes = None
+            why = lane_result_error(parsed, expect_lanes)
+            status = "FAIL" if (n_fail > 0 or rc != 0 or why) else "PASS"
             if status == "FAIL":
                 fails += 1
             logger.info(
-                "[collect] %s %s  %s  (%s/%s lanes)",
+                "[collect] %s %s  %s  (%s/%s lanes)%s",
                 board, cmd, status, n_pass, n_all,
+                ("  " + why) if why else "",
             )
             time.sleep(1.5)  # 同 tty / 同 diag 连续采样间隔
         if stop_switch:
@@ -1320,6 +1413,7 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
             )
             types = set(x.strip() for x in args.port_types.split(",") if x.strip())
             max_gen = int(getattr(args, "max_gen", 5) or 5)
+            ltssm_skip = {}
             for p in ports:
                 pid = (
                     resolve_portid(int(p["port"]), modulus)
@@ -1328,6 +1422,16 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
                 skip = port_skip_reason(
                     p, min_gen=args.min_gen, max_gen=max_gen, include_types=types,
                 )
+                if not skip and str(p.get("port", "")).isdigit():
+                    ltssm_text = read_port_ltssm(diag, idx, int(p["port"]))
+                    skip = ltssm_skip_reason(ltssm_text)
+                    ltssm_skip[int(p["port"])] = skip
+                    if skip == "ltssm unread":
+                        overall_fail += 1
+                        logger.error(
+                            "[%s] port %s LTSSM 读不到，不跑 lm",
+                            board, p.get("port"),
+                        )
                 mark = "SKIP(%s)" % skip if skip else ("pid=%s" % pid)
                 logger.info(
                     "  %s %4s %-4s %-14s %-4s -> %s",
@@ -1339,6 +1443,18 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
                 ports, modulus, args.min_gen,
                 include_types=types, max_gen=max_gen,
             )
+            kept = []
+            for target in targets:
+                if ltssm_skip.get(int(target["port"])):
+                    continue
+                kept.append(target)
+            if targets and not kept:
+                overall_fail += 1
+                logger.error(
+                    "[%s] 有 UP+Gen%s-%s 端口，但 LTSSM 都不是 L0，不跑 lm",
+                    board, args.min_gen, max_gen,
+                )
+            targets = kept
             if args.stid is not None:
                 targets = [t for t in targets if t["stn"] == int(args.stid)]
             if args.port is not None:
@@ -1350,7 +1466,7 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
             })
             if not targets:
                 logger.warning(
-                    "[%s] 无 UP+Gen%s-%s 端口可测（linkdown/非Gen4-5 已跳过）",
+                    "[%s] 无 UP+Gen%s-%s+L0 端口可测（linkdown/非Gen4-5/非L0 已跳过）",
                     board, args.min_gen, max_gen,
                 )
                 continue
@@ -1690,11 +1806,54 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
     remote_cmd = " ".join(shlex.quote(a) for a in remote_args)
     logger.info("remote exec: %s", remote_cmd)
     rc = _stream_remote_cmd(args, remote_cmd, logger)
+    if not _remote_has_summary(args, remote_out):
+        _wait_for_remote_summary(args, remote_out, logger)
 
     # 把远端本次结果拉回本地同一 run 目录（勿用 scp …:path/. ）
     pulled = _pull_remote_dir(args, remote_out, run_dir, logger)
     if not pulled:
         logger.warning("results not pulled; remote still at %s", remote_out)
+    summary_path = os.path.join(run_dir, "summary.json")
+    summary = {}
+    if not os.path.isfile(summary_path):
+        try:
+            from comm.lane_margin_report import ensure_lane_margin_summary
+        except ImportError:
+            from lane_margin_report import ensure_lane_margin_summary  # type: ignore
+        summary = ensure_lane_margin_summary(run_dir) or {}
+        if os.path.isfile(summary_path):
+            logger.warning(
+                "summary.json missing after pull; rebuilt from raw (%s ports)",
+                len(summary.get("ports") or []),
+            )
+        else:
+            logger.error("summary.json missing and raw captures could not rebuild it")
+    elif rc == 124:
+        try:
+            with open(summary_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                summary = loaded
+        except (OSError, ValueError):
+            summary = {}
+    # 控制端先超时、DUT 随后写完 summary 时，用实测结果代替 rc=124。
+    # 仅从 raw 重建的 summary 可能缺端口，不能据此改判。
+    if rc == 124 and summary and not (
+        summary.get("rebuilt_from_raw")
+        or (summary.get("overview") or {}).get("rebuilt_from_raw")
+    ):
+        result = str(
+            (summary.get("overview") or {}).get("result") or summary.get("result") or ""
+        )
+        if result == "PASS":
+            rc = 0
+        elif result == "FAIL":
+            rc = 1
+        if rc != 124:
+            logger.warning(
+                "controller wait ended before DUT summary; verdict taken from summary.json: %s",
+                result,
+            )
     logger.info("done  rc=%s  dir=%s", rc, run_dir)
     return rc
 
@@ -1717,11 +1876,123 @@ def _emit_dut_line(logger: logging.Logger, line: str) -> None:
         logger.info("[dut] %s", text)
 
 
+def _serial_timeout_s(args: argparse.Namespace) -> int:
+    try:
+        requested = int(getattr(args, "timeout", DEFAULT_SERIAL_TIMEOUT) or DEFAULT_SERIAL_TIMEOUT)
+    except (TypeError, ValueError):
+        requested = DEFAULT_SERIAL_TIMEOUT
+    return max(LM_SERIAL_MIN_TIMEOUT, requested)
+
+
+def _port_stall_s(args: argparse.Namespace) -> int:
+    """Longest silence still expected while one port finishes its single lm wait."""
+    to = _serial_timeout_s(args)
+    # One lm wait, plus a listen for the remaining window, each with local slack.
+    return (to + 45) + (to + 45) + 60
+
+
 def _remote_stream_timeout(args: argparse.Namespace) -> int:
-    """Wall budget for SSH-wrapped DUT lm (covers retries + multi-port)."""
-    to = max(35, int(getattr(args, "timeout", DEFAULT_SERIAL_TIMEOUT) or DEFAULT_SERIAL_TIMEOUT))
-    # per-port ~ timeout+45; up to ~4 ports × 2 retries; parallel still waits on slowest.
-    return max(900, (to + 45) * 8 + 180)
+    """SSH wall budget for one lane-margin round.
+
+    Port count is not known before the run, and a later machine may have more
+    ports than this one. The controller stays attached for up to a day; a host
+    drop still ends earlier through ServerAlive. If this ceiling is hit while
+    the DUT is still writing results, the caller waits for progress instead of
+    pulling immediately.
+    """
+    try:
+        count = max(1, int(getattr(args, "count", 1) or 1))
+    except (TypeError, ValueError):
+        count = 1
+    return 86400 * count
+
+
+def lane_margin_controller_budget(timeout: int = DEFAULT_SERIAL_TIMEOUT, count: int = 1) -> int:
+    """Outer wait used by reboot: stream ceiling plus one follow-up wait."""
+    args = argparse.Namespace(timeout=timeout, count=count)
+    return _remote_stream_timeout(args) + 86400 + _port_stall_s(args)
+
+
+def _remote_has_summary(args: argparse.Namespace, remote_out: str) -> bool:
+    path = remote_out.rstrip("/") + "/summary.json"
+    try:
+        proc = subprocess.run(
+            _ssh_base(args) + ["test -f %s" % shlex.quote(path)],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _remote_lane_margin_running(args: argparse.Namespace, remote_out: str) -> bool:
+    needle = remote_out.rstrip("/")
+    try:
+        proc = subprocess.run(
+            _ssh_base(args) + ["pgrep -af lane_margin_test.py || true"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return needle in (proc.stdout or "")
+
+
+def _remote_progress_token(args: argparse.Namespace, remote_out: str) -> str:
+    root = remote_out.rstrip("/")
+    script = (
+        "wc -c < %s/run.log 2>/dev/null || echo 0; "
+        "find %s/raw -type f 2>/dev/null | wc -l"
+        % (shlex.quote(root), shlex.quote(root))
+    )
+    try:
+        proc = subprocess.run(
+            _ssh_base(args) + [script],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return (proc.stdout or "").strip()
+
+
+def _wait_for_remote_summary(
+    args: argparse.Namespace, remote_out: str, logger: logging.Logger,
+) -> bool:
+    """Keep waiting while the DUT is still collecting and results are growing."""
+    if _remote_has_summary(args, remote_out):
+        return True
+    if not _remote_lane_margin_running(args, remote_out):
+        return False
+    stall_s = _port_stall_s(args)
+    logger.warning(
+        "remote lane_margin still running after controller wait; "
+        "waiting for summary.json while run.log or raw/ keeps growing "
+        "(stall %ss)",
+        stall_s,
+    )
+    deadline = time.time() + 86400
+    last_token = _remote_progress_token(args, remote_out)
+    last_change = time.time()
+    while time.time() < deadline:
+        time.sleep(15)
+        if _remote_has_summary(args, remote_out):
+            logger.info("remote summary.json ready: %s", remote_out)
+            return True
+        if not _remote_lane_margin_running(args, remote_out):
+            return _remote_has_summary(args, remote_out)
+        token = _remote_progress_token(args, remote_out)
+        if token and token != last_token:
+            last_token = token
+            last_change = time.time()
+        elif time.time() - last_change > stall_s:
+            logger.error(
+                "remote lane_margin made no progress for %ss; stop waiting for %s",
+                stall_s, remote_out,
+            )
+            return _remote_has_summary(args, remote_out)
+    logger.error("remote summary.json still missing: %s", remote_out)
+    return _remote_has_summary(args, remote_out)
 
 
 def _stream_remote_cmd(

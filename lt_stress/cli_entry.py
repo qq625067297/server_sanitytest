@@ -5,8 +5,40 @@ import sys
 import click
 
 from comm.cli_options import lt_stress_cli
-from comm.entry_support import LOGS_ROOT, _emit_final_verdict, _ensure_host, _prepare_tool
+from comm.entry_support import (
+    LOGS_ROOT, _emit_failed_result_if_missing, _emit_final_verdict,
+    _ensure_host, _prepare_tool,
+)
 from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
+
+def _suite_parse_errors(log_dir, results, logger):
+    """Lift a remote argparse error out of the suite console log."""
+    from lt_stress.remote_runner import argparse_error_line
+
+    found = {}
+    if not log_dir:
+        return found
+    for name, rc in results or []:
+        if int(rc) != 2:
+            continue
+        path = os.path.join(log_dir, "%s_console.log" % name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if "usage:" not in text:
+            continue
+        err = argparse_error_line(text)
+        if not err:
+            continue
+        found[name] = err
+        if logger:
+            logger.error("%s 参数解析失败，测试未开始: %s", name, err)
+    return found
+
 
 def _workflow_port_bdf(logger):
     from comm.port_bdf_snapshot import find_port_bdf_for_reuse
@@ -253,6 +285,7 @@ def register(cli):
         from lt_stress.remote_runner import (
             run_local, run_remote_many, parse_suites,
             recover_host_and_passthrough, suites_share_script,
+            suite_argv_error, argparse_error_line,
         )
         from comm.tool_resolve import resolve_diagnostics, ToolResolveError
 
@@ -297,174 +330,242 @@ def register(cli):
         )
         _log_dir, _sub = resolve_run_log_dirs("lt_stress", sub)
         logger = setup_logger(log_name="lt_stress", sub_dir=_sub, log_dir=_log_dir)
-        logger.info("lt_stress suites=%s", ",".join(suites))
-        if raw_extras != list(recovered):
-            logger.info(
-                "recovered credentials host=%s user=%s; passthrough=%s",
-                host, username, " ".join(recovered) if recovered else "(none)",
-            )
-
-        diag_home = ""
-        tool_text = str(tool or "").strip()
-        logger.info("diagnostics tool request (CLI/--job/lab_config): %s", tool_text or "(empty)")
-        try:
-            rr = resolve_diagnostics(tool_text, do_smoke=False)
-            diag_home = rr.path
-            logger.info("tool_resolve diagnostics -> %s (source=%s)", diag_home, rr.source)
-        except ToolResolveError as e:
-            # DUT absolute --tool often missing on controller; remote path uses it as-is.
-            logger.info(
-                "tool_resolve miss on controller (%s); will honor --tool/lab_config via upload or DUT path",
-                e,
-            )
-
-        extra_argv = list(recovered) if recovered else []
-        # workflow / CLI --crosslink → 套件透传（避免 flat 字段被 Click 丢弃）
-        # lt_loop 的 argparse 不接受 --crosslink，注入会导致该套件直接退出。
-        xl = str(crosslink or "").strip()
-        crosslink_suites = {"mixed_stress", "mixed_stress_kill", "multi_stress"}
-        if xl and suites and all(name in crosslink_suites for name in suites):
-            has_xl = any(
-                t == "--crosslink" or str(t).startswith("--crosslink=")
-                for t in extra_argv
-            )
-            if not has_xl:
-                extra_argv = ["--crosslink", xl] + extra_argv
-                logger.info("inject --crosslink %s into suite passthrough", xl)
-        elif xl:
-            logger.info(
-                "skip --crosslink %s for suites %s (only mixed/multi accept it)",
-                xl, ",".join(suites),
-            )
-        if len(suites) > 1 and extra_argv and not suites_share_script(suites):
-            logger.warning(
-                "collection mode: ignore passthrough %s (suites use different scripts; "
-                "re-run with a single --suite, or use run --job workflow_sanitytest.yaml)",
-                " ".join(extra_argv),
-            )
-            extra_argv = None
-        elif extra_argv:
-            logger.info("passthrough suite args: %s", " ".join(extra_argv))
-        else:
-            extra_argv = None
-
-        results = []
-        evidence = []
-
-        if local:
-            if not diag_home:
-                try:
-                    tool_name, _zip = _prepare_tool(logger, tool)
-                    from gpu_perf.remote_runner import diag_home_from_tool
-                    diag_home = diag_home_from_tool(tool_name)
-                except Exception:
-                    diag_home = ""
-            env = {"DIAG_HOME": diag_home} if diag_home else None
-            port_bdf_json = _workflow_port_bdf(logger)
-            for name in suites:
-                logger.info("==== suite %s (local) ====", name)
-                rc = run_local(
-                    name, extra_argv=extra_argv, logger=logger, env=env,
-                    port_bdf_json=port_bdf_json,
-                    log_dir=get_log_dir(logger),
-                    companion_mode=companion, host=host or "",
-                    inventory=resource_inventory,
-                )
-                results.append((name, rc))
-                evidence.append({
-                    "suite": name, "rc": rc,
-                    "companion_dir": os.path.join(get_log_dir(logger) or "", "companion", name),
-                })
-                logger.info("suite %s finished rc=%s", name, rc)
-            host_label = "local"
-        else:
-            _ensure_host(host, username, password)
-            tool_name, diag_zip = _prepare_tool(logger, tool)
-            if (
-                str(tool_name).startswith("/")
-                and str(tool_name).rstrip("/").endswith("diagnostics")
-            ):
-                diag_home = os.path.dirname(str(tool_name).rstrip("/"))
-            else:
-                try:
-                    pkg = prepare_host_support_files(
-                        logger, host, username, password, tool_name, diag_zip=diag_zip,
-                    )
-                    diag_bin = resolve_diag_bin(pkg)
-                    diag_home = os.path.dirname(diag_bin) if diag_bin else ("/home/%s" % pkg)
-                except Exception as e:
-                    logger.error("prepare diagnostics on DUT failed: %s", e)
-                    sys.exit(1)
-            logger.info("lt_stress_main suites=%s diag_home=%s", ",".join(suites), diag_home)
-            pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "lt_stress")
-            port_bdf_json = _push_workflow_port_bdf(logger, host, username, password)
-            _push_workflow_uart_map(logger, host, username, password)
-            _push_workflow_inventory(logger, host, username, password)
-            results = run_remote_many(
-                logger, host, username, password, suites,
-                remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,
-                pull_to=pull_to, port_bdf_json=port_bdf_json,
-                companion_mode=companion, inventory=resource_inventory,
-                evidence=evidence,
-            )
-            host_label = host
-
-        if not evidence and results:
-            evidence = [{"suite": name, "rc": rc, "companion_dir": ""} for name, rc in results]
-        index = _write_companion_index(get_log_dir(logger), companion, evidence)
-        lines = [
-            "suites: %s  host: %s  companion: %s" % (",".join(suites), host_label, companion),
-            "diag_home: %s" % (diag_home or "(unset)"),
-            "log: %s" % (get_log_dir(logger) or ""),
-            "  (DUT 过程日志已拉回同目录: <suite>_console.log + <suite>_<session>/)",
-        ]
-        artifacts = []
-        metrics = {"companion": companion, "suites": []}
-        statuses = []
-        exit_codes = []
-        for name, rc in results:
-            item = next((row for row in index if row.get("suite") == name), {})
-            status = item.get("status") or ("PASS" if rc == 0 else "FAIL")
-            if companion == "require" and not item.get("result") and rc != 0:
-                status = "ERROR"
-                item = dict(item, status="ERROR", rc=2,
-                            stop_reason=item.get("stop_reason") or "验收证据不足: 缺少本轮结果")
-            final_rc = int(item.get("rc") if item.get("rc") is not None else rc)
-            if status == "PASS" and final_rc != 0:
-                status = "FAIL"
-            if status != "PASS" and final_rc == 0:
-                final_rc = 2 if status == "ERROR" else 1
-            statuses.append(status)
-            exit_codes.append(final_rc)
-            lines.append("  %s: %s (rc=%s) evidence=%s" % (
-                name, status, final_rc, item.get("result") or "-",
-            ))
-            if item.get("stop_reason"):
-                lines.append("    %s" % item["stop_reason"])
-            item["status"] = status
-            item["rc"] = final_rc
-            metrics["suites"].append(item)
-            for key in ("plan", "result"):
-                if item.get(key):
-                    artifacts.append(item[key])
-        log_dir = get_log_dir(logger)
-        if log_dir:
-            with open(os.path.join(log_dir, "companion_index.json"), "w", encoding="utf-8") as fh:
-                import json as _json
-                _json.dump({"companion": companion, "suites": metrics["suites"]}, fh, indent=2, ensure_ascii=False)
-        if any(status == "ERROR" for status in statuses):
-            final_status, final_rc, passed = "ERROR", 2, False
-        elif any(status != "PASS" for status in statuses) or any(code != 0 for code in exit_codes):
-            final_status, final_rc, passed = "FAIL", next((code for code in exit_codes if code), 1), False
-        else:
-            final_status, final_rc, passed = "PASS", 0, True
-        _emit_final_verdict(
-            logger, "lt_stress_main", passed,
-            lines=lines,
-            host=None if host_label == "local" else host_label,
-            artifacts=artifacts or None,
-            metrics=metrics,
-            status=final_status if final_status == "ERROR" else None,
-            exit_code=final_rc,
+        from comm.standalone_switchinfo import StandaloneSwitchinfo
+        _swinfo = StandaloneSwitchinfo(
+            logger, host, username, password, local=local,
         )
-        sys.exit(final_rc)
+        _swinfo_done = False
+        _result_emitted = False
+        try:
+            logger.info("lt_stress suites=%s", ",".join(suites))
+            if raw_extras != list(recovered):
+                logger.info(
+                    "recovered credentials host=%s user=%s; passthrough=%s",
+                    host, username, " ".join(recovered) if recovered else "(none)",
+                )
+
+            extra_argv = list(recovered) if recovered else []
+            # workflow / CLI --crosslink → 套件透传（避免 flat 字段被 Click 丢弃）
+            # lt_loop 的 argparse 不接受 --crosslink，注入会导致该套件直接退出。
+            xl = str(crosslink or "").strip()
+            crosslink_suites = {"mixed_stress", "mixed_stress_kill", "multi_stress"}
+            if xl and suites and all(name in crosslink_suites for name in suites):
+                has_xl = any(
+                    t == "--crosslink" or str(t).startswith("--crosslink=")
+                    for t in extra_argv
+                )
+                if not has_xl:
+                    extra_argv = ["--crosslink", xl] + extra_argv
+                    logger.info("inject --crosslink %s into suite passthrough", xl)
+            elif xl:
+                logger.info(
+                    "skip --crosslink %s for suites %s (only mixed/multi accept it)",
+                    xl, ",".join(suites),
+                )
+            if len(suites) > 1 and extra_argv and not suites_share_script(suites):
+                logger.warning(
+                    "collection mode: ignore passthrough %s (suites use different scripts; "
+                    "re-run with a single --suite, or use run --job workflow_sanitytest.yaml)",
+                    " ".join(extra_argv),
+                )
+                extra_argv = None
+            elif extra_argv:
+                logger.info("passthrough suite args: %s", " ".join(extra_argv))
+            else:
+                extra_argv = None
+
+            parse_failures = []
+            for name in suites:
+                parse_err = suite_argv_error(name, extra_argv)
+                if parse_err:
+                    parse_failures.append((name, parse_err))
+            if parse_failures:
+                _swinfo_done = True
+                lines = ["参数解析失败，测试未开始"]
+                if extra_argv:
+                    lines.append("passthrough: %s" % " ".join(extra_argv))
+                for name, parse_err in parse_failures:
+                    logger.error("%s 参数解析失败:\n%s", name, parse_err)
+                    err_line = argparse_error_line(parse_err) or parse_err.splitlines()[-1]
+                    lines.append("%s: %s" % (name, err_line))
+                _emit_final_verdict(
+                    logger, "lt_stress_main", False,
+                    lines=lines,
+                    host=None if local else host,
+                    exit_code=2,
+                )
+                _result_emitted = True
+                sys.exit(2)
+
+            _swinfo.start()
+
+            diag_home = ""
+            tool_text = str(tool or "").strip()
+            logger.info("diagnostics tool request (CLI/--job/lab_config): %s", tool_text or "(empty)")
+            try:
+                rr = resolve_diagnostics(tool_text, do_smoke=False)
+                diag_home = rr.path
+                logger.info("tool_resolve diagnostics -> %s (source=%s)", diag_home, rr.source)
+            except ToolResolveError as e:
+                # DUT absolute --tool often missing on controller; remote path uses it as-is.
+                logger.info(
+                    "tool_resolve miss on controller (%s); will honor --tool/lab_config via upload or DUT path",
+                    e,
+                )
+
+            results = []
+            evidence = []
+
+            if local:
+                if not diag_home:
+                    try:
+                        tool_name, _zip = _prepare_tool(logger, tool)
+                        from gpu_perf.remote_runner import diag_home_from_tool
+                        diag_home = diag_home_from_tool(tool_name)
+                    except Exception:
+                        diag_home = ""
+                env = {"DIAG_HOME": diag_home} if diag_home else None
+                port_bdf_json = _workflow_port_bdf(logger)
+                for name in suites:
+                    logger.info("==== suite %s (local) ====", name)
+                    rc = run_local(
+                        name, extra_argv=extra_argv, logger=logger, env=env,
+                        port_bdf_json=port_bdf_json,
+                        log_dir=get_log_dir(logger),
+                        companion_mode=companion, host=host or "",
+                        inventory=resource_inventory,
+                    )
+                    results.append((name, rc))
+                    evidence.append({
+                        "suite": name, "rc": rc,
+                        "companion_dir": os.path.join(get_log_dir(logger) or "", "companion", name),
+                    })
+                    logger.info("suite %s finished rc=%s", name, rc)
+                host_label = "local"
+            else:
+                _ensure_host(host, username, password)
+                tool_name, diag_zip = _prepare_tool(logger, tool)
+                if (
+                    str(tool_name).startswith("/")
+                    and str(tool_name).rstrip("/").endswith("diagnostics")
+                ):
+                    diag_home = os.path.dirname(str(tool_name).rstrip("/"))
+                else:
+                    try:
+                        pkg = prepare_host_support_files(
+                            logger, host, username, password, tool_name, diag_zip=diag_zip,
+                        )
+                        diag_bin = resolve_diag_bin(pkg)
+                        diag_home = os.path.dirname(diag_bin) if diag_bin else ("/home/%s" % pkg)
+                    except Exception as e:
+                        logger.error("prepare diagnostics on DUT failed: %s", e)
+                        sys.exit(1)
+                logger.info("lt_stress_main suites=%s diag_home=%s", ",".join(suites), diag_home)
+                pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "lt_stress")
+                port_bdf_json = _push_workflow_port_bdf(logger, host, username, password)
+                _push_workflow_uart_map(logger, host, username, password)
+                _push_workflow_inventory(logger, host, username, password)
+                results = run_remote_many(
+                    logger, host, username, password, suites,
+                    remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,
+                    pull_to=pull_to, port_bdf_json=port_bdf_json,
+                    companion_mode=companion, inventory=resource_inventory,
+                    evidence=evidence,
+                )
+                host_label = host
+
+            if not evidence and results:
+                evidence = [{"suite": name, "rc": rc, "companion_dir": ""} for name, rc in results]
+            parse_errors = _suite_parse_errors(get_log_dir(logger), results, logger)
+            if parse_errors:
+                # The suite never started. Keep the argparse line as the last
+                # failure evidence; post switchinfo would bury it.
+                _swinfo_done = True
+            index = _write_companion_index(get_log_dir(logger), companion, evidence)
+            lines = [
+                "suites: %s  host: %s  companion: %s" % (",".join(suites), host_label, companion),
+                "diag_home: %s" % (diag_home or "(unset)"),
+                "log: %s" % (get_log_dir(logger) or ""),
+                "  (DUT 过程日志已拉回同目录: <suite>_console.log + <suite>_<session>/)",
+            ]
+            artifacts = []
+            metrics = {"companion": companion, "suites": []}
+            statuses = []
+            exit_codes = []
+            for name, rc in results:
+                item = next((row for row in index if row.get("suite") == name), {})
+                status = item.get("status") or ("PASS" if rc == 0 else "FAIL")
+                if companion == "require" and not item.get("result") and rc != 0:
+                    status = "ERROR"
+                    item = dict(item, status="ERROR", rc=2,
+                                stop_reason=item.get("stop_reason") or "验收证据不足: 缺少本轮结果")
+                final_rc = int(item.get("rc") if item.get("rc") is not None else rc)
+                if status == "PASS" and final_rc != 0:
+                    status = "FAIL"
+                if status != "PASS" and final_rc == 0:
+                    final_rc = 2 if status == "ERROR" else 1
+                statuses.append(status)
+                exit_codes.append(final_rc)
+                lines.append("  %s: %s (rc=%s) evidence=%s" % (
+                    name, status, final_rc, item.get("result") or "-",
+                ))
+                if parse_errors.get(name):
+                    lines.append("    参数解析失败，测试未开始: %s" % parse_errors[name])
+                elif item.get("stop_reason"):
+                    lines.append("    %s" % item["stop_reason"])
+                item["status"] = status
+                item["rc"] = final_rc
+                metrics["suites"].append(item)
+                for key in ("plan", "result"):
+                    if item.get(key):
+                        artifacts.append(item[key])
+            log_dir = get_log_dir(logger)
+            if log_dir:
+                with open(os.path.join(log_dir, "companion_index.json"), "w", encoding="utf-8") as fh:
+                    import json as _json
+                    _json.dump({"companion": companion, "suites": metrics["suites"]}, fh, indent=2, ensure_ascii=False)
+            if any(status == "ERROR" for status in statuses):
+                final_status, final_rc, passed = "ERROR", 2, False
+            elif any(status != "PASS" for status in statuses) or any(code != 0 for code in exit_codes):
+                final_status, final_rc, passed = "FAIL", next((code for code in exit_codes if code), 1), False
+            else:
+                final_status, final_rc, passed = "PASS", 0, True
+            if parse_errors:
+                _post = 0
+            else:
+                _post = _swinfo.finish()
+                _swinfo_done = True
+            if _post and passed:
+                passed = False
+                final_rc = _post
+                final_status = "FAIL"
+            _emit_final_verdict(
+                logger, "lt_stress_main", passed,
+                lines=lines,
+                host=None if host_label == "local" else host_label,
+                artifacts=artifacts or None,
+                metrics=metrics,
+                status=final_status if final_status == "ERROR" else None,
+                exit_code=final_rc,
+            )
+            _result_emitted = True
+            sys.exit(final_rc)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            if not _result_emitted:
+                _emit_failed_result_if_missing(
+                    logger, "lt_stress_main", code,
+                    lines=["lt_stress_main failed before FINAL RESULT"],
+                )
+            raise
+        except Exception as exc:
+            if not _result_emitted:
+                logger.error("lt_stress_main failed before FINAL RESULT: %s", exc)
+                _emit_failed_result_if_missing(
+                    logger, "lt_stress_main", 1,
+                    lines=["lt_stress_main failed before FINAL RESULT: %s" % exc],
+                )
+            raise
+        finally:
+            if not _swinfo_done:
+                _swinfo.finish()

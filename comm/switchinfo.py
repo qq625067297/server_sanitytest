@@ -113,6 +113,7 @@ COMPARE_KEYS = (
     "device_bdf", "device_id", "vendor_id", "type", "class_code",
     "cap_speed", "cap_width", "current_speed", "current_width",
     "driver", "slot", "switchid", "parent", "children",
+    "cfg_vendor_id", "cfg_device_id", "header_type",
 )
 
 # Only current_speed may be relaxed (GPU/ASPM idle downclock). current_width is always enforced.
@@ -364,7 +365,8 @@ def compare_switchinfo_files(std_path, cur_path, ignore_link_speed=False, ignore
 
 device = namedtuple('device', ['device_bdf', 'device_id', 'vendor_id', 'type', 'class_code',
                                'cap_speed', 'cap_width', 'current_speed', 'current_width', 'driver', 'slot', 'switchid',
-                               'devsta', 'uesta', 'cesta', 'parent', 'children'])
+                               'devsta', 'uesta', 'cesta', 'parent', 'children',
+                               'cfg_vendor_id', 'cfg_device_id', 'header_type'])
 
 class PCIEUtils:
     def __init__(self, logger, mode='local', ip='192.168.10.67', username='root', password='1', port=22):
@@ -399,6 +401,27 @@ class PCIEUtils:
         else:
             self.logger.error(f"no device id found, detail is {msg}")
         return f"{vendor_id}", f"{device_id}"
+
+    def read_live_config(self, bdf):
+        """Read vendor, device and header type from the live config space.
+
+        sysfs vendor/device stay cached from enumeration. A dead endpoint can
+        still show the old IDs there while config reads back as ff.
+        """
+        path = os.path.join(syspath, bdf, "config")
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(16)
+        except OSError as e:
+            self.logger.error("read live config failed for %s: %s", bdf, e)
+            return "", "", ""
+        if len(data) < 16:
+            self.logger.error("live config too short for %s: %s", bdf, len(data))
+            return "", "", ""
+        vendor = "%04x" % (data[0] | (data[1] << 8))
+        device_id = "%04x" % (data[2] | (data[3] << 8))
+        header = "%02x" % data[14]
+        return vendor, device_id, header
 
     def get_parent_device(self, bdf):
         ret, msg = self.callcmd(
@@ -582,6 +605,7 @@ class PCIEUtils:
 
     def get_device(self, bdf, switchid):
         vendor_id, device_id = self.get_vendor_deviceid(bdf)
+        cfg_vendor_id, cfg_device_id, header_type = self.read_live_config(bdf)
         class_code = self.get_classcode(bdf)
         time.sleep(.1)
         cap_speed, cap_width, current_speed, current_width = self.get_speed_width(bdf)
@@ -615,7 +639,8 @@ class PCIEUtils:
         switchid = switchid
 
         return device(bdf, device_id, vendor_id, Type, class_code, cap_speed,
-                    cap_width, current_speed, current_width, driver, slot, switchid, devsta, uesta, cesta, parent, children)
+                    cap_width, current_speed, current_width, driver, slot, switchid, devsta, uesta, cesta, parent, children,
+                    cfg_vendor_id, cfg_device_id, header_type)
 
     def get_all_device(self, bdf):
         """
@@ -991,6 +1016,84 @@ def remote_get_check_switchinfo(logger, host, username, password, vendor="205e",
             logger.error(f"download switchinfo ({remote_switchinfo} -> {download_local_path}) failed: {e}")
     return ret
 
+def wake_idle_gpu_links(logger=None):
+    """Bring idle GPU links out of Gen1 before judging width."""
+    cmd = (
+        "command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; "
+        "command -v rocm-smi >/dev/null 2>&1 && rocm-smi -i >/dev/null 2>&1; true"
+    )
+    try:
+        import subprocess
+        subprocess.run(cmd, shell=True, timeout=30, check=False)
+    except Exception as e:
+        if logger:
+            logger.warning("唤醒 PCIe 链路失败(继续检查): %s", e)
+
+
+def local_liveness_probe(logger, std_path="/home/switchinfo_std.json"):
+    """Check baseline live-link BDFs without a full switchinfo collect.
+
+    Idle Gen1 speed is not a liveness failure. Width and live config are.
+    """
+    from_links = liveness_probe_bdfs
+    wake_idle_gpu_links(logger)
+    try:
+        rows = read_data_file(std_path)
+    except Exception as e:
+        logger.error("liveness probe cannot read %s: %s", std_path, e)
+        return 1
+    if not isinstance(rows, list) or not rows:
+        logger.error("liveness probe baseline empty: %s", std_path)
+        return 1
+    reasons = []
+    sw = PCIEUtils(logger, mode="local")
+    for bdf in from_links(rows):
+        sys_dir = os.path.join(syspath, bdf)
+        if not os.path.isdir(sys_dir):
+            reasons.append("%s 已不在设备树上" % bdf)
+            continue
+        cfg_vendor, cfg_device, header = sw.read_live_config(bdf)
+        if live_config_unusable(cfg_vendor, cfg_device, header):
+            reasons.append(
+                "%s 配置空间不可用 (cfg_vendor=%s cfg_device=%s header=%s)"
+                % (bdf, cfg_vendor or "-", cfg_device or "-", header or "-")
+            )
+            continue
+        _cap_s, _cap_w, _cur_s, cur_w = sw.get_speed_width(bdf)
+        if not cur_w or _width_lanes(cur_w) <= 0:
+            reasons.append("%s 链路不可用 (current_width=%s)" % (bdf, cur_w or "未读到"))
+    if reasons:
+        for msg in reasons:
+            logger.error("liveness: %s", msg)
+        return 1
+    logger.info("liveness probe OK (%s ports)", len(from_links(rows)))
+    return 0
+
+
+def remote_liveness_probe(logger, host, username, password):
+    client = ssh_client(logger, host, username, password)
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    payload = [
+        *switchinfo_script_pairs(""),
+        ("ssh.py", "/home/ssh.py"),
+        ("ssh_ops.py", "/home/ssh_ops.py"),
+        ("local_client.py", "/home/local_client.py"),
+        ("remote_client.py", "/home/remote_client.py"),
+        ("filemanager.py", "/home/filemanager.py"),
+        ("logger.py", "/home/logger.py"),
+    ]
+    for local_name, remote_path in payload:
+        local_path = os.path.join(base_dir, local_name)
+        if not os.path.exists(local_path):
+            raise FileNotFoundError(local_path)
+        client.upload_file(local_path, remote_path)
+    ret, _errlog = client.execute_command(
+        "cd /home; python3 /home/switchinfo.py --liveness",
+        real_time_output=True, retry_times=1,
+    )
+    return normalize_remote_rc(ret)
+
+
 def _drop_file(path):
     try:
         if path and os.path.exists(path):
@@ -1006,7 +1109,7 @@ def switch_not_found_error_info(message):
     return ei
 
 
-def local_get_check_switchinfo(logger, vendor="205e", save_file="switchinfo.json", devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=0):
+def local_get_check_switchinfo(logger, vendor="205e", save_file="switchinfo.json", devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=1):
     global switch_vendorid
     switch_vendorid = vendor
     # Drop the previous round's files first. A crashed collect must not be
@@ -1031,19 +1134,32 @@ def local_get_check_switchinfo(logger, vendor="205e", save_file="switchinfo.json
         ignore_link_speed=bool(ignore_link_speed),
         ignore_gpu_link_speed=bool(ignore_gpu_link_speed),
     )
-    if abs_fail and not check_info:
-        ei = {name: [] for name in ERROR_INFO_SLOTS}
-        ei["current_speed_not_match_cap_speed"] = list(abs_speed)
-        ei["current_width_not_match_cap_width"] = list(abs_width)
-        save_data_file(ei, "error_info.json")
-        headline = summarize_min_cap_faults(ei, limit=3)
-        logger.error(
-            "switchinfo baseline rejected: link below min-cap%s",
-            (" — " + headline) if headline else "",
-        )
-        for msg in list(abs_speed) + list(abs_width):
-            logger.error("  link fault: %s", msg)
-        return normalize_remote_rc(abs_fail)
+    unusable = unusable_snapshot_reasons(switchinfo)
+    if not check_info:
+        if abs_fail or unusable:
+            ei = {name: [] for name in ERROR_INFO_SLOTS}
+            ei["current_speed_not_match_cap_speed"] = list(abs_speed)
+            ei["current_width_not_match_cap_width"] = list(abs_width)
+            if unusable:
+                ei["switch_or_ep_lost"] = list(unusable)
+            save_data_file(ei, "error_info.json")
+            headline = summarize_min_cap_faults(ei, limit=3)
+            if unusable:
+                logger.error(
+                    "switchinfo baseline rejected: device on tree but unusable%s",
+                    (" — " + headline) if headline else "",
+                )
+            else:
+                logger.error(
+                    "switchinfo baseline rejected: min-cap%s",
+                    (" — " + headline) if headline else "",
+                )
+            for msg in list(unusable) + list(abs_speed) + list(abs_width):
+                logger.error("  link fault: %s", msg)
+            fail = abs_fail or 1
+            if unusable:
+                fail |= 1
+            return normalize_remote_rc(fail)
     
     if check_info:
         # Baseline must already exist. Never seed/overwrite during check_info=1 —
@@ -1063,6 +1179,17 @@ def local_get_check_switchinfo(logger, vendor="205e", save_file="switchinfo.json
         if os.path.exists("error_info.json"):
             os.remove("error_info.json")
         ei_dict = error_info_list_to_dict(error_info)
+        if not isinstance(ei_dict, dict):
+            ei_dict = {name: [] for name in ERROR_INFO_SLOTS}
+        if unusable:
+            lost = list(ei_dict.get("switch_or_ep_lost") or [])
+            lost.extend(unusable)
+            ei_dict["switch_or_ep_lost"] = lost
+            ret = normalize_remote_rc(ret)
+            if ret == 0:
+                ret = 1
+            for msg in unusable:
+                logger.error("  link fault: %s", msg)
         # Persist on hard fail, or when warn-only slots (e.g. DevSta) have content.
         has_recorded = isinstance(ei_dict, dict) and any(ei_dict.get(k) for k in ei_dict)
         if ret != 0 or has_recorded:
@@ -1092,6 +1219,8 @@ def main():
     parser.add_argument("--switch-vendor", default="205e")
     parser.add_argument("--save-file", default="switchinfo.json")
     parser.add_argument("--retry-times", default=1, type=int)
+    parser.add_argument("--liveness", action="store_true",
+                        help="check live config and width of baseline live-link ports")
 
     logger = logging.getLogger('main')
     parse_args = parser.parse_args()
@@ -1112,7 +1241,15 @@ def main():
         else:
             joined = ",".join(str(k) for k in diff_keys[:64])
             print(f"DIFF {joined}")
+        health_reasons = snapshot_file_health_reasons(cur_path)
+        if health_reasons:
+            for msg in health_reasons:
+                print("UNUSABLE %s" % msg)
+            sys.exit(1)
         sys.exit(0 if status == "IDENTICAL" else 1)
+
+    if parse_args.liveness:
+        sys.exit(local_liveness_probe(logger))
 
     ret = 0
     if parse_args.mode == "remote":

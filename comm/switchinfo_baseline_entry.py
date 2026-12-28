@@ -26,7 +26,9 @@ def register(cli):
     ):
         """烧录后采集当次 switchinfo 基线（写入日志目录 / WORKFLOW_RUN_DIR）。
 
-        workflow 中放在 flash 之后、其它压测之前；后续非 reboot 步会 pre/post 对比。
+        workflow 中放在 flash 之后、其它压测之前。测后始终对比当次基线。
+        结论缺失、过期或不健康时，下一项开测前做完整复查；否则只做存活检查。
+        成功的 reboot_main 若已对比 switchinfo，可以把结论记为健康。
         采集后按 port_bdf 改写 switchid，再写入当次目录。
         workflow 内写入 ``WORKFLOW_RUN_DIR/steps/<id>/``；单独跑则本命令当次目录。
         """

@@ -42,6 +42,36 @@ class GpuPciePathTest(unittest.TestCase):
         self.assertTrue(any("能力" in text for text in failed))
         self.assertTrue(any("负载前后" in text for text in failed))
 
+    def test_idle_gen1_training_up_is_not_a_drop(self):
+        pre = [{
+            "index": 6, "bdf": "0000:ac:00.0",
+            "cur_gen": 1, "max_gen": 4, "cur_width": 16, "max_width": 16,
+            "replay": None,
+        }]
+        post = [{
+            "index": 6, "bdf": "0000:ac:00.0",
+            "cur_gen": 4, "max_gen": 4, "cur_width": 16, "max_width": 16,
+            "replay": None,
+        }]
+        checks = pcie_path.evaluate_link(pre, post, replay_max=10)
+        self.assertTrue(all(ok for ok, _text in checks))
+        self.assertTrue(any("Gen1 x16 -> Gen4 x16" in text for _ok, text in checks))
+
+    def test_width_drop_still_fails(self):
+        pre = [{
+            "index": 0, "bdf": "0000:01:00.0",
+            "cur_gen": 4, "max_gen": 4, "cur_width": 16, "max_width": 16,
+            "replay": 0,
+        }]
+        post = [{
+            "index": 0, "bdf": "0000:01:00.0",
+            "cur_gen": 4, "max_gen": 4, "cur_width": 8, "max_width": 16,
+            "replay": 0,
+        }]
+        checks = pcie_path.evaluate_link(pre, post, replay_max=10)
+        failed = [text for ok, text in checks if not ok]
+        self.assertTrue(any("负载前后" in text for text in failed))
+
     def test_stable_link_and_replay_limit(self):
         row = {
             "index": 1, "bdf": "0000:02:00.0",
@@ -153,6 +183,40 @@ class GpuPciePathTest(unittest.TestCase):
         )
         self.assertTrue(all(ok for ok, _text in skipped))
         self.assertTrue(any("跳过" in text for _ok, text in skipped))
+
+    def test_nvidia_link_overrides_idle_sysfs_only_on_live_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            bdf = "0000:21:00.0"
+            base = os.path.join(td, bdf)
+            os.makedirs(base)
+            for name, value in (
+                ("current_link_speed", "2.5 GT/s PCIe\n"),
+                ("max_link_speed", "16.0 GT/s PCIe\n"),
+                ("current_link_width", "16\n"),
+                ("max_link_width", "16\n"),
+            ):
+                with open(os.path.join(base, name), "w", encoding="utf-8") as fh:
+                    fh.write(value)
+            orig_bdf = pcie_path.gpu_bdf
+            orig_replay = pcie_path.read_replay
+            orig_mps = pcie_path.read_mps_bytes
+            orig_smi = pcie_path.read_nvidia_link
+            pcie_path.gpu_bdf = lambda _index: bdf
+            pcie_path.read_replay = lambda _index: None
+            pcie_path.read_mps_bytes = lambda _bdf: 256
+            pcie_path.read_nvidia_link = lambda _index: (4, 4, 16, 16)
+            try:
+                fake = pcie_path.snapshot_one(0, sysfs_root=td)
+                live = pcie_path.snapshot_one(0, sysfs_root="/sys/bus/pci/devices")
+            finally:
+                pcie_path.gpu_bdf = orig_bdf
+                pcie_path.read_replay = orig_replay
+                pcie_path.read_mps_bytes = orig_mps
+                pcie_path.read_nvidia_link = orig_smi
+            self.assertEqual(fake["cur_gen"], 1)
+            self.assertEqual(live["cur_gen"], 4)
+            self.assertEqual(live["max_gen"], 4)
+            self.assertEqual(live["cur_width"], 16)
 
     def test_snapshot_reads_sysfs(self):
         with tempfile.TemporaryDirectory() as td:

@@ -31,7 +31,8 @@ SUITES = {
         "help_parser": ("cli_parser", "build_parser"),
         "help_hint": (
             "以下为全部可透传参数，写在命令末尾或 workflow 的 extra 里。\n"
-            "入口默认还会带上: --config lt_loop_config.json --auto-devices --min-auto-dsp 1"
+            "入口默认还会带上: --config lt_loop_config.json --auto-devices --min-auto-dsp 1\n"
+            "命令行写了 -d/--device 时，以指定设备为准，不再附加 --auto-devices"
         ),
     },
     "mixed_stress": {
@@ -116,6 +117,48 @@ SUITE_ALIASES = {
 }
 
 
+def _with_suite_parser(name):
+    """Import one suite argparse builder. Caller must run the returned cleanup.
+
+    Each suite has its own top-level package name (both mixed and multi use
+    ``core``). Drop the previous one before importing, or the second import
+    still sees the first suite's module.
+    """
+    info = SUITES.get(name)
+    if not info:
+        raise ValueError("unknown suite %r" % name)
+    parser_spec = info.get("help_parser")
+    if not parser_spec:
+        return None, None
+    import importlib
+    mod_name, attr = parser_spec
+    cwd = info["cwd"]
+    prefix = mod_name.split(".")[0]
+    old_path = list(sys.path)
+    saved = {}
+    for key in list(sys.modules):
+        if key == prefix or key.startswith(prefix + "."):
+            saved[key] = sys.modules.pop(key)
+
+    def cleanup():
+        sys.path[:] = old_path
+        for key in list(sys.modules):
+            if key == prefix or key.startswith(prefix + "."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved)
+
+    try:
+        if cwd not in sys.path:
+            sys.path.insert(0, cwd)
+        mod = importlib.import_module(mod_name)
+        parser = getattr(mod, attr)()
+        parser.prog = info["script"]
+    except Exception:
+        cleanup()
+        raise
+    return parser, cleanup
+
+
 def suite_help_text(name: str) -> str:
     """Return suite CLI help without running the full script (no hang on heavy imports)."""
     info = SUITES.get(name)
@@ -129,37 +172,66 @@ def suite_help_text(name: str) -> str:
     ]
     parser_spec = info.get("help_parser")
     if parser_spec:
-        mod_name, attr = parser_spec
-        cwd = info["cwd"]
-        # Each suite has its own top-level package name (both mixed and multi use
-        # ``core``). Drop the previous one before importing, or the second --help
-        # still shows the first suite's module.
-        import importlib
-        prefix = mod_name.split(".")[0]
-        old_path = list(sys.path)
-        for key in list(sys.modules):
-            if key == prefix or key.startswith(prefix + "."):
-                sys.modules.pop(key, None)
+        cleanup = None
         try:
-            if cwd not in sys.path:
-                sys.path.insert(0, cwd)
-            mod = importlib.import_module(mod_name)
-            builder = getattr(mod, attr)
-            parser = builder()
-            parser.prog = info["script"]
+            parser, cleanup = _with_suite_parser(name)
             lines.append("")
             lines.append(parser.format_help().rstrip())
         except Exception as e:
             lines.append("(无法加载 argparse 帮助: %s)" % e)
             lines.append("请直接执行: python3 %s --help" % script)
         finally:
-            sys.path[:] = old_path
-            for key in list(sys.modules):
-                if key == prefix or key.startswith(prefix + "."):
-                    sys.modules.pop(key, None)
+            if cleanup:
+                cleanup()
     else:
         lines.append("请直接执行: python3 %s --help" % script)
     return "\n".join(lines)
+
+
+def argparse_error_line(text):
+    """Return the argparse ``prog: error: ...`` line, or empty."""
+    for line in reversed(str(text or "").splitlines()):
+        stripped = line.strip()
+        if ": error:" in stripped or stripped.startswith("error:"):
+            return stripped
+    return ""
+
+
+def suite_argv_error(suite, extra_argv=None, diag_home=""):
+    """Parse the argv this suite will receive. Return argparse stderr, or empty.
+
+    Config files are applied later by the suite itself. This only catches
+    command-line errors such as ``-j 5,6``, before any DUT work starts.
+    """
+    info = SUITES.get(suite)
+    if not info or not info.get("help_parser"):
+        return ""
+    import io
+    import contextlib
+
+    argv, _home, _bin = _build_argv(info, extra_argv, diag_home)
+    cleanup = None
+    err = io.StringIO()
+    try:
+        parser, cleanup = _with_suite_parser(suite)
+    except Exception:
+        # A broken local parser must not hide a runnable suite. The remote
+        # process still rejects bad arguments; the entry then lifts that error.
+        return ""
+    try:
+        try:
+            with contextlib.redirect_stderr(err):
+                parser.parse_args(argv)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            if code == 0:
+                return ""
+            text = err.getvalue().strip()
+            return text or ("%s: error: argument parse failed (rc=%s)" % (info["script"], code))
+        return ""
+    finally:
+        if cleanup:
+            cleanup()
 
 
 def recover_host_and_passthrough(host, username, password, extras):
@@ -374,8 +446,38 @@ def _upload_suites(ssh, remote_dir, suite_names, logger=None):
     )
 
 
+def _extra_has_device(extra_argv) -> bool:
+    for raw in extra_argv or []:
+        token = str(raw)
+        if token in ("-d", "--device") or token.startswith("--device="):
+            return True
+        if token.startswith("-d") and token != "-d" and not token.startswith("--"):
+            return True
+    return False
+
+
+def _drop_auto_device_defaults(argv):
+    out = []
+    skip_next = False
+    for token in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--auto-devices":
+            continue
+        if token == "--min-auto-dsp":
+            skip_next = True
+            continue
+        if str(token).startswith("--min-auto-dsp="):
+            continue
+        out.append(token)
+    return out
+
+
 def _build_argv(info, extra_argv, diag_home):
     argv = list(info["default_args"])
+    if extra_argv and info.get("script") == "pcie_lt_test.py" and _extra_has_device(extra_argv):
+        argv = _drop_auto_device_defaults(argv)
     if extra_argv:
         argv.extend(list(extra_argv))
     home, diag_bin = diag_env_exports(diag_home or "")

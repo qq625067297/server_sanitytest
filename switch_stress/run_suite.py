@@ -1897,7 +1897,7 @@ def capture_start(ctx):
     ctx.end()
 
 
-def main(argv):
+def build_parser():
     parser = argparse.ArgumentParser(description="双 Switch fabric 压测")
     parser.add_argument("--priority", default="P0", help="默认 P0 只跑 Switch 压测。P0,P1,P2 或 all 跑该优先级全部用例")
     parser.add_argument("--case", default="", help="只跑这些编号，逗号分隔。会覆盖 --priority")
@@ -1920,6 +1920,11 @@ def main(argv):
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--export-md", action="store_true")
     parser.add_argument("--build", action="store_true")
+    return parser
+
+
+def main(argv):
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.self_test:

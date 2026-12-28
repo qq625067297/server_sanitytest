@@ -28,6 +28,7 @@ sudo python3 pcie_lt_test.py -d 0000:03:00.0 --all
 ```
 
 - `--auto-devices`：只收集下游挂了外设的 **DSP**
+- 命令行写了 `-d`/`--device` 时，只测指定设备；入口默认带上的 `--auto-devices` 不再生效。BDF 会规范成 `0000:bb:dd.f`，`0000:a9:0.0` 按 `0000:a9:00.0` 执行
 - `-d` 与 `--auto-devices` 都跳过两类 DSP：下游全是 Switch 虚拟功能，或下游没有设备。虚拟功能是 vendor `0x205e` 且 device id 为 `0000`/`0010`/`0020`/`0030`。同 vendor 的其它 device id（`5104`/`5144`/`5048` 以及后续型号）都算 Switch 口。`--switch-device-id` 留空即全部接受；要只测某几款时再写成 `5104,5144`
 - `--auto-usp`：只发现 **USP**（可单独使用）
 - 两个都加：两者都收集；**每个模式内先跑完所有 DSP，再跑 USP**
@@ -63,6 +64,7 @@ USP 相关测试（SBR/D3hot 等）会影响下游 EP；同场混测时已按 DS
 | 6 Speed MinMax | 同上 | Gen1 ↔ Max ↔ Gen1 |
 | 7 ASPM L1 | **链路两端 LnkCtl**（DSP+EP 或 RP+USP） | 两端 LnkCap 都要报 L1 才写；两端都写成 ASPM=L1 后再关闭；缺一端则跳过 |
 
+- 选定设备后、任何 SBR / unbind 之前，先检查本场端口：宿主机 LnkSta 已起来，DSP/USP 下游外设配置空间可读；有 Port 映射时再读 Switch `port N` 的 Link Status / Width。残留断链（例如 DSP `x0`、下游 EP 头 `0xff`）直接停测，并写出该口当前状态。显式 `-d` 只检查指定口。
 - 整场开始、每个 mode 开始、每一轮 loop 执行前/后都会检查链路：DUT 配置空间可读、非 training、width/speed>0；**仅当 LnkCap 报 DLLLARC 时**才要求 DLL Active（部分 USP 不报 DLLLARC，LnkSta 常为 `DLActive-`，这不表示链路失败）。DSP 还要求下游 EP 可读。width 低于该 mode 开始时的基准即 FAIL，立刻停该模式。
 - 能力/环境不满足时记为 **SKIP**（不算 success）：如 Type7 两端 LnkCap 均无 ASPM L1、Type4 共同能力 < Gen3、Type3 缺 PM Cap。汇总里有 `skipped=`；仅有 skip 无 fail 时 `RESULT.txt` 为 `SKIP`（exit 0）。
 - 因其它设备失败触发全局 stop 而中断的口记为 **ABORT**（`aborted=`），即使前面已有成功轮也不打 PASS，**不算本口 FAIL**；根因看 `failed_devices` 与对应 `device.log` 里的 `[ERROR]`。

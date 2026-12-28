@@ -13,7 +13,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Shared sshpass/scp plumbing (comm/remote_run.py).
-from comm.remote_run import control_command, pull_tar, scp as _scp, ssh_base as _ssh_base
+from comm.remote_run import (
+    control_command, pull_tar, stream_command, scp as _scp, ssh_base as _ssh_base,
+)
 
 UPLOAD_NAMES = (
     "run_suite.py",
@@ -91,6 +93,28 @@ def build_argv(
     if extra:
         argv.extend(shlex.split(str(extra)))
     return argv
+
+
+def argv_error(argv):
+    """Parse run_suite.py argv. Return argparse stderr, or empty."""
+    import contextlib
+    import io
+
+    from switch_stress.run_suite import build_parser
+
+    parser = build_parser()
+    parser.prog = "run_suite.py"
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            parser.parse_args(list(argv or []))
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        if code == 0:
+            return ""
+        text = err.getvalue().strip()
+        return text or "run_suite.py: error: argument parse failed (rc=%s)" % code
+    return ""
 
 
 def result_path_in(run_dir):
@@ -237,12 +261,23 @@ def run_remote(
     )
     if logger:
         logger.info("switch_stress remote: %s", remote_cmd)
+    pending = [""]
+
+    def emit(text):
+        print(text, end="", flush=True)
+        if not logger:
+            return
+        pending[0] += text
+        while "\n" in pending[0]:
+            line, pending[0] = pending[0].split("\n", 1)
+            logger.info("%s", line)
+
     try:
-        p = subprocess.run(
-            ssh + [remote_cmd], check=False,
-            timeout=max(600, int(run_timeout or 14400)),
-        )
-        rc = int(p.returncode)
+        rc = int(stream_command(
+            ssh + [remote_cmd], max(600, int(run_timeout or 14400)), emit,
+        ))
+        if pending[0] and logger:
+            logger.info("%s", pending[0])
     except subprocess.TimeoutExpired:
         if logger:
             logger.error("switch_stress remote timeout after %ss", run_timeout)

@@ -3,8 +3,13 @@
 
 - Baseline: collect once into the current run log dir / WORKFLOW_RUN_DIR.
 - Gate: compare live topology to that std. A dropped switch/EP aborts later
-  workflow steps. Width, driver, CE and speed fail that step only.
-  Speed-only soft-retries stay inside ``run_switchinfo_check``.
+  workflow steps. Width, driver, CE and speed fail that step; the next gated
+  step rechecks and stops if the link is still unhealthy.
+- Post compare always runs for gated steps. Full pre-check runs when the
+  verdict is missing, stale, or not healthy; otherwise only liveness.
+  Flash and crosslink mark the verdict stale. A successful reboot_main that
+  already compared switchinfo may write the verdict healthy; a failed reboot
+  stays stale. Speed-only soft-retries stay inside ``run_switchinfo_check``.
 """
 from __future__ import annotations
 
@@ -41,7 +46,7 @@ def gate_config(workflow: Optional[dict]) -> Dict[str, Any]:
         skip.add(str(item).strip().replace("-", "_"))
     return {
         "enabled": _as_bool(raw.get("enabled", True), True),
-        "pre": _as_bool(raw.get("pre", True), True),
+        "pre": _as_bool(raw.get("pre", False), False),
         "post": _as_bool(raw.get("post", True), True),
         "skip_entries": skip,
     }
@@ -145,6 +150,12 @@ def collect_and_publish_baseline(
     local_std = os.path.join(log_dir, WORKFLOW_STD_NAME) if log_dir else ""
     if not local_std or not os.path.isfile(local_std):
         raise RuntimeError("switchinfo baseline missing after collect: %s" % local_std)
+    from comm.switchinfo_links import snapshot_file_health_reasons
+    health_reasons = snapshot_file_health_reasons(local_std)
+    if health_reasons:
+        raise RuntimeError(
+            "switchinfo baseline unusable after collect: %s" % health_reasons[0]
+        )
 
     # switchinfo first; diagnostics --list / port map may auto-bind drivers.
     if pkg:
@@ -182,12 +193,108 @@ def collect_and_publish_baseline(
 
     wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
     published = publish_switchinfo_std_to_workflow(log_dir, wf_dir, logger=logger)
+    health_reasons = snapshot_file_health_reasons(local_std)
+    if health_reasons:
+        raise RuntimeError(
+            "switchinfo baseline unusable after publish: %s" % health_reasons[0]
+        )
+    if published:
+        health_reasons = snapshot_file_health_reasons(published)
+        if health_reasons:
+            raise RuntimeError(
+                "switchinfo baseline unusable after publish: %s" % health_reasons[0]
+            )
+    ready = published or local_std
     if logger:
         logger.info(
             "[switchinfo-gate] baseline ready local=%s published=%s",
             local_std, published or "(no WORKFLOW_RUN_DIR)",
         )
-    return published or local_std
+    return ready
+
+
+VERDICT_NAME = "switchinfo_verdict.json"
+TOPOLOGY_CHANGE_ENTRIES = frozenset({
+    "flashfw_main",
+    "flashfw_inband_main",
+    "crosslink_fun_main",
+    "reboot_main",
+})
+
+
+def verdict_path(workflow_dir: Optional[str]) -> Optional[str]:
+    if not workflow_dir:
+        return None
+    return os.path.join(workflow_dir, VERDICT_NAME)
+
+
+def load_verdict(workflow_dir: Optional[str]) -> Optional[Dict[str, Any]]:
+    path = verdict_path(workflow_dir)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        import json
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def save_verdict(
+    workflow_dir: Optional[str],
+    status: str,
+    step: str,
+    *,
+    stale: bool = False,
+    detail: str = "",
+    logger=None,
+) -> None:
+    path = verdict_path(workflow_dir)
+    if not path:
+        return
+    import json
+    payload = {
+        "status": status,
+        "step": step,
+        "stale": bool(stale),
+        "detail": detail or "",
+    }
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+    except OSError as e:
+        if logger:
+            logger.warning("[switchinfo-gate] write verdict failed: %s", e)
+        return
+    if logger:
+        logger.info(
+            "[switchinfo-gate] verdict status=%s stale=%s step=%s",
+            status, int(bool(stale)), step,
+        )
+
+
+def verdict_requires_recheck(workflow_dir: Optional[str]) -> bool:
+    """True when the last verdict is missing, stale, or not healthy."""
+    verdict = load_verdict(workflow_dir)
+    if not verdict:
+        return True
+    if verdict.get("stale"):
+        return True
+    return str(verdict.get("status") or "") != "healthy"
+
+
+def mark_topology_changed(workflow_dir: Optional[str], step: str, logger=None) -> None:
+    verdict = load_verdict(workflow_dir) or {}
+    save_verdict(
+        workflow_dir,
+        str(verdict.get("status") or "healthy"),
+        step,
+        stale=True,
+        detail="topology changed",
+        logger=logger,
+    )
 
 
 # Remote check_switchinfo fail_status bits (comm/switchinfo.py).
@@ -248,6 +355,47 @@ def gate_failure_is_forced_stop(ret, diff_keys=None, error_info=None) -> bool:
     if fields & _LOST_DIFF_MARKERS:
         return True
     return False
+
+
+def run_liveness_probe(
+    logger,
+    host: str,
+    username: str,
+    password: str,
+    *,
+    workflow_dir: Optional[str] = None,
+) -> int:
+    """Cheap check that baseline live-link ports still answer.
+
+    Return 0 when every probed BDF is still present with readable config and
+    a non-zero width. Non-zero means the caller should run the full gate.
+    """
+    from stress.reboottest.runner import _push_local_switchinfo_baseline
+    from comm.switchinfo import remote_liveness_probe
+
+    wf_dir = (workflow_dir or "").strip() or None
+    if not wf_dir:
+        wf_dir = (os.environ.get(WORKFLOW_RUN_DIR_ENV) or "").strip() or None
+    wf_std = workflow_std_path(wf_dir) if wf_dir else None
+    if not wf_std or not os.path.isfile(wf_std):
+        if logger:
+            logger.error("[switchinfo-gate] liveness: 当次目录无 %s", WORKFLOW_STD_NAME)
+        return 1
+    if not _push_local_switchinfo_baseline(logger, host, username, password, wf_std):
+        if logger:
+            logger.error("[switchinfo-gate] liveness: push std to DUT failed")
+        return 1
+    try:
+        rc = remote_liveness_probe(logger, host, username, password)
+    except Exception as e:
+        if logger:
+            logger.error("[switchinfo-gate] liveness probe failed: %s", e)
+        return 1
+    if rc != 0 and logger:
+        logger.error("[switchinfo-gate] liveness probe failed rc=%s", rc)
+    elif logger:
+        logger.info("[switchinfo-gate] liveness probe OK")
+    return 0 if rc == 0 else 1
 
 
 def run_topology_gate(

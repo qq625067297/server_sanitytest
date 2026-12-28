@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import signal
 import sys
@@ -116,13 +117,30 @@ def _write_result_file(log_dir: Union[str, Path], status: str, lines: List[str])
     return path
 
 
+_PCI_BDF_RE = re.compile(
+    r"^(?:(?P<dom>[0-9a-fA-F]{1,4}):)?"
+    r"(?P<bus>[0-9a-fA-F]{1,2}):"
+    r"(?P<dev>[0-9a-fA-F]{1,2})\."
+    r"(?P<fn>[0-7])$"
+)
+
+
 def _normalize_pci_bdf(bdf: str) -> str:
+    """规范成 sysfs 使用的 dddd:bb:dd.f，例如 0000:a9:0.0 -> 0000:a9:00.0。"""
     s = (bdf or "").strip()
     if not s:
         return s
-    if s.count(":") == 1 and "." in s:
-        return f"0000:{s}"
-    return s
+    m = _PCI_BDF_RE.match(s)
+    if not m:
+        if s.count(":") == 1 and "." in s:
+            return f"0000:{s}"
+        return s
+    return "%04x:%02x:%02x.%x" % (
+        int(m.group("dom") or "0", 16),
+        int(m.group("bus"), 16),
+        int(m.group("dev"), 16),
+        int(m.group("fn"), 16),
+    )
 
 class PortType(IntEnum):
     """PCIe 端口类型"""
@@ -492,7 +510,31 @@ def _expand_device_args(device_args: List[str]) -> List[str]:
                 continue
             devices.append(token)
 
-    return list(dict.fromkeys(devices))
+    normalized: List[str] = []
+    for dev in devices:
+        nb = _normalize_pci_bdf(dev)
+        normalized.append(nb if _PCI_BDF_RE.match(nb) else dev)
+    return list(dict.fromkeys(normalized))
+
+
+def cli_device_args(argv: Optional[List[str]] = None) -> List[str]:
+    """只收集命令行里的 -d/--device，不包含配置文件默认值。"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        token = str(args[i])
+        if token in ("-d", "--device"):
+            if i + 1 < len(args):
+                out.append(str(args[i + 1]))
+                i += 2
+                continue
+        elif token.startswith("--device="):
+            out.append(token.split("=", 1)[1])
+        elif token.startswith("-d") and token != "-d" and not token.startswith("--"):
+            out.append(token[2:])
+        i += 1
+    return out
 
 def _pci_sysfs_id_hex(bdf: str, field: str) -> str:
     bdf_n = _normalize_pci_bdf(bdf)

@@ -342,8 +342,8 @@ def lane_margin_cli():
             help="在本机（DUT）直接跑，不经 SSH（不上传 zip；--tool 须为本机/DUT 已有路径）",
         ),
         click.option(
-            "--timeout", type=int, default=40, show_default=True,
-            help="lm 串口单次超时秒（建议 >=35）",
+            "--timeout", type=int, default=120, show_default=True,
+            help="lm 串口单次等待上限秒（出表后提前结束；211 DSP 实测约 60s）",
         ),
         click.option(
             "--count", type=int, default=1, show_default=True,

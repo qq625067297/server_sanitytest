@@ -54,11 +54,24 @@ def _drain_available(ser, max_chunk=65536):
     return ser.read(min(waiting, max_chunk))
 
 
+# Firmware appends NUL after Please wait and after cmd>. Decode must drop them
+# before prompt matching. lm is asynchronous: Please wait is followed by silence,
+# and cmd> appears when that measurement finishes.
+
+
+def _serial_text(buf):
+    if not buf:
+        return ""
+    if isinstance(buf, str):
+        return buf.replace("\x00", "")
+    return buf.replace(b"\x00", b"").decode(errors="ignore")
+
+
 def _prompt_seen(buf):
     """True when the CLI prompt has come back after command output."""
     if not buf:
         return False
-    text = buf.decode(errors="ignore")
+    text = _serial_text(buf)
     # Prefer prompt at end-of-stream (allow trailing whitespace/CR).
     if re.search(r"(?:^|\n|\r)cmd>\s*$", text):
         return True
@@ -70,12 +83,12 @@ def _prompt_seen(buf):
 def _please_wait_pending(buf):
     """True while ``lm``/margin cmd said Please wait but lane table not started.
 
-    Some firmwares echo ``cmd>`` right after the wait line (or leftover prompt
-    bytes remain). Manual waits ~30s; early-exit must not treat that as done.
+    The command is still running. Silence here is expected; cmd> comes back
+    when the measurement finishes.
     """
     if not buf:
         return False
-    text = buf.decode(errors="ignore")
+    text = _serial_text(buf)
     low = text.lower()
     if "please wait" not in low:
         return False
@@ -104,7 +117,6 @@ def read_until_idle_or_prompt(
     chunks = []
     last_rx = time.time()
     got_any = False
-
     while time.time() < deadline:
         data = _drain_available(ser)
         if data:
@@ -120,8 +132,11 @@ def read_until_idle_or_prompt(
 
         idle_for = time.time() - last_rx
         buf = b"".join(chunks)
-        # lm: after "Please wait..." firmware is silent ~30s; ignore premature cmd>/idle.
+        # lm is asynchronous. After Please wait the port stays silent until
+        # the measurement finishes; cmd> is the end of that command.
         if _please_wait_pending(buf):
+            if _prompt_seen(buf) and idle_for >= idle_settle:
+                break
             time.sleep(0.01)
             continue
         if got_any and _prompt_seen(buf) and idle_for >= idle_settle:
@@ -156,6 +171,54 @@ def serread(address, serialport=SERIALPORT):
         ser.close()
     parsevalue = re.search(b"value = ([0-9a-f]+)", retcontent)
     return parsevalue.group(1)
+
+
+def serlisten(serialport=SERIALPORT, wait_timeout=DEFAULT_COMMAND_TIMEOUT, save_path=None):
+    """Read an in-flight command response. Do not send a new command.
+
+    ``lm`` keeps measuring after the caller times out. Opening the port and
+    sending ``lm`` again concatenates the late first table with a second table.
+    This path only drains bytes that are already queued or still arriving.
+    The input buffer is left intact so a table that arrived while the port was
+    closed is not discarded.
+    """
+    ser = _open_serial(serialport, read_timeout=0.05)
+    try:
+        retcontent = read_until_idle_or_prompt(
+            ser,
+            overall_timeout=wait_timeout,
+            idle_settle=DEFAULT_IDLE_SETTLE,
+            require_prompt=True,
+            force_full_timeout=False,
+        )
+    finally:
+        ser.close()
+
+    if save_path:
+        try:
+            with open(save_path, "wb") as f:
+                f.write(retcontent)
+        except Exception as e:
+            if logger:
+                logger.error(f"failed to save serial output to {save_path}: {e}")
+
+    text = retcontent.decode(errors="ignore")
+    for line in re.split(r"\r\n|\n|\r", text):
+        if str(line).strip() in ("", "cmd>"):
+            continue
+        if logger:
+            logger.info(str(line))
+    has_table = re.search(r"lane\s+\d+\s*:\s*timing", text, re.I)
+    if not _prompt_seen(retcontent) and not has_table:
+        if logger:
+            logger.error(
+                "serial listen incomplete (no lane table within %ss)",
+                wait_timeout,
+            )
+        raise TimeoutError(
+            "serial listen incomplete within %ss" % wait_timeout
+        )
+    return retcontent
 
 
 def sersend(
@@ -221,27 +284,45 @@ def sersend(
 
 
 def checkserialport():
+    """Confirm the CLI answers a carriage return before any command is sent.
+
+    An idle switch prompt replies with ``cmd>``. No bytes means the command
+    line is not accepting input, so the caller must not send the command.
+    ``--listen`` does not use this probe: an in-flight ``lm`` stays silent
+    until the measurement finishes.
+    """
+    ser = None
+    retdata = b""
     try:
         ser = _open_serial(SERIALPORT, read_timeout=0.2)
         ser.write(b"\r")
         retdata = read_until_idle_or_prompt(ser, overall_timeout=3, idle_settle=0.2)
-        if b'password' in retdata:
+        if b"password" in retdata:
             ser.write(b"sudo@2025\r")
             retdata += read_until_idle_or_prompt(ser, overall_timeout=3, idle_settle=0.2)
-        if retdata == b'':
-            raise Exception("not data get")
-    except serial.SerialException:
-        logger.error(f"Serial port: {SERIALPORT} is busy...")
-        return
-    else:
+        if retdata == b"":
+            if logger:
+                logger.error("%s 回车无回显，不发送命令", SERIALPORT)
+            sys.exit(1)
         ser.write(b"\r\n")
-        retdata = read_until_idle_or_prompt(ser, overall_timeout=3, idle_settle=0.2)
-        if b'cmd>' in retdata:
-            logger.info(f"{SERIALPORT} is command serial port")
-        ser.close()
+        echoed = read_until_idle_or_prompt(ser, overall_timeout=3, idle_settle=0.2)
+        if b"cmd>" in retdata or b"cmd>" in echoed:
+            if logger:
+                logger.info("%s is command serial port", SERIALPORT)
+    except serial.SerialException:
+        if logger:
+            logger.error("Serial port: %s is busy...", SERIALPORT)
+        return
+    finally:
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
     if not SERIALPORT:
-        logger.error("Cannot find command serial port")
-        exit(1)
+        if logger:
+            logger.error("Cannot find command serial port")
+        sys.exit(1)
 
 
 ####main####
@@ -253,23 +334,37 @@ if __name__ == '__main__':
         "--early-exit", action="store_true", default=False,
         help="cmd>/idle 后立即返回，不等满 --timeout（供 lm 等长命令）",
     )
+    parser.add_argument(
+        "--listen", action="store_true", default=False,
+        help="不发送命令，只收取仍在输出的回显（lm 超时后的迟到 lane 表）",
+    )
     parser.add_argument("uart")
     parser.add_argument("board")
-    parser.add_argument("command", nargs='+')
+    parser.add_argument("command", nargs='*')
     args = parser.parse_args()
 
     SERIALPORT = args.uart
     BOARD = args.board
     logger = set_logger(BOARD)
-    checkserialport()
     try:
-        sersend(
-            " ".join(args.command),
-            serialport=SERIALPORT,
-            wait_timeout=args.timeout,
-            save_path=args.save,
-            force_full_timeout=False if args.early_exit else None,
-        )
+        if args.listen:
+            # Do not probe or write CR: the previous lm may still be measuring.
+            serlisten(
+                serialport=SERIALPORT,
+                wait_timeout=args.timeout,
+                save_path=args.save,
+            )
+        else:
+            if not args.command:
+                parser.error("command required unless --listen")
+            checkserialport()
+            sersend(
+                " ".join(args.command),
+                serialport=SERIALPORT,
+                wait_timeout=args.timeout,
+                save_path=args.save,
+                force_full_timeout=False if args.early_exit else None,
+            )
     except TimeoutError as e:
         if logger:
             logger.error("%s", e)

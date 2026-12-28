@@ -25,6 +25,8 @@ __all__ = [
     "parse_rxm_rows",
     "parse_rxm_summary_kv",
     "recs_for_port",
+    "lane_result_error",
+    "negotiated_width_lanes",
 ]
 
 # 判定：0 轴上下 (below=|neg|, above=pos) 任一侧 < 阈值 → fail。
@@ -44,6 +46,20 @@ SID_HDR_RE = re.compile(
     re.I,
 )
 PAIR_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*$")
+_WIDTH_LANES_RE = re.compile(r"^x(\d+)$", re.I)
+
+
+def negotiated_width_lanes(width: Any) -> Optional[int]:
+    """Negotiated lane count from ``x16 / x16`` or ``x16``. None if unread."""
+    text = str(width or "").strip()
+    if not text:
+        return None
+    left = text.split("/", 1)[0].strip()
+    matched = _WIDTH_LANES_RE.match(left)
+    if not matched:
+        return None
+    lanes = int(matched.group(1))
+    return lanes if lanes > 0 else None
 
 
 def parse_rxm_rows(text: str) -> List[Tuple[int, float, float, float, float]]:
@@ -122,6 +138,7 @@ def parse_rxm_output(
         )
         judged["lane"] = lane
         lanes.append(judged)
+    lanes, table_count = _last_lane_table(lanes)
     clean = (text or "").replace("\x00", "")
     low = clean.lower()
     unsupported = "input cmd not support" in low or (
@@ -134,6 +151,8 @@ def parse_rxm_output(
         "voltage_threshold": thr_v,
         "lanes": lanes,
         "unsupported": unsupported,
+        "table_count": table_count,
+        "capture_error": _capture_error(table_count),
         "pass_count": sum(1 for L in lanes if L.get("result") == "pass"),
         "fail_count": sum(1 for L in lanes if L.get("result") != "pass"),
         "raw_tail": clean[-2000:],
@@ -161,6 +180,66 @@ def margin_sides_ok(lo: float, hi: float, threshold: float) -> Tuple[bool, float
         above = abs(float(hi))
     ok = (below >= float(threshold)) and (above >= float(threshold))
     return ok, below, above
+
+
+def _last_lane_table(
+    lanes: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Split a capture when lane numbers restart. Keep the last table.
+
+    A timed-out ``lm`` can still be printing when the next capture starts, so
+    one file may contain lane 0..15 twice. Those are two measurements, not 32
+    lanes on one port.
+    """
+    if not lanes:
+        return [], 0
+    tables: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    prev: Optional[int] = None
+    for lane in lanes:
+        num = int(lane.get("lane"))
+        if current and prev is not None and num <= prev:
+            tables.append(current)
+            current = []
+        current.append(lane)
+        prev = num
+    if current:
+        tables.append(current)
+    return tables[-1], len(tables)
+
+
+def _capture_error(table_count: int) -> str:
+    if int(table_count or 0) > 1:
+        return "duplicate lane table (%s tables)" % int(table_count)
+    return ""
+
+
+def lane_result_error(
+    parsed: Dict[str, Any],
+    expected_lanes: Optional[int] = None,
+) -> str:
+    """Why this parsed table cannot be a clean port result. Empty if usable."""
+    capture = str(parsed.get("capture_error") or "").strip()
+    if capture:
+        return capture
+    lanes = parsed.get("lanes") or []
+    ids = []
+    for lane in lanes:
+        try:
+            ids.append(int(lane.get("lane")))
+        except (TypeError, ValueError):
+            return "lane id unreadable"
+    if len(ids) != len(set(ids)):
+        return "duplicate lane id"
+    if ids and sorted(ids) != list(range(len(ids))):
+        return "lane id not 0..%s" % (len(ids) - 1)
+    try:
+        expect = int(expected_lanes) if expected_lanes else 0
+    except (TypeError, ValueError):
+        expect = 0
+    if expect > 0 and len(ids) != expect:
+        return "lane count %s != width x%s" % (len(ids), expect)
+    return ""
 
 
 def judge_lane(
@@ -270,6 +349,7 @@ def parse_lm_output(
         judged["timing_result"] = judged["timing_result"]
         judged["voltage_result"] = judged["voltage_result"]
         lanes.append(judged)
+    lanes, table_count = _last_lane_table(lanes)
 
     unsupported = "input cmd not support" in clean.lower() or (
         "not support" in clean.lower() and "lane" not in clean.lower()
@@ -280,6 +360,8 @@ def parse_lm_output(
         "voltage_threshold": thr_v,
         "lanes": lanes,
         "unsupported": unsupported,
+        "table_count": table_count,
+        "capture_error": _capture_error(table_count),
         "pass_count": sum(1 for L in lanes if L.get("result") == "pass"),
         "fail_count": sum(1 for L in lanes if L.get("result") != "pass"),
         "raw_tail": clean[-2000:],

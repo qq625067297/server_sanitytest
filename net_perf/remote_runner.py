@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import shlex
+import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +68,77 @@ def build_argv(mode="net", extra=None, bdf=None, duration=None, stress=None,
     return argv
 
 
+def argv_error(argv):
+    """Check perf_test.sh argv the same way the scripts reject bad flags.
+
+    Return the script error text, or empty. Does not execute the test.
+    """
+    argv = [str(item) for item in (argv or [])]
+    if not argv:
+        return "perf_test.sh: 缺少模式 ib 或 net"
+    mode = argv[0].strip().lower()
+    rest = argv[1:]
+    if mode == "--mode":
+        if not rest:
+            return "perf_test.sh: --mode 缺少 ib 或 net"
+        mode = rest[0].strip().lower()
+        rest = rest[1:]
+    if mode not in ("ib", "net"):
+        return "未知模式: %s" % argv[0]
+
+    if mode == "net":
+        known = ("--duration", "--mtu", "--parallel", "--mps", "--stress", "--proto", "--bdf")
+        values = {
+            "--duration": "10",
+            "--mtu": "9000",
+            "--parallel": "8",
+            "--stress": "0",
+            "--proto": "all",
+            "--mps": "512",
+        }
+    else:
+        known = ("--duration", "--size", "--mps", "--stress", "--bdf")
+        values = {
+            "--duration": "5",
+            "--stress": "0",
+            "--mps": "512",
+            "--size": "512K",
+        }
+
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        if token in ("-h", "--help"):
+            return "perf_test.sh: --help"
+        if token not in known:
+            return "未知参数: %s" % token
+        if idx + 1 >= len(rest):
+            return "%s 缺少参数" % token
+        values[token] = rest[idx + 1]
+        idx += 2
+
+    duration = values["--duration"]
+    if not duration.isdigit() or int(duration) < 1:
+        return "--duration 必须是正整数"
+    stress = values["--stress"]
+    if not stress.isdigit():
+        return "--stress 必须是大于等于 0 的整数秒"
+    mps = values["--mps"]
+    if mps not in ("512", "keep"):
+        return "--mps 只能是 512 或 keep"
+    if mode == "net":
+        mtu = values["--mtu"]
+        if mtu != "keep" and (not mtu.isdigit() or int(mtu) < 1500):
+            return "--mtu 只能是 keep，或大于等于 1500 的整数"
+        parallel = values["--parallel"]
+        if not parallel.isdigit() or int(parallel) < 1:
+            return "--parallel 必须是正整数"
+        proto = values["--proto"].lower()
+        if proto not in ("all", "tcp", "udp"):
+            return "--proto 只能是 all、tcp 或 udp"
+    return ""
+
+
 # 兼容旧名；语义已改为「当次目录」，禁止按历史 mtime 选最新。
 find_latest_summary = find_this_run_summary
 
@@ -108,13 +180,49 @@ def load_summary_pass(summary_path):
     return (None if passed is None else bool(passed)), fails
 
 
-def run_local(extra_argv, logger=None):
-    """Run perf_test.sh on this host (must be the NIC machine, usually root)."""
+def _local_run_id(extra_argv):
+    argv = list(extra_argv or [])
+    mode = "net"
+    if argv and str(argv[0]).strip().lower() in ("ib", "net"):
+        mode = str(argv[0]).strip().lower()
+    return "%s_%s" % (mode, _run_stamp())
+
+
+def _copy_this_run_logs(run_id, pull_to, logger=None):
+    """Copy only this RUN_ID directory into pull_to. Never pick older logs."""
+    src = os.path.join(HERE, "logs", run_id)
+    dest = os.path.join(pull_to, run_id)
+    if not os.path.isdir(src):
+        if logger:
+            logger.warning("net_perf local this-run dir missing: %s", src)
+        return None
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    if logger:
+        logger.info("copied net_perf local logs -> %s", dest)
+    return dest
+
+
+def run_local(extra_argv, logger=None, pull_to=None):
+    """Run perf_test.sh on this host (must be the NIC machine, usually root).
+
+    The script writes ``logs/${RUN_ID}/`` under the package dir. Copy only
+    that this-run directory into ``pull_to`` so the entry can judge the
+    same artifacts as a remote pull.
+    """
     script = os.path.join(HERE, "perf_test.sh")
     cmd = ["/bin/bash", script] + list(extra_argv or [])
+    run_id = _local_run_id(extra_argv)
+    env = os.environ.copy()
+    env["RUN_ID"] = run_id
     if logger:
         logger.info("net_perf local cmd: %s", " ".join(cmd))
-    return int(subprocess.run(cmd, cwd=HERE, check=False).returncode)
+        logger.info("net_perf RUN_ID=%s", run_id)
+    rc = int(subprocess.run(cmd, cwd=HERE, env=env, check=False).returncode)
+    if pull_to:
+        _copy_this_run_logs(run_id, pull_to, logger=logger)
+    return rc
 
 
 def _remote_run_dir_from_line(line, remote_dir):
@@ -134,7 +242,28 @@ def _remote_run_dir_from_line(line, remote_dir):
     return None
 
 
-def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=7200, on_issue=None):
+_PREREQ_MARKERS = (
+    "没有 iperf3",
+    "没有 python3",
+    "iperf3 不支持",
+    "没有 sockperf",
+    "没有可测试的端口对",
+)
+
+
+def prerequisite_from_dut_lines(lines):
+    """Return the DUT line that names a missing test prerequisite, if any."""
+    for line in lines or []:
+        text = str(line or "").strip()
+        if text.startswith("[dut]"):
+            text = text[5:].strip()
+        for marker in _PREREQ_MARKERS:
+            if marker in text:
+                return text
+    return ""
+
+
+def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=7200, on_issue=None, dut_lines=None):
     """Run remote_cmd over ssh, streaming stdout line-by-line into logger.
 
     Returns ``(rc, seen_run_dir_or_None)``.
@@ -144,6 +273,8 @@ def _stream_remote_ssh(ssh, remote_cmd, remote_dir, logger=None, run_timeout=720
 
     def _emit(text):
         nonlocal seen_run_dir
+        if dut_lines is not None and text:
+            dut_lines.append(text)
         if seen_run_dir is None:
             got = _remote_run_dir_from_line(text, remote_dir)
             if got:
@@ -258,15 +389,21 @@ def run_remote(
         logger.info("net_perf RUN_ID=%s remote=%s", run_id, expected_remote)
         logger.info("net_perf remote: %s", remote_cmd)
 
+    dut_lines = []
     try:
         rc, seen_run_dir = _stream_remote_ssh(
             ssh, remote_cmd, remote_dir, logger=logger, run_timeout=run_timeout, on_issue=note,
+            dut_lines=dut_lines,
         )
     except Exception as e:
         note("execute", "controller_error", str(e))
         return 1, None
     if rc and not any(issue["stage"] == "execute" for issue in issues):
-        note("execute", "command_nonzero", "SSH/远端命令退出码 %s，请结合 DUT 输出定位" % rc)
+        prereq = prerequisite_from_dut_lines(dut_lines)
+        if prereq:
+            note("execute", "command_nonzero", "SSH/远端命令退出码 %s：%s" % (rc, prereq))
+        else:
+            note("execute", "command_nonzero", "SSH/远端命令退出码 %s，请结合 DUT 输出定位" % rc)
 
     pulled = None
     if pull_to:

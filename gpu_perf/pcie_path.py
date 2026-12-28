@@ -146,6 +146,42 @@ def read_mps_bytes(bdf):
     return None
 
 
+_GEN_TO_GTS = {
+    1: "2.5",
+    2: "5.0",
+    3: "8.0",
+    4: "16.0",
+    5: "32.0",
+    6: "64.0",
+}
+
+
+def read_nvidia_link(index):
+    """NVIDIA current/max Gen and width. sysfs drops to Gen1 as soon as traffic stops."""
+    code, out = _run([
+        "nvidia-smi",
+        "--query-gpu=pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max",
+        "--format=csv,noheader,nounits",
+        "-i",
+        str(index),
+    ])
+    if code != 0:
+        return None
+    parts = [part.strip() for part in (out or "").strip().split(",")]
+    if len(parts) < 4:
+        return None
+    try:
+        cur_gen = int(parts[0])
+        max_gen = int(parts[1])
+        cur_width = int(parts[2])
+        max_width = int(parts[3])
+    except ValueError:
+        return None
+    if cur_gen <= 0 or max_gen <= 0 or cur_width <= 0 or max_width <= 0:
+        return None
+    return cur_gen, max_gen, cur_width, max_width
+
+
 def snapshot_one(index, sysfs_root="/sys/bus/pci/devices"):
     bdf = gpu_bdf(index)
     rec = {
@@ -169,6 +205,17 @@ def snapshot_one(index, sysfs_root="/sys/bus/pci/devices"):
     rec["max_width"] = parse_width(read_text(os.path.join(base, "max_link_width")))
     _gt, rec["cur_gen"] = parse_link_speed(rec["cur_speed"])
     _gt, rec["max_gen"] = parse_link_speed(rec["max_speed"])
+    # Live DUT only. Unit tests pass a fake sysfs root and must keep those values.
+    if sysfs_root == "/sys/bus/pci/devices":
+        smi = read_nvidia_link(index)
+        if smi:
+            cur_gen, max_gen, cur_width, max_width = smi
+            rec["cur_gen"] = cur_gen
+            rec["max_gen"] = max_gen
+            rec["cur_width"] = cur_width
+            rec["max_width"] = max_width
+            rec["cur_speed"] = "%s GT/s PCIe" % _GEN_TO_GTS.get(cur_gen, cur_gen)
+            rec["max_speed"] = "%s GT/s PCIe" % _GEN_TO_GTS.get(max_gen, max_gen)
     rec["replay"] = read_replay(index)
     rec["mps"] = read_mps_bytes(bdf)
     return rec
@@ -218,7 +265,8 @@ def evaluate_link(pre_rows, post_rows, replay_max=10):
         pre_gen = before.get("cur_gen")
         pre_width = before.get("cur_width")
         if None not in (pre_gen, pre_width, cur_gen, cur_width):
-            stable = pre_gen == cur_gen and pre_width == cur_width
+            # Idle links drop to Gen1 and train back up under load. Only a drop fails.
+            stable = cur_gen >= pre_gen and cur_width >= pre_width
             checks.append((
                 stable,
                 "%s 负载前后 Gen%s x%s -> Gen%s x%s"

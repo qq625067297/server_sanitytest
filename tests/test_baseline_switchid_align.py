@@ -18,8 +18,19 @@ class BaselineSwitchidAlignTest(unittest.TestCase):
         calls = []
         with tempfile.TemporaryDirectory() as tmp:
             std = os.path.join(tmp, "switchinfo_std.json")
+            healthy = [{
+                "type": "USP",
+                "device_bdf": "0000:81:00.0",
+                "vendor_id": "205e",
+                "device_id": "0100",
+                "cfg_vendor_id": "205e",
+                "cfg_device_id": "0100",
+                "header_type": "01",
+                "current_width": "x16",
+                "switchid": 0,
+            }]
             with open(std, "w", encoding="utf-8") as fh:
-                json.dump([{"type": "USP", "switchid": 0}], fh)
+                json.dump(healthy, fh)
                 fh.write("\n")
 
             def _collect(*_a, **_k):
@@ -40,7 +51,10 @@ class BaselineSwitchidAlignTest(unittest.TestCase):
             def _publish(*_a, **_k):
                 calls.append("publish")
                 self.assertTrue(os.path.isfile(std))
-                return os.path.join(tmp, "published_std.json")
+                published = os.path.join(tmp, "published_std.json")
+                with open(published, "w", encoding="utf-8") as fh:
+                    json.dump(healthy, fh)
+                return published
 
             logger = mock.Mock()
             with mock.patch(

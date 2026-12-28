@@ -158,10 +158,13 @@ def collect_lane_margin(
             pass
         logger.info("[lane-margin] cmd: %s", " ".join(redacted))
 
-    # Wall budget: cover remote SSH + multi-port lm; do not use readline-only
-    # loops (host drop leaves SSH half-open and readline blocks forever).
-    to = max(35, int(timeout or 40))
-    hard_timeout = max(900, (to + 45) * 8 + 300)
+    # The child lane_margin_test.py owns the DUT wait. This outer budget must
+    # cover that wait; the old 900s cap killed collection before summary.json.
+    try:
+        from comm.lane_margin_test import lane_margin_controller_budget
+        hard_timeout = lane_margin_controller_budget(timeout=int(timeout or 70), count=1)
+    except Exception:
+        hard_timeout = 86400 * 2 + 900
     streamed_table = False
     try:
         from comm.remote_run import stream_command

@@ -242,7 +242,7 @@ def run_remote(
     except subprocess.TimeoutExpired:
         if logger:
             logger.error("gpu_perf remote timed out")
-        return 124, None
+        rc = 124
 
     pulled = None
     if pull_to:

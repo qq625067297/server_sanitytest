@@ -41,9 +41,15 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
     )
     if logger:
         logger.info("nvme_perf remote: %s", cmd)
-    proc = subprocess.run(
-        ssh + [cmd], check=False, timeout=max(120, int(run_timeout or 7200)),
-    )
+    try:
+        proc = subprocess.run(
+            ssh + [cmd], check=False, timeout=max(120, int(run_timeout or 7200)),
+        )
+        rc = int(proc.returncode or 0)
+    except subprocess.TimeoutExpired:
+        if logger:
+            logger.error("nvme_perf remote timed out")
+        rc = 124
     pulled = None
     if pull_to:
         os.makedirs(pull_to, exist_ok=True)
@@ -58,7 +64,7 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
             if logger:
                 logger.error("pull nvme logs failed: %s", remote_log)
             return 1, pulled
-    return int(proc.returncode or 0), pulled
+    return rc, pulled
 
 
 def run_local(argv, logger=None):

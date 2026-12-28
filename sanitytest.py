@@ -149,9 +149,10 @@ def run_cmd(ctx, job, entry, list_steps):
             "  (各 step 日志均在: %s/steps/<id>/；打包打此目录即可)"
             % (wf_log_dir or "…"),
         ]
+        from comm.workflow import format_workflow_step_line
         for sid, ent, rc in results:
-            lines.append("  %s (%s): %s (rc=%s)" % (
-                sid, ent, "PASS" if rc == 0 else "FAIL", rc,
+            lines.append(format_workflow_step_line(
+                sid, ent, rc, collect_dir=wf_log_dir or None,
             ))
         _emit_final_verdict(logger, "workflow", not failed, lines=lines)
         sys.exit(0 if not failed else (failed[0][2] or 1))

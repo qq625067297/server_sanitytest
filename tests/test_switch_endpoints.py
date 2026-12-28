@@ -127,12 +127,23 @@ class SwitchEndpointTest(unittest.TestCase):
     def test_workflow_step_status_keeps_skip(self):
         import json
         import tempfile
-        from comm.workflow import _step_status
+        from comm.workflow import _step_status, format_workflow_step_line
 
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "result.json"), "w", encoding="utf-8") as fh:
                 json.dump({"status": "SKIP"}, fh)
             self.assertEqual(_step_status(tmp, 0), "SKIP")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            step_dir = os.path.join(tmp, "steps", "nvme_perf")
+            os.makedirs(step_dir)
+            with open(os.path.join(step_dir, "result.json"), "w", encoding="utf-8") as fh:
+                json.dump({"status": "SKIP", "exit_code": 0}, fh)
+            line = format_workflow_step_line(
+                "nvme_perf", "nvme_perf_main", 0, collect_dir=tmp,
+            )
+            self.assertEqual(line, "  nvme_perf (nvme_perf_main): SKIP (rc=0)")
+            self.assertNotIn("PASS", line)
 
 
 if __name__ == "__main__":

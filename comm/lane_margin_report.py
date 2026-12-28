@@ -9,8 +9,15 @@
 """
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from comm.lane_margin_parse import lane_result_error
+except ImportError:
+    from lane_margin_parse import lane_result_error  # type: ignore
 
 __all__ = [
     "format_lane_line",
@@ -22,6 +29,9 @@ __all__ = [
     "group_ports_by_switch",
     "build_by_switch",
     "format_full_result_text",
+    "ensure_lane_margin_summary",
+    "lane_margin_cases",
+    "lane_margin_metrics",
 ]
 
 
@@ -78,10 +88,23 @@ def compact_port_result(item: Dict[str, Any], parsed: Dict[str, Any]) -> Dict[st
         status = "UNSUPPORTED"
     elif not lines:
         status = "NO_DATA"
-    elif parsed.get("fail_count", 0) > 0 or int(item.get("serial_rc") or 0) != 0:
-        status = "FAIL"
     else:
-        status = "PASS"
+        expect_lanes = item.get("width_lanes")
+        lanes = parsed.get("lanes") or []
+        if (
+            item.get("mode") == "inband"
+            and len(lanes) == 1
+            and lanes[0].get("lane") == 0
+        ):
+            expect_lanes = None
+        if (
+            parsed.get("fail_count", 0) > 0
+            or int(item.get("serial_rc") or 0) != 0
+            or lane_result_error(parsed, expect_lanes)
+        ):
+            status = "FAIL"
+        else:
+            status = "PASS"
     kind = _port_kind(item.get("type"))
     return {
         "switch_id": item["switch_id"],
@@ -268,3 +291,219 @@ def format_full_result_text(
 
     lines.append("### LANE_MARGIN_END result=%s ###" % overview.get("result"))
     return "\n".join(lines).rstrip() + "\n"
+
+
+_RAW_NAME_RE = re.compile(
+    r"^(lm|rxm)_idx(\d+)_sid([^_]+)_(USP|DSP|Fab|UNK)_stn(\d+)_port(\d+)_pid(\d+)_rec(\d+)\.txt$",
+    re.I,
+)
+
+
+def _read_raw_text(path: str) -> str:
+    with open(path, "rb") as fh:
+        return fh.read().decode(errors="ignore").replace("\x00", "")
+
+
+def _rows_from_raw_dir(raw_dir: str) -> List[Dict[str, Any]]:
+    """Rebuild compact port rows from saved lm/rxm captures."""
+    if not raw_dir or not os.path.isdir(raw_dir):
+        return []
+    try:
+        from comm.lane_margin_parse import parse_lm_output, parse_rxm_output
+    except ImportError:
+        from lane_margin_parse import parse_lm_output, parse_rxm_output  # type: ignore
+
+    rows = []
+    for name in sorted(os.listdir(raw_dir)):
+        matched = _RAW_NAME_RE.match(name)
+        if not matched:
+            continue
+        mode, index, sid, kind, stn, port, portid, rec = matched.groups()
+        path = os.path.join(raw_dir, name)
+        try:
+            text = _read_raw_text(path)
+        except OSError:
+            continue
+        inband = mode.lower() == "rxm"
+        parsed = (
+            parse_rxm_output(text) if inband else parse_lm_output(text)
+        )
+        kind = _port_kind(kind)
+        item = {
+            "switch_id": sid,
+            "board": "sw-i%s" % index,
+            "stn": int(stn),
+            "port": int(port),
+            "portid": int(portid),
+            "rec": int(rec),
+            "type": kind,
+            "gen": "",
+            "serial_rc": 0 if parsed.get("lanes") else 1,
+            "save": path,
+            "cmd": (
+                "rxm -s %s -p %s -l 0xff -r %s" % (stn, port, rec)
+                if inband else "lm %s %s %s" % (stn, portid, rec)
+            ),
+            "mode": "inband" if inband else "serial",
+        }
+        rows.append(compact_port_result(item, parsed))
+    return rows
+
+
+def _summary_from_rows(port_rows: List[Dict[str, Any]], host: str = "") -> Dict[str, Any]:
+    by_switch = build_by_switch(port_rows)
+    overall_ok = all(
+        (sw.get("result") == "PASS") for sw in by_switch.values()
+    ) if by_switch else False
+    overview = {
+        "host": host,
+        "result": "PASS" if overall_ok and port_rows else ("FAIL" if port_rows else "SKIP"),
+        "ports_total": len(port_rows),
+        "ports_pass": sum(1 for p in port_rows if p.get("result") == "PASS"),
+        "ports_fail": sum(1 for p in port_rows if p.get("result") != "PASS"),
+        "USP": _type_stats(port_rows, "USP"),
+        "DSP": _type_stats(port_rows, "DSP"),
+        "Fab": _type_stats(port_rows, "Fab"),
+        "switches": sorted(by_switch.keys(), key=_board_sort_key),
+        "rebuilt_from_raw": True,
+    }
+    return {
+        "result": overview["result"],
+        "overview": overview,
+        "by_switch": by_switch,
+        "ports": port_rows,
+    }
+
+
+def _load_json(path: str) -> Optional[Dict[str, Any]]:
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_rebuilt_reports(out_dir: str, summary: Dict[str, Any]) -> None:
+    summary_path = os.path.join(out_dir, "summary.json")
+    with open(summary_path, "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    console_path = os.path.join(out_dir, "console_result.txt")
+    text = format_full_result_text(summary.get("by_switch") or {}, summary.get("overview") or {})
+    with open(console_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def ensure_lane_margin_summary(out_dir: str) -> Dict[str, Any]:
+    """Return a summary that includes port rows, rebuilding from raw if needed.
+
+    A finished run already wrote ``summary.json``. A timeout can leave only
+    ``raw/`` captures; those are parsed here so ``result.json`` still has the
+    measured lanes.
+    """
+    out_dir = out_dir or ""
+    summary_path = os.path.join(out_dir, "summary.json") if out_dir else ""
+    data = _load_json(summary_path)
+    if data and isinstance(data.get("ports"), list) and data.get("ports"):
+        return data
+
+    ports: List[Dict[str, Any]] = []
+    rebuilt = False
+    if data and isinstance(data.get("rounds"), list):
+        for rnd in data.get("rounds") or []:
+            if not isinstance(rnd, dict):
+                continue
+            iter_dir = str(rnd.get("dir") or "")
+            if not iter_dir:
+                continue
+            child = ensure_lane_margin_summary(iter_dir)
+            for row in child.get("ports") or []:
+                item = dict(row)
+                item["iter"] = rnd.get("iter")
+                ports.append(item)
+        if ports:
+            merged = dict(data)
+            merged["ports"] = ports
+            overview = dict(merged.get("overview") or {})
+            overview["ports_total"] = len(ports)
+            overview["ports_pass"] = sum(1 for p in ports if p.get("result") == "PASS")
+            overview["ports_fail"] = len(ports) - int(overview["ports_pass"])
+            merged["overview"] = overview
+            return merged
+
+    raw_rows = _rows_from_raw_dir(os.path.join(out_dir, "raw")) if out_dir else []
+    if raw_rows:
+        rebuilt_summary = _summary_from_rows(raw_rows)
+        if data:
+            rebuilt_summary["overview"]["host"] = (data.get("overview") or {}).get("host") or ""
+        _write_rebuilt_reports(out_dir, rebuilt_summary)
+        rebuilt = True
+        rebuilt_summary["rebuilt_from_raw"] = rebuilt
+        return rebuilt_summary
+    return data or {}
+
+
+def lane_margin_metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
+    overview = (summary or {}).get("overview") or {}
+    metrics = {}
+    for key in (
+        "ports_total", "ports_pass", "ports_fail", "USP", "DSP", "Fab",
+        "timing_threshold", "voltage_threshold", "rounds_total", "rounds_pass",
+        "rounds_fail",
+    ):
+        if key in overview and overview.get(key) is not None:
+            metrics[key] = overview.get(key)
+    if summary.get("rebuilt_from_raw") or overview.get("rebuilt_from_raw"):
+        metrics["rebuilt_from_raw"] = True
+    return metrics
+
+
+def lane_margin_cases(summary: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """One result.json case per measured port, including lane lines."""
+    cases = []
+    for port in (summary or {}).get("ports") or []:
+        if not isinstance(port, dict):
+            continue
+        board = str(port.get("board") or "sw")
+        kind = _port_kind(port.get("type") or port.get("USP/DSP"))
+        stn = port.get("stn")
+        port_no = port.get("port")
+        rec = port.get("rec")
+        status = "PASS" if port.get("result") == "PASS" else "FAIL"
+        failed = [str(line) for line in (port.get("failed") or [])]
+        lanes = [str(line) for line in (port.get("lanes") or [])]
+        name = "%s %s stn%s port%s rec%s" % (board, kind, stn, port_no, rec)
+        if port.get("iter") is not None:
+            name = "iter%s %s" % (port.get("iter"), name)
+        item_id = "lane_margin.%s.%s.stn%s.port%s.rec%s" % (
+            re.sub(r"[^a-zA-Z0-9._-]+", "_", board).strip("_").lower() or "sw",
+            kind.lower() or "port",
+            stn, port_no, rec,
+        )
+        if port.get("iter") is not None:
+            item_id = "lane_margin.iter%s.%s" % (port.get("iter"), item_id.split(".", 1)[1])
+        message = "; ".join(failed) if failed else (
+            "" if lanes else "no lane data"
+        )
+        cases.append({
+            "item_id": item_id,
+            "name": name,
+            "status": status,
+            "metrics": {
+                "pass_lanes": port.get("pass_lanes"),
+                "fail_lanes": port.get("fail_lanes"),
+                "gen": port.get("gen"),
+                "rec": rec,
+                "cmd": port.get("cmd"),
+            },
+            "message": message,
+            "extra": {
+                "result": port.get("result"),
+                "lanes": lanes,
+                "failed": failed,
+            },
+        })
+    return cases

@@ -306,13 +306,14 @@ def _is_speed_only_issue(ret, diff_keys, error_info=None):
     return False
 
 
-def run_switchinfo_check(logger, host, username, password, save_file, check_info, vendor=None, download_local_path=None, display_name=None, baseline_compare=True, ignore_mep_driver=None, ignore_link_speed=None, ignore_gpu_link_speed=None):
+def run_switchinfo_check(logger, host, username, password, save_file, check_info, vendor=None, download_local_path=None, display_name=None, baseline_compare=True, ignore_mep_driver=None, ignore_link_speed=None, ignore_gpu_link_speed=None, drop_identical=True):
     """Collect/check switchinfo on DUT; optional pruned baseline compare.
 
     Pass/fail rules:
     - remote check_info rc != 0 => fail
     - local pruned baseline DIFF (authoritative) => fail, even if remote said pass
     - local IDENTICAL => success and drop the per-iter json artifact
+    - downloaded snapshot with unusable devices fails even when pruned compare is IDENTICAL
     - missing local baseline / unable to compare when required => fail (fail-closed)
     - speed-only fails may be retried (GPU/ASPM often retrain after idle downclock)
     """
@@ -418,19 +419,35 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
                 except Exception as e:
                     logger.warning(f"[switchinfo] local compare failed: {e}")
                     status, keys = None, []
-                if status in ("IDENTICAL", "DIFF"):
-                    compare_ok = True
-                if status == "IDENTICAL":
+                from comm.switchinfo_links import snapshot_file_health_reasons
+                health_reasons = snapshot_file_health_reasons(download_local_path)
+                if health_reasons:
+                    for msg in health_reasons:
+                        logger.error("[switchinfo] %s", msg)
                     if ret == 0:
-                        try:
-                            os.unlink(download_local_path)
-                            saved = False
-                            note = "identical to baseline (local pruned), skip saving switchinfo json"
+                        ret = 1
+                    compare_ok = False
+                    note = "downloaded snapshot unusable"
+                elif status in ("IDENTICAL", "DIFF"):
+                    compare_ok = True
+                if health_reasons:
+                    diff_keys = []
+                elif status == "IDENTICAL":
+                    if ret == 0:
+                        if drop_identical:
+                            try:
+                                os.unlink(download_local_path)
+                                saved = False
+                                note = "identical to baseline (local pruned), skip saving switchinfo json"
+                                diff_keys = []
+                                logger.info(f"[switchinfo] identical to baseline, removed {download_local_path}")
+                            except Exception as e:
+                                note = "identical to baseline (local pruned), remove artifact failed"
+                                logger.warning(f"[switchinfo] remove identical file failed: {e}")
+                        else:
+                            note = "identical to baseline (local pruned), keep switchinfo json"
                             diff_keys = []
-                            logger.info(f"[switchinfo] identical to baseline, removed {download_local_path}")
-                        except Exception as e:
-                            note = "identical to baseline (local pruned), remove artifact failed"
-                            logger.warning(f"[switchinfo] remove identical file failed: {e}")
+                            logger.info(f"[switchinfo] identical to baseline, kept {download_local_path}")
                     else:
                         note = "pruned identical but remote check failed; keep switchinfo json"
                         diff_keys = []
@@ -454,7 +471,7 @@ def run_switchinfo_check(logger, host, username, password, save_file, check_info
             break
         if attempt < attempts and _is_speed_only_issue(ret, diff_keys):
             logger.warning(
-                f"[switchinfo] speed/width-only mismatch on attempt {attempt}/{attempts}; "
+                f"[switchinfo] speed-only mismatch on attempt {attempt}/{attempts}; "
                 f"wait {speed_delay:.0f}s for PCIe retrain then retry"
             )
             time.sleep(speed_delay)
@@ -698,6 +715,14 @@ def collect_switchinfo_baseline(
     log_dir = get_log_dir_path(logger)
     local_std = f"{log_dir}/switchinfo_std.json"
     effective_vendor = _resolve_switchinfo_vendor(swvendor)
+    try:
+        remotecmd(
+            "command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; "
+            "command -v rocm-smi >/dev/null 2>&1 && rocm-smi -i >/dev/null 2>&1; true",
+            logger, host, username, password, timeout=30, quiet=True,
+        )
+    except Exception:
+        pass
     ret, saved, _diff, _compare_ok = run_switchinfo_check(
         logger, host, username, password, "switchinfo_std.json", 0,
         vendor=effective_vendor,
@@ -706,11 +731,20 @@ def collect_switchinfo_baseline(
         baseline_compare=False,
         ignore_mep_driver=ignore_mep_driver,
     )
-    usable = bool(saved) and ret == 0 and switchinfo_snapshot_ok(local_std)
+    health_reasons = []
+    if os.path.isfile(local_std):
+        from comm.switchinfo_links import snapshot_file_health_reasons
+        health_reasons = snapshot_file_health_reasons(local_std)
+    usable = (
+        bool(saved) and ret == 0 and switchinfo_snapshot_ok(local_std)
+        and not health_reasons
+    )
     if not usable:
         # Failed SFTP get creates a 0-byte local file. Do not push that back
         # onto the DUT, and do not leave it for a later exists() check.
-        if os.path.isfile(local_std) and not switchinfo_snapshot_ok(local_std):
+        if os.path.isfile(local_std) and (
+            not switchinfo_snapshot_ok(local_std) or health_reasons
+        ):
             try:
                 os.remove(local_std)
             except OSError:
@@ -734,7 +768,14 @@ def collect_switchinfo_baseline(
             isinstance(error_info, dict)
             and error_info.get("current_width_not_match_cap_width")
         )
-        if headline:
+        if health_reasons:
+            msg = (
+                "switchinfo baseline rejected: device on tree but unusable — %s "
+                "(rc=%s, downloaded=%s)"
+                % (health_reasons[0], ret, bool(saved))
+            )
+            code = "switchinfo_baseline_unusable"
+        elif headline:
             msg = (
                 "switchinfo baseline rejected: %s "
                 "(rc=%s, downloaded=%s)"

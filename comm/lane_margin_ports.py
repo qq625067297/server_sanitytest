@@ -25,9 +25,14 @@ __all__ = [
     "link_is_up",
     "port_kind",
     "port_skip_reason",
+    "parse_ltssm_current_state",
+    "ltssm_is_l0",
+    "ltssm_skip_reason",
 ]
 MIN_GEN = 4
 GEN_RE = re.compile(r"Gen\s*(\d+)", re.I)
+# diagnostics ltssm: STATE0 is the current state. STATE number grows older.
+_LTSSM_STATE0_RE = re.compile(r"STATE\s*0\s*:\s*(\S+)", re.I)
 
 
 def infer_modulus(stn_ports: List[Tuple[int, int]]) -> int:
@@ -153,4 +158,28 @@ def port_skip_reason(
         return "no negotiated gen (%s)" % (port.get("speed") or "-")
     if nego < int(min_gen) or nego > int(max_gen):
         return "gen%s not in Gen%s-Gen%s" % (nego, min_gen, max_gen)
+    return None
+
+
+def parse_ltssm_current_state(text: str) -> str:
+    """Current LTSSM name from ``diagnostics ltssm``. Empty if STATE0 is absent."""
+    matched = _LTSSM_STATE0_RE.search(text or "")
+    if not matched:
+        return ""
+    return matched.group(1).strip()
+
+
+def ltssm_is_l0(state: str) -> bool:
+    """Lane margin needs the current state to be L0. L0s and Recovery do not count."""
+    name = str(state or "").strip()
+    return name == "L0" or name.startswith("L0.")
+
+
+def ltssm_skip_reason(text: str) -> Optional[str]:
+    """Why this LTSSM dump cannot run lane margin. None means current state is L0."""
+    state = parse_ltssm_current_state(text)
+    if not state:
+        return "ltssm unread"
+    if not ltssm_is_l0(state):
+        return "ltssm=%s" % state
     return None

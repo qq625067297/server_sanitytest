@@ -8,15 +8,23 @@ from comm.lane_margin_test import (
     _normalize_count,
     _port_kind,
     build_parser,
+    lane_result_error,
     negotiated_gen,
+    negotiated_width_lanes,
     parse_diagnostics_list,
+    parse_lm_output,
+    parse_port_all,
     parse_rxm_output,
     parse_rxm_rows,
+    ltssm_skip_reason,
+    parse_ltssm_current_state,
     port_skip_reason,
     recs_for_port,
+    run_lm_serial,
     select_targets,
     serial_help_has_lm,
 )
+from comm.lane_margin_report import compact_port_result
 
 
 SAMPLE = """
@@ -112,6 +120,30 @@ class TargetFilterTest(unittest.TestCase):
         self.assertEqual(recs_for_port("F-DSP", args), [1])
 
 
+class LtssmL0GateTest(unittest.TestCase):
+    def test_state0_l0_can_margin(self):
+        text = (
+            "STATE0:     L0                   SPEED:    Gen5\n"
+            "STATE1:     Recovery.Idle        SPEED:    Gen5\n"
+        )
+        self.assertEqual(parse_ltssm_current_state(text), "L0")
+        self.assertIsNone(ltssm_skip_reason(text))
+
+    def test_gen5_but_not_l0_is_skipped(self):
+        text = (
+            "STATE0:     Recovery.RcvrLock    SPEED:    Gen5\n"
+            "STATE1:     L0                   SPEED:    Gen5\n"
+        )
+        self.assertEqual(ltssm_skip_reason(text), "ltssm=Recovery.RcvrLock")
+
+    def test_l0s_is_not_l0(self):
+        text = "STATE0: L0s SPEED: Gen4\n"
+        self.assertEqual(ltssm_skip_reason(text), "ltssm=L0s")
+
+    def test_missing_state0_is_unread(self):
+        self.assertEqual(ltssm_skip_reason("no ltssm here"), "ltssm unread")
+
+
 class SerialHelpLmProbeTest(unittest.TestCase):
     def test_help_lists_lm(self):
         text = "cmd>\nhelp\n  aer\n  lm <stid> <portid> <rec>  - lane margin\n  pvt\ncmd>"
@@ -125,6 +157,252 @@ class SerialHelpLmProbeTest(unittest.TestCase):
         self.assertIsNone(serial_help_has_lm(""))
         self.assertIsNone(serial_help_has_lm("   "))
 
+
+def _lm_table(lanes, voltage="-200.00, 200.00"):
+    rows = []
+    for lane in range(lanes):
+        rows.append(
+            "lane %s: timing [-0.30, 0.30]--pass, voltage [%s]--pass"
+            % (lane, voltage)
+        )
+    return "\n".join(rows) + "\ncmd>\n"
+
+
+class LmTableParseTest(unittest.TestCase):
+    def test_one_x16_table_is_sixteen_lanes(self):
+        parsed = parse_lm_output(_lm_table(16))
+        self.assertEqual(len(parsed["lanes"]), 16)
+        self.assertEqual(parsed["pass_count"], 16)
+        self.assertEqual(parsed["table_count"], 1)
+        self.assertEqual(parsed["capture_error"], "")
+        self.assertEqual(lane_result_error(parsed, 16), "")
+
+    def test_two_tables_are_not_thirty_two_lanes(self):
+        text = _lm_table(16, "-222.00, 230.00") + "cmd>lm 0 1 1\n" + _lm_table(16)
+        parsed = parse_lm_output(text)
+        self.assertEqual(parsed["table_count"], 2)
+        self.assertEqual(len(parsed["lanes"]), 16)
+        self.assertEqual(parsed["pass_count"], 16)
+        self.assertIn("duplicate lane table", parsed["capture_error"])
+        self.assertIn("duplicate lane table", lane_result_error(parsed, 16))
+
+    def test_lane_count_must_match_width(self):
+        parsed = parse_lm_output(_lm_table(16))
+        self.assertEqual(
+            lane_result_error(parsed, 8),
+            "lane count 16 != width x8",
+        )
+
+    def test_port_all_reads_negotiated_width(self):
+        text = (
+            "0      0       DSP     4096    256    512     "
+            "Gen4 / Gen5    x16 / x16    Common without ssc    17      UP\n"
+        )
+        ports = parse_port_all(text)
+        self.assertEqual(ports[0]["width_lanes"], 16)
+        self.assertEqual(negotiated_width_lanes(ports[0]["width"]), 16)
+        targets = select_targets(ports, modulus=4, min_gen=4, max_gen=5)
+        self.assertEqual(targets[0]["width_lanes"], 16)
+
+    def test_compact_result_fails_duplicate_table(self):
+        text = _lm_table(16) + _lm_table(16)
+        parsed = parse_lm_output(text)
+        row = compact_port_result(
+            {
+                "switch_id": "0",
+                "board": "sw-0",
+                "type": "DSP",
+                "stn": 0,
+                "port": 0,
+                "portid": 1,
+                "rec": 1,
+                "gen": 4,
+                "serial_rc": 0,
+                "width_lanes": 16,
+                "mode": "serial",
+            },
+            parsed,
+        )
+        self.assertEqual(row["result"], "FAIL")
+        self.assertEqual(row["pass_lanes"], 16)
+
+
+class SerialPromptTest(unittest.TestCase):
+    def test_prompt_with_nul_is_seen(self):
+        from comm.serial_check import _prompt_seen
+
+        raw = b"Please wait for about 30 seconds...\n\x00\n\x00cmd>\x00"
+        self.assertTrue(_prompt_seen(raw))
+
+    def test_please_wait_prompt_means_command_finished(self):
+        from unittest import mock
+        import comm.serial_check as serial_check
+
+        payload = b"Please wait for about 30 seconds...\n\x00\n\x00cmd>\x00"
+
+        class FakeSer:
+            def __init__(self):
+                self.sent = False
+                self.in_waiting = 0
+
+            def read(self, _n):
+                self.in_waiting = 0
+                return b""
+
+        ser = FakeSer()
+        ser.in_waiting = len(payload)
+
+        def drain(_ser, max_chunk=65536):
+            if not ser.sent:
+                ser.sent = True
+                ser.in_waiting = 0
+                return payload
+            return b""
+
+        with mock.patch.object(serial_check, "_drain_available", side_effect=drain):
+            started = __import__("time").time()
+            got = serial_check.read_until_idle_or_prompt(
+                ser, overall_timeout=2, idle_settle=0.01, require_prompt=True,
+            )
+        self.assertIn(b"cmd>", got)
+        self.assertLess(__import__("time").time() - started, 1.0)
+
+    def test_please_wait_silence_keeps_reading_until_table(self):
+        from unittest import mock
+        import comm.serial_check as serial_check
+
+        chunks = [
+            b"Please wait for about 30 seconds...\n\x00",
+            b"lane 0: timing [-0.20, 0.26]--pass, voltage [-85.10, 98.05]--pass\n\x00",
+            b"cmd>\x00",
+        ]
+
+        class FakeSer:
+            in_waiting = 0
+
+        state = {"n": 0, "idle": 0}
+
+        def drain(_ser, max_chunk=65536):
+            if state["n"] < len(chunks):
+                # Stay silent for a few polls after Please wait, then deliver the table.
+                if state["n"] == 1 and state["idle"] < 3:
+                    state["idle"] += 1
+                    return b""
+                data = chunks[state["n"]]
+                state["n"] += 1
+                return data
+            return b""
+
+        with mock.patch.object(serial_check, "_drain_available", side_effect=drain):
+            got = serial_check.read_until_idle_or_prompt(
+                FakeSer(), overall_timeout=2, idle_settle=0.01, require_prompt=True,
+            )
+        self.assertIn(b"lane 0:", got)
+        self.assertIn(b"cmd>", got)
+
+
+class SerialProbeTest(unittest.TestCase):
+    def test_empty_carriage_return_does_not_continue(self):
+        from unittest import mock
+        import comm.serial_check as serial_check
+
+        fake = mock.Mock()
+        with mock.patch.object(serial_check, "_open_serial", return_value=fake):
+            with mock.patch.object(
+                serial_check, "read_until_idle_or_prompt", return_value=b"",
+            ):
+                serial_check.SERIALPORT = "/dev/ttyUSB9"
+                serial_check.logger = mock.Mock()
+                with self.assertRaises(SystemExit) as caught:
+                    serial_check.checkserialport()
+        self.assertEqual(caught.exception.code, 1)
+        fake.close.assert_called()
+        serial_check.logger.error.assert_called()
+
+    def test_prompt_reply_allows_the_command(self):
+        from unittest import mock
+        import comm.serial_check as serial_check
+
+        fake = mock.Mock()
+        replies = [b"\r\ncmd>\x00", b"\r\ncmd>\x00"]
+        with mock.patch.object(serial_check, "_open_serial", return_value=fake):
+            with mock.patch.object(
+                serial_check, "read_until_idle_or_prompt", side_effect=replies,
+            ):
+                serial_check.SERIALPORT = "/dev/ttyUSB9"
+                serial_check.logger = mock.Mock()
+                serial_check.checkserialport()
+        fake.close.assert_called()
+        self.assertEqual(fake.write.call_count, 2)
+
+
+class LmRetryListenTest(unittest.TestCase):
+    def test_timeout_listens_instead_of_resending_lm(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        calls = []
+
+        def fake_run_local(argv, timeout=120, cwd=None, env=None):
+            calls.append(list(argv))
+            save = argv[argv.index("--save") + 1]
+            if "--listen" in argv:
+                with open(save, "w", encoding="utf-8") as fh:
+                    fh.write(_lm_table(16))
+                return 0, "", ""
+            with open(save, "w", encoding="utf-8") as fh:
+                fh.write("Please wait for about 30 seconds...\n")
+            return 124, "", ""
+
+        logger = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = os.path.join(tmp, "lm.txt")
+            with mock.patch("comm.lane_margin_test.run_local", side_effect=fake_run_local):
+                with mock.patch("comm.lane_margin_test.time.sleep"):
+                    rc, text = run_lm_serial(
+                        "/dev/ttyUSB9", "sw-0", 0, 1, 1,
+                        "serial_check.py", 40, save_path, logger,
+                    )
+        self.assertEqual(rc, 0)
+        self.assertIn("lane 15:", text)
+        self.assertEqual(sum(1 for argv in calls if "--listen" in argv), 1)
+        self.assertEqual(
+            sum(1 for argv in calls if any(str(x).startswith("lm ") for x in argv)),
+            1,
+        )
+        self.assertIn("--timeout", calls[0])
+        self.assertGreaterEqual(int(calls[0][calls[0].index("--timeout") + 1]), 120)
+
+    def test_prompt_after_please_wait_does_not_resend(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        calls = []
+
+        def fake_run_local(argv, timeout=120, cwd=None, env=None):
+            calls.append(list(argv))
+            save = argv[argv.index("--save") + 1]
+            with open(save, "w", encoding="utf-8") as fh:
+                fh.write("Please wait for about 30 seconds...\ncmd>\n")
+            return 0, "", ""
+
+        logger = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = os.path.join(tmp, "lm.txt")
+            with mock.patch("comm.lane_margin_test.run_local", side_effect=fake_run_local):
+                rc, text = run_lm_serial(
+                    "/dev/ttyUSB9", "sw-0", 6, 2, 1,
+                    "serial_check.py", 40, save_path, logger,
+                )
+        self.assertEqual(rc, 0)
+        self.assertNotIn("lane ", text)
+        self.assertEqual(sum(1 for argv in calls if "--listen" in argv), 0)
+        self.assertEqual(
+            sum(1 for argv in calls if any(str(x).startswith("lm ") for x in argv)),
+            1,
+        )
 
 class CountOptionTest(unittest.TestCase):
     def test_normalize_count(self):
@@ -140,6 +418,7 @@ class CountOptionTest(unittest.TestCase):
         self.assertEqual(args.count, 1)
         args = build_parser().parse_args(["--count", "3"])
         self.assertEqual(args.count, 3)
+        self.assertGreaterEqual(build_parser().parse_args([]).timeout, 120)
 
 
 if __name__ == "__main__":

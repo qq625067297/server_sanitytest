@@ -51,6 +51,18 @@ class UserEntryTest(unittest.TestCase):
         self.assertIn("example.invalid", text)
         self.assertNotIn("192.168.10.175", text)
 
+    def test_example_workflow_collects_baseline_before_reboot(self):
+        import yaml
+        path = os.path.join(ROOT, "comm", "config", "workflow.example.yaml")
+        with open(path, encoding="utf-8") as fh:
+            job = yaml.safe_load(fh)
+        entries = [step.get("entry") for step in job["workflow"]["steps"]]
+        self.assertIn("switchinfo_baseline_main", entries)
+        self.assertLess(
+            entries.index("switchinfo_baseline_main"),
+            entries.index("reboot_main"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

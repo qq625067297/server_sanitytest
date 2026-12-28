@@ -62,14 +62,25 @@ reboot:
 
 workflow:
   name: acceptance
-  description: "烧录 → 重启压测 → GPU perf → multi_stress（按需改 enabled / args）"
+  description: "烧录 → 基线 → 重启压测 → GPU perf → multi_stress（按需改 enabled / args）"
   stop_on_fail: false
+  # 测后始终对比当次 switchinfo_std.json。结论缺失、过期或不健康时，下一项开测前做完整复查；否则只做存活检查。
+  # 存活检查失败再做完整复查。成功的 reboot_main 若已经对比过 switchinfo，可以把结论记为健康；失败的 reboot 保持过期。
+  switchinfo_gate:
+    enabled: true
+    pre: false
+    post: true
   steps:
     # 不需要烧录时改 enabled: false
     - id: flash
       entry: flashfw_main
       # 带内刷写另有 flashfw_inband_main（mode=once|cycle，用 fw_image*.bin）
       enabled: false
+
+    # 第一次 reboot 之前采集基线，否则后续门禁因缺少 switchinfo_std.json 拒绝开跑
+    - id: switchinfo_baseline
+      entry: switchinfo_baseline_main
+      enabled: true
 
     - id: reboot_warm
       entry: reboot_main

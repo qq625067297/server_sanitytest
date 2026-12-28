@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from comm.entry_support import _emit_final_verdict, _ensure_host
+from comm.entry_support import _emit_failed_result_if_missing, _emit_final_verdict, _ensure_host
 from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 
 
@@ -35,66 +35,99 @@ def register(cli):
         ts = run_stamp()
         log_dir, sub = resolve_run_log_dirs("nvme_perf", "nvme_perf_%s" % ts)
         logger = setup_logger(log_name="nvme_perf", sub_dir=sub, log_dir=log_dir)
-        pull_to = get_log_dir(logger) or log_dir
-        argv = [
-            "--mode", nvme_mode,
-            "--runtime", str(int(runtime)),
-            "--stress-runtime", str(int(stress_runtime)),
-        ]
-        if isinstance(disk, str):
-            chosen = [disk] if disk.strip() else []
-        else:
-            chosen = list(disk or ())
-        if disks:
-            chosen.extend(part.strip() for part in str(disks).split(",") if part.strip())
-        for item in chosen:
-            argv.extend(["--disk", item])
-        std = workflow_switchinfo_path()
-        if local:
-            if std:
-                argv.extend(["--switchinfo", std])
-            argv.extend(["--log-dir", pull_to])
-            rc = run_local(argv, logger=logger)
-        else:
-            _ensure_host(host, username, password)
-            if std:
-                argv.extend(["--switchinfo", "%s/switchinfo_std.json" % remote_dir.rstrip("/")])
-            rc, _pulled = run_remote(
-                logger, host, username, password, remote_dir, argv, pull_to,
-                run_timeout=run_timeout, switchinfo=std,
-            )
-        summary_path = os.path.join(pull_to, "summary.json")
-        if not os.path.isfile(summary_path):
-            # remote pull keeps the archive layout; search this run only
-            for root, _dirs, files in os.walk(pull_to):
-                if "summary.json" in files:
-                    summary_path = os.path.join(root, "summary.json")
-                    break
-        summary = {}
-        if os.path.isfile(summary_path):
-            with open(summary_path, "r", encoding="utf-8") as fh:
-                summary = json.load(fh)
-        skipped = bool(summary.get("skipped"))
-        if not summary and rc == 0:
-            rc = 1
-        if summary and not skipped and summary.get("pass") is False and rc == 0:
-            rc = 1
-        cases = []
-        for case in summary.get("cases") or []:
-            cases.append({
-                "item_id": case.get("item_id"),
-                "status": case.get("status") or ("PASS" if rc == 0 else "FAIL"),
-            })
-        _emit_final_verdict(
-            logger, "nvme_perf_main", rc == 0 and not skipped,
-            skipped=skipped,
-            lines=[
-                "mode: %s" % nvme_mode,
-                "disks: %s" % (", ".join(d.get("name", "") for d in summary.get("disks") or []) or "(none)"),
-                "log: %s" % (get_log_dir(logger) or pull_to),
-            ],
-            extras=list(summary.get("errors") or []),
-            exit_code=0 if skipped else rc,
-            cases=cases,
+        from comm.standalone_switchinfo import StandaloneSwitchinfo
+        _swinfo = StandaloneSwitchinfo(
+            logger, host, username, password, local=local,
         )
-        sys.exit(0 if skipped else rc)
+        _swinfo_done = False
+        _result_emitted = False
+        try:
+            _swinfo.start()
+            pull_to = get_log_dir(logger) or log_dir
+            argv = [
+                "--mode", nvme_mode,
+                "--runtime", str(int(runtime)),
+                "--stress-runtime", str(int(stress_runtime)),
+            ]
+            if isinstance(disk, str):
+                chosen = [disk] if disk.strip() else []
+            else:
+                chosen = list(disk or ())
+            if disks:
+                chosen.extend(part.strip() for part in str(disks).split(",") if part.strip())
+            for item in chosen:
+                argv.extend(["--disk", item])
+            std = workflow_switchinfo_path()
+            if local:
+                if std:
+                    argv.extend(["--switchinfo", std])
+                argv.extend(["--log-dir", pull_to])
+                rc = run_local(argv, logger=logger)
+            else:
+                _ensure_host(host, username, password)
+                if std:
+                    argv.extend(["--switchinfo", "%s/switchinfo_std.json" % remote_dir.rstrip("/")])
+                rc, _pulled = run_remote(
+                    logger, host, username, password, remote_dir, argv, pull_to,
+                    run_timeout=run_timeout, switchinfo=std,
+                )
+            summary_path = os.path.join(pull_to, "summary.json")
+            if not os.path.isfile(summary_path):
+                # remote pull keeps the archive layout; search this run only
+                for root, _dirs, files in os.walk(pull_to):
+                    if "summary.json" in files:
+                        summary_path = os.path.join(root, "summary.json")
+                        break
+            summary = {}
+            if os.path.isfile(summary_path):
+                with open(summary_path, "r", encoding="utf-8") as fh:
+                    summary = json.load(fh)
+            skipped = bool(summary.get("skipped"))
+            if not summary and rc == 0:
+                rc = 1
+            if summary and not skipped and summary.get("pass") is False and rc == 0:
+                rc = 1
+            cases = []
+            for case in summary.get("cases") or []:
+                cases.append({
+                    "item_id": case.get("item_id"),
+                    "status": case.get("status") or ("PASS" if rc == 0 else "FAIL"),
+                })
+            _post = _swinfo.finish()
+            _swinfo_done = True
+            if _post and rc == 0:
+                rc = _post
+                skipped = False
+            _emit_final_verdict(
+                logger, "nvme_perf_main", rc == 0 and not skipped,
+                skipped=skipped,
+                lines=[
+                    "mode: %s" % nvme_mode,
+                    "disks: %s" % (", ".join(d.get("name", "") for d in summary.get("disks") or []) or "(none)"),
+                    "log: %s" % (get_log_dir(logger) or pull_to),
+                ],
+                extras=list(summary.get("errors") or []),
+                exit_code=0 if skipped else rc,
+                cases=cases,
+            )
+            _result_emitted = True
+            sys.exit(0 if skipped else rc)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+            if not _result_emitted:
+                _emit_failed_result_if_missing(
+                    logger, "nvme_perf_main", code,
+                    lines=["nvme_perf_main failed before FINAL RESULT"],
+                )
+            raise
+        except Exception as exc:
+            if not _result_emitted:
+                logger.error("nvme_perf_main failed before FINAL RESULT: %s", exc)
+                _emit_failed_result_if_missing(
+                    logger, "nvme_perf_main", 1,
+                    lines=["nvme_perf_main failed before FINAL RESULT: %s" % exc],
+                )
+            raise
+        finally:
+            if not _swinfo_done:
+                _swinfo.finish()

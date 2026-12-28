@@ -302,6 +302,17 @@ def _step_status(step_dir, rc):
     return _normalize_status(exit_code=rc)
 
 
+def format_workflow_step_line(step_id, entry, rc, collect_dir=None):
+    """User-facing step summary. SKIP with rc=0 must stay SKIP, not PASS."""
+    step_dir = None
+    if collect_dir:
+        step_dir = os.path.join(
+            collect_dir, "steps", _safe_step_dirname(step_id),
+        )
+    status = _step_status(step_dir, rc)
+    return "  %s (%s): %s (rc=%s)" % (step_id, entry, status, rc)
+
+
 def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional[str]:
     """Why this step must abort the rest of the workflow.
 
@@ -311,7 +322,7 @@ def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional
       - flash failure
       - reboot forced-stop (exit 2: fatal stage/code, preflight, or baseline not collected)
       - switchinfo baseline step failed (no snapshot to compare)
-      - switchinfo pre/post gate forced stop (掉 SW/EP，或基线/检查没做成)
+      - switchinfo gate forced stop, or a required pre-check that is still unhealthy
     """
     if gate_failed:
         return "switchinfo gate"
@@ -384,11 +395,10 @@ def _resolve_workflow_crosslink(
         return cached
     tool = _fabric_tool(logger, merged, state)
     timeout = int(merged.get("cmd_timeout") or 180)
-    if (
-        classify_crosslink(spec, empty_means="none") == CROSSLINK_AUTO
-        and state.get("applied")
-    ):
-        # Occupied crosslink ports disappear from cs get; clear before picking again.
+    if classify_crosslink(spec, empty_means="none") == CROSSLINK_AUTO:
+        # Occupied crosslink ports disappear from cs get. A previous suite may
+        # have left fabric set, so clear before the first auto pick as well as
+        # before a later re-pick in this same workflow.
         clear_environment_crosslink(
             logger, host, username, password, tool, timeout=timeout,
         )
@@ -598,7 +608,16 @@ def run_workflow(
         normalize_status, utc_now_iso, write_workflow_result,
     )
     import json as _json
-    from comm.switchinfo_gate import gate_config, run_topology_gate, should_gate_step
+    from comm.switchinfo_gate import (
+        TOPOLOGY_CHANGE_ENTRIES,
+        gate_config,
+        mark_topology_changed,
+        run_liveness_probe,
+        run_topology_gate,
+        save_verdict,
+        should_gate_step,
+        verdict_requires_recheck,
+    )
 
     wf = extract_workflow(job_data)
     if not wf:
@@ -691,13 +710,21 @@ def run_workflow(
             # gates 也落在当次 workflow 树内
             gates_root = os.path.join(out_dir, "gates") if out_dir else None
 
-            if rc == 0 and do_gate and gcfg["pre"]:
+            need_pre = bool(do_gate) and (
+                bool(gcfg["pre"]) or verdict_requires_recheck(out_dir)
+            )
+            if rc == 0 and need_pre:
                 if not (host and username and password is not None):
                     if logger:
                         logger.error("pre-gate [%s]: missing host credentials", label)
                     rc = 1
                     gate_failed = True
                 else:
+                    if logger:
+                        logger.info(
+                            "pre-gate [%s]: 上次结论不可直接沿用，开测前复查 switchinfo",
+                            label,
+                        )
                     gate_logger = setup_logger(
                         log_name="wf_gate",
                         sub_dir="%s_pre" % _safe_step_dirname(label),
@@ -708,26 +735,85 @@ def run_workflow(
                         phase="pre", step_id=label, **gate_kwargs,
                     )
                     if rc != 0:
-                        gate_failed = bool(forced)
+                        # 复查仍不健康：本项不开跑，并停止后续步骤。
+                        gate_failed = True
+                        save_verdict(
+                            out_dir,
+                            "broken" if forced else "degraded",
+                            label,
+                            stale=False,
+                            detail="pre gate failed",
+                            logger=logger,
+                        )
                         if logger:
-                            if forced:
+                            logger.error(
+                                "pre-gate FAILED [%s]; skip entry and abort workflow "
+                                "(forced=%s)",
+                                label, int(bool(forced)),
+                            )
+                    else:
+                        save_verdict(
+                            out_dir, "healthy", label, stale=False, logger=logger,
+                        )
+            elif rc == 0 and do_gate:
+                if not (host and username and password is not None):
+                    if logger:
+                        logger.error("liveness [%s]: missing host credentials", label)
+                    rc = 1
+                    gate_failed = True
+                else:
+                    live_rc = run_liveness_probe(
+                        logger, host, username, password, workflow_dir=out_dir,
+                    )
+                    if live_rc != 0:
+                        if logger:
+                            logger.info(
+                                "pre-gate [%s]: 存活检查未通过，改为完整复查 switchinfo",
+                                label,
+                            )
+                        gate_logger = setup_logger(
+                            log_name="wf_gate",
+                            sub_dir="%s_pre" % _safe_step_dirname(label),
+                            log_dir=gates_root,
+                        )
+                        rc, forced = run_topology_gate(
+                            gate_logger, host, username, password,
+                            phase="pre", step_id=label, **gate_kwargs,
+                        )
+                        if rc != 0:
+                            gate_failed = True
+                            save_verdict(
+                                out_dir,
+                                "broken" if forced else "degraded",
+                                label,
+                                stale=False,
+                                detail="liveness then pre gate failed",
+                                logger=logger,
+                            )
+                            if logger:
                                 logger.error(
-                                    "pre-gate FAILED [%s]; skip entry and abort workflow",
-                                    label,
+                                    "pre-gate FAILED [%s]; skip entry and abort workflow "
+                                    "(forced=%s)",
+                                    label, int(bool(forced)),
                                 )
-                            else:
-                                logger.error(
-                                    "pre-gate FAILED [%s]; skip entry "
-                                    "(non-fatal switchinfo)",
-                                    label,
-                                )
+                        else:
+                            save_verdict(
+                                out_dir, "healthy", label, stale=False, logger=logger,
+                            )
+                    elif logger:
+                        logger.info(
+                            "pre-gate [%s]: 上次结论仍健康，存活检查通过，不做完整复查",
+                            label,
+                        )
 
             watch = None
             if rc == 0 and out_dir and entry in (
                 "gpu_perf_main", "switch_stress_main", "lt_stress_main",
             ):
                 watch = _start_link_watch(logger, merged, out_dir)
+            entry_ran = False
             if rc == 0:
+                entry_ran = True
                 rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
             if rc == 0 and entry == "switchinfo_baseline_main":
                 xl_state["baseline_arg"] = xl_state.get("applied")
@@ -760,14 +846,44 @@ def run_workflow(
                         out_dir,
                         logger=logger,
                     )
+                    std_path = workflow_std_path(out_dir)
+                    from comm.switchinfo_links import snapshot_file_health_reasons
+                    health_reasons = snapshot_file_health_reasons(std_path) if std_path else [
+                        "switchinfo_std.json not published",
+                    ]
+                    if not health_reasons:
+                        save_verdict(
+                            out_dir, "healthy", label, stale=False, logger=logger,
+                        )
+                    else:
+                        rc = 1
+                        gate_failed = True
+                        save_verdict(
+                            out_dir, "collect_failed", label, stale=False,
+                            detail=health_reasons[0],
+                            logger=logger,
+                        )
+                        if logger:
+                            logger.error(
+                                "switchinfo baseline [%s]: %s，不记为健康",
+                                label, health_reasons[0],
+                            )
+            if out_dir and entry in TOPOLOGY_CHANGE_ENTRIES:
+                if entry == "reboot_main" and rc == 0:
+                    save_verdict(
+                        out_dir, "healthy", label, stale=False, logger=logger,
+                    )
+                else:
+                    mark_topology_changed(out_dir, label, logger=logger)
             if watch_faults:
                 _report_link_faults(logger, watch, watch_faults, step_dir or out_dir, label)
 
-            if rc == 0 and do_gate and gcfg["post"]:
+            if entry_ran and do_gate and gcfg["post"]:
                 if not (host and username and password is not None):
                     if logger:
                         logger.error("post-gate [%s]: missing host credentials", label)
-                    rc = 1
+                    if rc == 0:
+                        rc = 1
                     gate_failed = True
                 else:
                     gate_logger = setup_logger(
@@ -780,20 +896,35 @@ def run_workflow(
                         phase="post", step_id=label, **gate_kwargs,
                     )
                     if post_rc != 0:
-                        rc = post_rc
-                        gate_failed = bool(forced)
+                        if rc == 0:
+                            rc = post_rc
+                        if forced:
+                            gate_failed = True
+                            save_verdict(
+                                out_dir, "broken", label, stale=False,
+                                detail="post gate forced stop", logger=logger,
+                            )
+                        else:
+                            save_verdict(
+                                out_dir, "degraded", label, stale=False,
+                                detail="post gate failed", logger=logger,
+                            )
                         if logger:
                             if forced:
                                 logger.error(
-                                    "post-gate FAILED [%s] after entry ok → abort workflow",
+                                    "post-gate FAILED [%s] → abort workflow",
                                     label,
                                 )
                             else:
                                 logger.error(
-                                    "post-gate FAILED [%s] after entry ok "
-                                    "(non-fatal switchinfo)",
+                                    "post-gate FAILED [%s] "
+                                    "(下一项开测前必须复查通过)",
                                     label,
                                 )
+                    else:
+                        save_verdict(
+                            out_dir, "healthy", label, stale=False, logger=logger,
+                        )
 
             results.append((label, entry, rc))
             step_records.append({

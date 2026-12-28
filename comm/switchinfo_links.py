@@ -28,6 +28,10 @@ __all__ = [
     "_min_cap_width",
     "_peer_for_usp_rp",
     "_dsp_ep_pairs",
+    "unusable_snapshot_reasons",
+    "snapshot_file_health_reasons",
+    "live_config_unusable",
+    "liveness_probe_bdfs",
     "_pick_link_report_end",
     "_audit_link_pair",
     "summarize_min_cap_faults",
@@ -524,3 +528,162 @@ def _bdfs_eligible_for_gpu_speed_ignore(records):
                 if child:
                     eligible.add(child)
     return eligible
+
+
+def _id_unusable(value) -> bool:
+    text = str(value or "").strip().lower().replace("0x", "")
+    return (not text) or text in ("ffff", "ffffffff")
+
+
+def _type_unknown(rec) -> bool:
+    typ = rec.get("type") if isinstance(rec, dict) else None
+    return typ is None or str(typ).strip() == ""
+
+
+def live_config_unusable(cfg_vendor_id, cfg_device_id, header_type) -> bool:
+    """True when a live config read shows a dead or unreadable header."""
+    if _id_unusable(cfg_vendor_id) or _id_unusable(cfg_device_id):
+        return True
+    text = str(header_type or "").strip().lower().replace("0x", "")
+    if not text:
+        return True
+    try:
+        header = int(text, 16)
+    except ValueError:
+        return True
+    return (header & 0x7F) == 0x7F
+
+
+_LIVE_CONFIG_KEYS = ("cfg_vendor_id", "cfg_device_id", "header_type")
+
+
+def _record_config_unusable(rec) -> bool:
+    """Health uses live config fields only. Missing keys are unusable.
+
+    Cached sysfs vendor/device IDs are not a fallback: a dead endpoint can
+    still show the old IDs after enumeration.
+    """
+    if any(key not in rec for key in _LIVE_CONFIG_KEYS):
+        return True
+    return live_config_unusable(
+        rec.get("cfg_vendor_id"), rec.get("cfg_device_id"), rec.get("header_type"),
+    )
+
+
+def _child_requires_dsp_width(child) -> bool:
+    """A DSP width is required when the child is an endpoint or type is unknown.
+
+    MEP stays excluded. A listed child missing from the snapshot is treated as
+    requiring the link, so a failed type read cannot hide an x0 DSP.
+    """
+    if not isinstance(child, dict):
+        return True
+    if _type_unknown(child):
+        return True
+    return _is_endpoint_type(child.get("type"))
+
+
+def _width_must_be_live(rec, by_bdf) -> bool:
+    """Width is required only on ports that form a live link.
+
+    DSP with no endpoint child is recorded and not failed here. MEP is
+    switch-internal and is not judged by this width rule.
+    """
+    typ = rec.get("type")
+    if _is_root_port_type(typ) or _is_usp_type(typ) or _is_endpoint_type(typ):
+        return True
+    if _type_unknown(rec):
+        return True
+    if not _is_dsp_type(typ):
+        return False
+    for child_bdf in rec.get("children") or []:
+        child = by_bdf.get(child_bdf)
+        if child is None or _child_requires_dsp_width(child):
+            return True
+    return False
+
+
+def liveness_probe_bdfs(records) -> list:
+    """BDFs whose live config and link width must still be readable."""
+    rows = [rec for rec in (records or []) if isinstance(rec, dict)]
+    by_bdf = {}
+    for rec in rows:
+        bdf = str(rec.get("device_bdf") or "").strip()
+        if bdf:
+            by_bdf[bdf] = rec
+    out = []
+    for rec in rows:
+        bdf = str(rec.get("device_bdf") or "").strip()
+        if bdf and _width_must_be_live(rec, by_bdf):
+            out.append(bdf)
+    return out
+
+
+def unusable_snapshot_reasons(records) -> list:
+    """Devices still on the tree whose config or link cannot be used.
+
+    Live config vendor/device ffff, or header type 7f, means config space is
+    dead even when sysfs still shows the cached IDs. Width unread or x0 is
+    judged only on ports that form a live link. An unread PCIe type is unusable.
+    """
+    rows = [rec for rec in (records or []) if isinstance(rec, dict)]
+    by_bdf = {}
+    for rec in rows:
+        bdf = str(rec.get("device_bdf") or "").strip()
+        if bdf:
+            by_bdf[bdf] = rec
+    reasons = []
+    for rec in rows:
+        bdf = str(rec.get("device_bdf") or "").strip()
+        if not bdf:
+            continue
+        typ = str(rec.get("type") or "?")
+        if _record_config_unusable(rec):
+            reasons.append(
+                "%s:%s 在设备树上，但配置空间不可用 (cfg_vendor=%s cfg_device=%s header=%s)"
+                % (
+                    typ, bdf,
+                    rec.get("cfg_vendor_id") or "-",
+                    rec.get("cfg_device_id") or "-",
+                    rec.get("header_type") or "-",
+                )
+            )
+            continue
+        if _type_unknown(rec):
+            reasons.append("%s:%s 在设备树上，但 PCIe 类型无法识别" % (typ, bdf))
+            continue
+        if not _width_must_be_live(rec, by_bdf):
+            continue
+        width = str(rec.get("current_width") or "").strip()
+        if not width or _width_lanes(width) <= 0:
+            reasons.append(
+                "%s:%s 在设备树上，但链路不可用 (current_width=%s)"
+                % (typ, bdf, width or "未读到")
+            )
+    return reasons
+
+
+def snapshot_file_health_reasons(path) -> list:
+    """Reasons a downloaded/published snapshot cannot be used as a healthy std.
+
+    Missing, unreadable, or empty lists fail closed. Records without live
+    config fields are unusable.
+    """
+    import json
+    import os
+
+    if not path or not os.path.isfile(path):
+        return ["switchinfo snapshot missing: %s" % path]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return ["switchinfo snapshot unreadable: %s" % exc]
+    if not isinstance(data, list) or not data:
+        return ["switchinfo snapshot empty: %s" % path]
+    if not any(
+        isinstance(row, dict) and (row.get("device_bdf") or row.get("type"))
+        for row in data
+    ):
+        return ["switchinfo snapshot has no devices: %s" % path]
+    return unusable_snapshot_reasons(data)

@@ -124,7 +124,7 @@ Entry("net_perf_main", "net_perf", (
 
 - 参数写在 step 下（或顶层共用段），**不要**对非 lt_stress 入口乱写 `extra`（除非 CLI 有 `--extra`）。
 - 与 `reboot.mode` 冲突时，用独立参数名（如 `net_mode`）。
-- 默认会走 **switchinfo pre/post 门禁**；若本步自带同等检查，可加入  
+- workflow 默认在每项**测后**对比当次 `switchinfo_std.json`，并写入 `switchinfo_verdict.json`。结论缺失、过期或不健康时，下一项开测前做完整复查；否则只做存活检查：基线里需要形成链路的端口仍要能读到实时配置和非零宽度。存活检查失败再做完整复查；复查仍不健康则停测。烧录和 crosslink 会把结论标为过期。成功的 `reboot_main` 若已经对比过 switchinfo，可以把结论记为健康；失败的 reboot 保持过期。`switchinfo_gate.pre: true` 时每项开测前都复查。单独跑入口时，入口自己在测试前唤醒并收集 switchinfo，测试后再对比。若本步自带同等检查，可加入  
   `comm/switchinfo_gate.py` 的 `DEFAULT_SKIP_GATE_ENTRIES`，或 step 上 `switchinfo_gate: false`。
 
 ---

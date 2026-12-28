@@ -7,7 +7,7 @@ from core.pcie_types import (
     PortType, TestMode, TestAborted, TestConfig, TestResult,
     get_logger, _sanitize_bdf_for_name, _normalize_pci_bdf, _strip_prefix, _strip_0x,
     _run, _load_config_file, _update_json_config_devices, _ensure_xorg_stopped,
-    _ip_netns_list, _expand_device_args, _auto_detect_switch_dsp_devices,
+    _ip_netns_list, _expand_device_args, cli_device_args, _auto_detect_switch_dsp_devices,
     _check_dsp_downstream_link_widths,
     _bdf_locate_ifname_any_ns, _move_if_to_root, _move_if_to_ns, _netns_delete, _reload_pci_driver,
     _make_session_log_dir, _write_result_file,
@@ -17,6 +17,7 @@ from core.pcie_types import (
 from core.pcie_device import PCIeDevice, drop_switch_internal_dsps
 from core.iperf_manager import IperfManager
 from core.lt_loop_runner import LTLoopTest
+from core.link_preflight import check_selected_ports
 from core.switch_diag import SwitchPortMap, find_diagnostics, log_switch_info
 from core.switch_serial import SwitchSerial
 from core.aer_ce import (
@@ -340,11 +341,24 @@ def main():
 
     port_type_map = {'DSP': PortType.DSP, 'USP': PortType.USP, 'EP': PortType.EP}
 
-    devices = _expand_device_args(args.device or [])
-    want_dsp = bool(getattr(args, "auto_devices", False))
+    cli_devices = cli_device_args()
+    if cli_devices:
+        devices = _expand_device_args(cli_devices)
+        if bool(getattr(args, "auto_devices", False)) or bool(getattr(args, "auto_usp", False)):
+            logger.info(
+                "命令行已指定 -d，按指定设备执行: %s；忽略 --auto-devices/--auto-usp",
+                devices,
+            )
+        else:
+            logger.info("按命令行指定设备执行: %s", devices)
+        want_dsp = False
+        want_usp = False
+    else:
+        devices = _expand_device_args(args.device or [])
+        want_dsp = bool(getattr(args, "auto_devices", False))
+        want_usp = bool(getattr(args, "auto_usp", False))
     switch_vendor = str(getattr(args, "switch_vendor_id", "205e") or "205e")
     switch_device = str(getattr(args, "switch_device_id", "") or "")
-    want_usp = bool(getattr(args, "auto_usp", False))
     if want_dsp or want_usp:
         auto_list, n_dsp, n_usp = _auto_detect_switch_dsp_devices(
             logger=logger,
@@ -398,6 +412,20 @@ def main():
             sys.exit(1)
     if not devices:
         logger.error("错误: 未指定 device，使用 -d/--device 或通过 --config 配置 device")
+        sys.exit(1)
+
+    # 任何复位 / unbind 之前：只检查本场选定端口的宿主机链路和 Switch 口状态。
+    preflight_errors = check_selected_ports(
+        logger,
+        devices,
+        stop_event=stop_event,
+        switch_port_map=switch_port_map,
+    )
+    if preflight_errors:
+        logger.error(
+            "开测前链路检查失败: %s 个端口未就绪，停止测试",
+            len(preflight_errors),
+        )
         sys.exit(1)
 
     modes: List[TestMode] = []
@@ -575,6 +603,9 @@ def main():
         health0 = tester.check_link_state("整场测试开始前", timeout_s=8.0)
         if health0:
             logger.error("%s", health0)
+            stay = tester.log_link_stay()
+            if stay:
+                logger.error("%s", stay)
             sys.exit(1)
         width0 = _read_stable_link_width(tester.device, dev_bdf, timeout_s=6.0)
         if width0 <= 0:

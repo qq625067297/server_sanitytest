@@ -104,10 +104,13 @@ workflow:
   name: server_test
   description: "自研 Switch 发布线：烧录 → 基线 → crosslink → 重启 → lane margin → fabric P0 → GPU/LT/压测"
   stop_on_fail: false      # 普通 FAIL 仍继续；烧录失败、reboot 强制停测、switchinfo 掉卡/门禁未完成始终中断后续
-  # 非 reboot/flash/baseline：测前+测后对比当次 switchinfo_std；掉卡或检查未完成才中断后续
+  # 开始由 switchinfo_baseline 采集并记下结论。测后始终对比当次基线。
+  # 结论缺失、过期或不健康时，下一项开测前做完整复查；否则只做存活检查。存活检查失败再做完整复查；复查仍不健康则停测。
+  # 烧录和 crosslink 会把结论标为过期。成功的 reboot_main 若已经对比过 switchinfo，可以把结论记为健康；失败的 reboot 保持过期。
+  # pre: true 表示每项开测前都复查。
   switchinfo_gate:
     enabled: true
-    pre: true
+    pre: false
     post: true
     # skip_entries 默认含 flashfw_main / reboot_main / switchinfo_baseline_main
   steps:

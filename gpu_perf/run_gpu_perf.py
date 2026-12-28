@@ -1629,10 +1629,21 @@ class Runner(object):
 
     def result_payload(self):
         scenarios = {}
+        selected = set(self.selected_scenarios())
+        report_rows_now = self.rows
+        if self.args.skip_d2d:
+            report_rows_now = [
+                row for row in self.rows if row[2] not in ("d2d_write", "d2d_read")
+            ]
         for key, title in SCENARIOS:
+            if key not in selected:
+                continue
             rec = self.results.get(key) or {}
+            # Fabric/sw4 skipped before any GPU was selected: do not emit empty FAIL rows.
+            if not rec.get("gpus") and not rec.get("blocked"):
+                continue
             items = []
-            for group, label, metric in self.rows:
+            for group, label, metric in report_rows_now:
                 item = rec.get(metric) or {}
                 items.append({
                     "group": group,
