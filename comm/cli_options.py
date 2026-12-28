@@ -198,7 +198,7 @@ def reboot_core_options(include_mode=True, include_fail_policy=True, count_help=
             "--script", default=None, type=str,
             help="DUT 上执行的命令（可带参数）。首个程序路径不存在时按 basename 自动检索并复用参数",
         ),
-        crosslink_option("不写则本步不配置 fabric。写 auto 则每轮重启后自动选口并 cs set。不继承其它步骤的 fabric"),
+        crosslink_option("不写则复用 job 的 crosslink；单独跑且未配置则不设置 fabric。每轮重启后按该配置 cs set"),
         click.option(
             "--lane-margin/--no-lane-margin", default=False, show_default=True,
             help="每轮 reboot 起来后收集 PCIe lane margin（comm/lane_margin_test.py；默认关闭；失败只告警）",

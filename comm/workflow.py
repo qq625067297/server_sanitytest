@@ -52,7 +52,7 @@ _STEP_META = {
 }
 
 # Flash does not set fabric. FUN_023 clears and sets by itself.
-# Reboot drops fabric; reboot_main sets it from its own parameters after boot.
+# Reboot drops fabric. reboot_main reuses the crosslink config, then sets it after boot.
 _FABRIC_SKIP_ENTRIES = frozenset({
     "flashfw_main",
     "flashfw_inband_main",
@@ -161,18 +161,6 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
     return out
 
 
-def reboot_own_crosslink(job_data, step_flat) -> Optional[str]:
-    """Reboot fabric comes from the step or ``reboot.crosslink``, not the job default."""
-    from comm.crosslink_fun import crosslink_spec_text
-
-    if isinstance(step_flat, dict) and "crosslink" in step_flat:
-        return crosslink_spec_text(step_flat.get("crosslink")) or None
-    reboot = (job_data or {}).get("reboot") if isinstance(job_data, dict) else None
-    if isinstance(reboot, dict) and "crosslink" in reboot:
-        return crosslink_spec_text(reboot.get("crosslink")) or None
-    return None
-
-
 def merge_step_flat(base_flat: dict, step_flat: dict) -> dict:
     merged = deepcopy(base_flat or {})
     for k, v in (step_flat or {}).items():
@@ -183,6 +171,53 @@ def merge_step_flat(base_flat: dict, step_flat: dict) -> dict:
     for k in ("workflow", "steps", "stop_on_fail", "on_fail"):
         merged.pop(k, None)
     return merged
+
+
+def _crosslink_config_text(spec) -> Optional[str]:
+    from comm.crosslink_fun import crosslink_spec_text
+
+    text = crosslink_spec_text(spec)
+    return text or None
+
+
+def pin_step_crosslink_config(job_data, step_flat, merged, entry) -> None:
+    """Reuse the crosslink config. Reboot does not inherit live fabric.
+
+    Precedence: step ``crosslink``, then ``reboot.crosslink`` for ``reboot_main``,
+    then the job top-level ``crosslink``. Flatten may copy ``reboot.crosslink``
+    into the shared defaults; other steps keep the top-level value.
+    """
+    step_flat = step_flat or {}
+    if "crosslink" in step_flat:
+        text = _crosslink_config_text(step_flat.get("crosslink"))
+        if text:
+            merged["crosslink"] = text
+        else:
+            merged.pop("crosslink", None)
+        return
+
+    job = job_data if isinstance(job_data, dict) else {}
+    if entry == "reboot_main":
+        reboot = job.get("reboot")
+        if isinstance(reboot, dict) and "crosslink" in reboot:
+            text = _crosslink_config_text(reboot.get("crosslink"))
+            if text:
+                merged["crosslink"] = text
+            else:
+                merged.pop("crosslink", None)
+            return
+
+    if "crosslink" in job:
+        text = _crosslink_config_text(job.get("crosslink"))
+        if text:
+            merged["crosslink"] = text
+        else:
+            merged.pop("crosslink", None)
+        return
+
+    reboot = job.get("reboot")
+    if entry != "reboot_main" and isinstance(reboot, dict) and "crosslink" in reboot:
+        merged.pop("crosslink", None)
 
 
 def describe_workflow(workflow: dict, steps: List[dict]) -> str:
@@ -687,7 +722,18 @@ def run_workflow(
     results: List[Tuple[str, str, int]] = []
     step_records: List[Dict[str, Any]] = []
     wf_started = utc_now_iso()
-    xl_state = _new_crosslink_state(base_flat)
+    xl_flat = dict(base_flat or {})
+    if isinstance(job_data, dict) and "crosslink" in job_data:
+        text = _crosslink_config_text(job_data.get("crosslink"))
+        if text:
+            xl_flat["crosslink"] = text
+        else:
+            xl_flat.pop("crosslink", None)
+    elif isinstance(job_data, dict):
+        reboot = job_data.get("reboot")
+        if isinstance(reboot, dict) and "crosslink" in reboot:
+            xl_flat.pop("crosslink", None)
+    xl_state = _new_crosslink_state(xl_flat)
     prev_step = os.environ.get(WORKFLOW_STEP_ID_ENV)
     prev_case = os.environ.get(TEST_CASE_ID_ENV)
     prev_cases = os.environ.get(TEST_CASE_IDS_ENV)
@@ -709,12 +755,7 @@ def run_workflow(
             else:
                 os.environ.pop("CASE_MAP_JSON", None)
             merged = merge_step_flat(base_flat, step.get("flat") or {})
-            if entry == "reboot_main":
-                own = reboot_own_crosslink(job_data, step.get("flat") or {})
-                if own:
-                    merged["crosslink"] = own
-                else:
-                    merged.pop("crosslink", None)
+            pin_step_crosslink_config(job_data, step.get("flat") or {}, merged, entry)
             msg = "==== workflow step [%s] entry=%s ====" % (label, entry)
             if logger:
                 logger.info("%s", msg)
