@@ -87,8 +87,9 @@ def build_argv(
         argv.extend(["--vendor", str(vendor)])
     if no_fabric:
         argv.append("--no-fabric")
-    if crosslink:
-        argv.extend(["--crosslink", str(crosslink)])
+    spec = str(crosslink or "").strip() or "auto"
+    if not no_fabric:
+        argv.extend(["--crosslink", spec])
     if pcie_theory_pct is not None:
         argv.extend(["--pcie-theory-pct", str(pcie_theory_pct)])
     return argv

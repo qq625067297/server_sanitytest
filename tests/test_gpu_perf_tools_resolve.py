@@ -159,6 +159,41 @@ class GpuPerfToolsResolveTest(unittest.TestCase):
                 os.path.realpath(os.path.join(td, "comm", "__init__.py")),
             )
 
+    def test_omitted_crosslink_defaults_to_auto(self):
+        import argparse
+        from unittest import mock
+
+        import run_gpu_perf as gp
+        from gpu_perf.remote_runner import build_argv
+
+        self.assertEqual(
+            build_argv(quick=True),
+            ["--quick", "--crosslink", "auto"],
+        )
+        self.assertEqual(
+            build_argv(crosslink="0 20 0 1 4 0"),
+            ["--crosslink", "0 20 0 1 4 0"],
+        )
+        self.assertEqual(build_argv(no_fabric=True), ["--no-fabric"])
+
+        runner = gp.Runner.__new__(gp.Runner)
+        runner.args = argparse.Namespace(crosslink="")
+        runner.cfg = {"crosslink_json": ""}
+        runner.diag = "/tmp/diag"
+        with mock.patch(
+            "comm.crosslink_fun.resolve_auto_cs_set_six_local",
+            return_value=["0", "20", "0", "1", "4", "0"],
+        ) as auto_fn:
+            spec, explicit = runner.crosslink_file()
+        self.assertEqual(spec, ["0", "20", "0", "1", "4", "0"])
+        self.assertTrue(explicit)
+        auto_fn.assert_called_once()
+
+        runner.args = argparse.Namespace(crosslink="/tmp/crosslink.json")
+        spec, explicit = runner.crosslink_file()
+        self.assertEqual(spec, "/tmp/crosslink.json")
+        self.assertTrue(explicit)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -403,7 +403,7 @@ def gpu_perf_cli():
         ),
         click.option(
             "--crosslink", default=None,
-            help='不写则本入口不配置 fabric。可写 auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"',
+            help='不写则默认 auto，按 cs get 选口。可写 crosslink.json 或六个整数如 "0 20 0 1 4 0"',
         ),
         click.option(
             "--pcie-theory-pct", type=float, default=65.0, show_default=True,

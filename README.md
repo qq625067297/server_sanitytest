@@ -282,7 +282,7 @@ svn 路径按平台/项目分别维护。
 | `reboot_core_options` | `--mode` / `--count` / `--fail-policy` / `--uart-cmd` / `--lane-margin` | reboot_main |
 | `reboot_timing_options` | SSH/OS/PDU 时序与 switchinfo 开关 | reboot |
 | `lane_margin_cli` | HOST/USER/PASS / `--local` / `--tool` / `--timeout` / `--output` / `--crosslink` | `lane_margin_main` |
-| `gpu_perf_cli` | HOST/USER/PASS / `--local` / `--tool` / `--quick` / `--scenarios` | `gpu_perf_main` |
+| `gpu_perf_cli` | HOST/USER/PASS / `--local` / `--tool` / `--quick` / `--scenarios` / `--crosslink` | `gpu_perf_main` |
 | `lt_stress_cli` | `--suite` / `--tool` / `--local` / `--companion` / `--extra` | `lt_stress_main` |
 
 ### 1. `flashfw_main`（仅烧录）
@@ -345,7 +345,7 @@ bash scripts/run_job.sh /path/job.yaml --entry lane_margin_main
 
 ### 5. `gpu_perf_main`（GPU 性能测试）
 
-工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。完整跑约 1–2 小时，调试加 `--quick`。NVIDIA 在 warmup 之后、H2D/D2H 前后采 PCIe 快照：负载后 Gen/Width 须达到能力值，前后链路不能跳变，replay 增量默认不超过 10；H2D/D2H、同 Switch D2D 读和同 Switch P2P 默认按负载后协商链路理论带宽 × `--pcie-theory-pct`（默认 65）判定。D2D 写会降频，只记录带宽，不按这个比例失败；读不到链路或 MPS 时回退 `40 GB/s`。显式 `--h2d-min` / `--d2h-min` / `--d2d-min` / `--p2p-min` 仍按绝对 GB/s。`--skip-pcie-path` 可关掉链路检查，带宽回退 40 GB/s。
+工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。未写 `--crosslink` 时与 lane margin 相同，默认 `auto`：按当次 `cs get` 选空闲口再 `cs set`，不用 diagnostics 目录里的固定 `crosslink.json`。完整跑约 1–2 小时，调试加 `--quick`。NVIDIA 在 warmup 之后、H2D/D2H 前后采 PCIe 快照：负载后 Gen/Width 须达到能力值，前后链路不能跳变，replay 增量默认不超过 10；H2D/D2H、同 Switch D2D 读和同 Switch P2P 默认按负载后协商链路理论带宽 × `--pcie-theory-pct`（默认 65）判定。D2D 写会降频，只记录带宽，不按这个比例失败；读不到链路或 MPS 时回退 `40 GB/s`。显式 `--h2d-min` / `--d2h-min` / `--d2d-min` / `--p2p-min` 仍按绝对 GB/s。`--skip-pcie-path` 可关掉链路检查，带宽回退 40 GB/s。
 
 ```bash
 python3 sanitytest.py gpu_perf_main 192.168.10.175 root 1 --quick

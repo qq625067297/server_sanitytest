@@ -602,7 +602,11 @@ class Runner(object):
         )
 
         spec = (self.args.crosslink or "").strip() or str(tool_value(self.cfg, "crosslink_json") or "").strip()
-        kind = classify_crosslink(spec, empty_means="none")
+        # 与 lane margin 相同：没写 --crosslink 时默认 auto，按当次 cs get 选口。
+        # 显式 json 或六个整数仍覆盖这个默认值。
+        if not spec:
+            spec = "auto"
+        kind = classify_crosslink(spec, empty_means="auto")
         if kind == CROSSLINK_AUTO:
             if not self.diag:
                 return "", True
@@ -618,8 +622,6 @@ class Runner(object):
             if not os.path.isabs(path):
                 path = os.path.abspath(path)
             return path, True
-        if self.diag:
-            return os.path.join(self.diag, "crosslink.json"), False
         return "", False
 
     def crosslink_set(self, enable):
@@ -636,7 +638,7 @@ class Runner(object):
             elif not spec or not os.path.isfile(spec):
                 if explicit:
                     return False, "指定的 crosslink.json 不存在: %s" % (spec or "")
-                return False, "未指定 crosslink.json，diagnostics 目录下也没有"
+                return False, "crosslink 配置为空"
             else:
                 self.note("crosslink set 使用 %s" % spec)
                 cmd = [exe, "-i", "0", "crosslink", "set", spec]
@@ -1870,7 +1872,7 @@ def build_parser():
     parser.add_argument("--no-fabric", action="store_true", help="不设置 fabric，跳过 fabric 场景")
     parser.add_argument(
         "--crosslink", default="",
-        help='fabric：auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"。指定后不再使用 diagnostics 目录下的默认文件',
+        help='fabric：auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"。不写则默认 auto，按 cs get 选口',
     )
     parser.add_argument("--no-toggle", action="store_true", help="不调用 diagnostics 切换 crosslink")
     parser.add_argument("--baseline", default="", help="上一轮 summary.json，用于持平或更优")
