@@ -329,7 +329,7 @@ python3 stress/reboottest_asic.py \
 
 `reboot_main` 已暴露：`--uart-cmd` / `--uart1`..`--uart4`、`--fail-policy`、`--ssh-timeout` / `--cmd-timeout` / `--wait-os-timeout` 等。
 
-`--crosslink` 指向 json 时与 FUN_023 共用同一套路径：控制端按指定路径查找 `.json`，找到则上传到 DUT `/var/tmp/crosslink.json`，DUT 对该路径 `cs set`。`/var/tmp` 重启后仍保留。控制端没有、但 DUT 上该指定路径存在，则直接用 DUT 上的文件。不搜索其它目录。
+`--crosslink` 指向 json 时与 FUN_023 共用同一套路径：控制端按指定路径查找 `.json`，找到则上传到 DUT `/var/tmp/crosslink.json`，DUT 对该路径 `cs set`。`/var/tmp` 重启后仍保留。控制端没有、但 DUT 上该指定路径存在，则直接用 DUT 上的文件。不搜索其它目录。reboot 不写 `--crosslink` 就不配置 fabric；写了则每轮重启后再按该参数设置。
 
 ### 4. `lane_margin_main`（仅 lane margin）
 
@@ -416,7 +416,7 @@ python3 sanitytest.py run --entry reboot_main
 
 ### 8. workflow 编排 + 平台用例映射（`case_map`）
 
-多入口串联用 `comm/config/workflow_sanitytest.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / 网卡 / LT / 压测。`mixed_stress` 和 `multi_stress` 跑 GPU 压测时，switch 下有 NVMe 就同时做多盘压测和数据校验；switch 下网卡连通就同时做网络压测。套外盘压测或网络压测失败、掉盘或已测网卡掉线时，整场 GPU 压测立即停止。GPU 掉卡仍按各套件原来的掉卡规则处理。网络脚本仍按网线自动配对整机网卡。`crosslink` 写在顶层作为默认；某一步写了 `crosslink` 则该步覆盖顶层。开测和每轮 reboot 起来后都先用 `port all` 检查 fabric：已有 F-USP/F-DSP 则不再 `cs clear` / `cs set`；未设置时才按该步生效值配置，然后采集基线并和基线比较。FUN_023 会主动 set/clear，结束后若 fabric 已不在，再恢复基线 fabric。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。GPU 及其父 DSP 的空闲降速不记为链路故障，掉 lane 仍失败。入口：
+多入口串联用 `comm/config/workflow_sanitytest.yaml`（或自建 job 的 `workflow:`）。默认是自研 Switch 发布线：带外烧录、带内升降级、拓扑基线、crosslink、warm/DC/AC、独立 lane margin、`switch_stress` P0，然后 GPU / 网卡 / LT / 压测。`mixed_stress` 和 `multi_stress` 跑 GPU 压测时，switch 下有 NVMe 就同时做多盘压测和数据校验；switch 下网卡连通就同时做网络压测。套外盘压测或网络压测失败、掉盘或已测网卡掉线时，整场 GPU 压测立即停止。GPU 掉卡仍按各套件原来的掉卡规则处理。网络脚本仍按网线自动配对整机网卡。`crosslink` 写在顶层作为默认；某一步写了 `crosslink` 则该步覆盖顶层。开测先用 `port all` 检查 fabric：已有 F-USP/F-DSP 则不再 `cs clear` / `cs set`；未设置时才按该步生效值配置，然后采集基线。reboot 不继承顶层 `crosslink`，也不沿用重启前的 fabric。重启后 fabric 已清除，再按 `reboot.crosslink` 或该 reboot 步自己的 `crosslink` 做 `cs set`，然后和基线比较。FUN_023 会主动 set/clear，结束后若 fabric 已不在，再恢复基线 fabric。流量步骤期间会监视 USP/DSP/EP 链路，中途掉 lane 即使恢复也判该步失败，并写出 `switch_faults.json`（Switch / Port / BDF）。GPU 及其父 DSP 的空闲降速不记为链路故障，掉 lane 仍失败。入口：
 
 ```bash
 python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml

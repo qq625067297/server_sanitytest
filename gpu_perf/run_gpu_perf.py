@@ -747,25 +747,18 @@ class Runner(object):
         )
 
     def ensure_fabric(self, enable):
-        # 开测先看 port all。已有 F-USP/F-DSP 就不再 cs set。
-        # nofabric 场景仍要关掉 fabric，那是测试动作。
-        if enable and self.fabric_already_set():
+        # 开和关都以 port all 的 F-USP/F-DSP 为准。
+        # 已有 fabric 就不再 cs set。nofabric 场景仍要关掉 fabric，那是测试动作。
+        already = self.fabric_already_set()
+        if enable and already:
             up, why = self.fabric_ports_up()
             if not up:
                 return False, why
             return True, "fabric 已设置，%s" % why
-        linked, detail = self.crosslink_state()
-        if linked is None:
-            return False, detail
-        if linked == enable:
-            if enable:
-                up, why = self.fabric_ports_up()
-                if not up:
-                    return False, why
-                return True, "crosslink 已是开，%s" % why
-            return True, "crosslink 已是关"
+        if not enable and not already:
+            return True, "fabric 已是关"
         if self.args.no_toggle:
-            return False, "当前 crosslink=%s，未允许切换" % ("开" if linked else "关")
+            return False, "当前 fabric=%s，未允许切换" % ("开" if already else "关")
         ok, msg = self.crosslink_set(enable)
         return ok, msg
 

@@ -488,6 +488,12 @@ def prepare_fabric(
         logger.error("fabric 准备 diagnostics 失败: %s", exc)
         return _finish(not want_set)
 
+    if want_set and fabric_is_set(logger, str(diagnostics), local=True):
+        logger.info("fabric already set; skip cs set")
+        logger.info("================================================")
+        record["action"] = "keep"
+        return _finish(True)
+
     logger.info("========== Fabric (diagnostics cs get) ==========")
     get_cp = _diag_call(diagnostics, ["-i", "0", "cs", "get"], logger)
     available = parse_cs_get((get_cp.stdout or "") + "\n" + (get_cp.stderr or ""))
@@ -512,11 +518,6 @@ def prepare_fabric(
     if not want_set:
         logger.info("不设置 fabric")
         logger.info("================================================")
-        return _finish(True)
-    if fabric_is_set(logger, str(diagnostics), local=True):
-        logger.info("fabric already set; skip cs set")
-        logger.info("================================================")
-        record["action"] = "keep"
         return _finish(True)
 
     if want_auto:

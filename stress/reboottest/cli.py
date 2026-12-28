@@ -197,8 +197,10 @@ def execute_mode_run(logger, mode, host, username, password, count, fail_policy,
         except Exception as e:
             logger.warning(f"[switchinfo] ensure baseline in mode dir skipped: {e}")
 
-    from .runner import diag_tools as _dt_var, crosslink as _crosslink_var
-    crosslink_arg = resolve_crosslink_arg(logger, host, username, password, _dt_var, _crosslink_var)
+    from .runner import crosslink as _crosslink_var
+    # Resolve after each reboot. Fabric is gone then, so auto can see free ports.
+    # Do not cs get before the reboot: leftover fabric occupies those ports.
+    crosslink_arg = str(_crosslink_var).strip() if _crosslink_var else None
     return run_mode_iterations(
         logger, mode, host, username, password,
         count, fail_policy,
@@ -319,7 +321,7 @@ def main():
     )
     parser.add_argument(
         "--crosslink", type=str, default=None,
-        help="fabric：crosslink.json、六个整数，或 auto。每轮起来后先检查，已设置则不改；未设置才 cs set",
+        help="fabric：crosslink.json、六个整数，或 auto。不写则不配置。每轮重启后 fabric 已清除，再按该参数 cs set",
     )
     parser.add_argument(
         "--script", type=str, default=None,

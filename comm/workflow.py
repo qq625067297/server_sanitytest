@@ -52,10 +52,12 @@ _STEP_META = {
 }
 
 # Flash does not set fabric. FUN_023 clears and sets by itself.
+# Reboot drops fabric; reboot_main sets it from its own parameters after boot.
 _FABRIC_SKIP_ENTRIES = frozenset({
     "flashfw_main",
     "flashfw_inband_main",
     "crosslink_fun_main",
+    "reboot_main",
 })
 
 
@@ -157,6 +159,18 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
             step["id"] = "%s_%d" % (base, n)
         used.add(_safe_step_dirname(step["id"]))
     return out
+
+
+def reboot_own_crosslink(job_data, step_flat) -> Optional[str]:
+    """Reboot fabric comes from the step or ``reboot.crosslink``, not the job default."""
+    from comm.crosslink_fun import crosslink_spec_text
+
+    if isinstance(step_flat, dict) and "crosslink" in step_flat:
+        return crosslink_spec_text(step_flat.get("crosslink")) or None
+    reboot = (job_data or {}).get("reboot") if isinstance(job_data, dict) else None
+    if isinstance(reboot, dict) and "crosslink" in reboot:
+        return crosslink_spec_text(reboot.get("crosslink")) or None
+    return None
 
 
 def merge_step_flat(base_flat: dict, step_flat: dict) -> dict:
@@ -695,6 +709,12 @@ def run_workflow(
             else:
                 os.environ.pop("CASE_MAP_JSON", None)
             merged = merge_step_flat(base_flat, step.get("flat") or {})
+            if entry == "reboot_main":
+                own = reboot_own_crosslink(job_data, step.get("flat") or {})
+                if own:
+                    merged["crosslink"] = own
+                else:
+                    merged.pop("crosslink", None)
             msg = "==== workflow step [%s] entry=%s ====" % (label, entry)
             if logger:
                 logger.info("%s", msg)

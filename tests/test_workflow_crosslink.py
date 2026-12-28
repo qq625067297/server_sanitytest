@@ -140,6 +140,62 @@ class WorkflowCrosslinkTest(unittest.TestCase):
 
         self.assertEqual(order, [])
 
+    def test_reboot_does_not_inherit_global_crosslink(self):
+        job = {
+            "dut": {"host": "dut-a", "username": "u", "password": "p"},
+            "crosslink": "auto",
+            "reboot": {"crosslink": "0 20 0 1 4 0"},
+            "workflow": {
+                "switchinfo_gate": False,
+                "steps": [
+                    {"id": "reb", "entry": "reboot_main"},
+                    {"id": "reb_own", "entry": "reboot_main", "crosslink": "1 2 0 3 4 0"},
+                ],
+            },
+        }
+        seen = []
+        applied = []
+
+        def fake_invoke(ctx, entry, flat, extra=None):
+            seen.append((entry, flat.get("crosslink")))
+            return 0
+
+        def fake_apply(logger, host, username, password, tool, arg, timeout=180):
+            applied.append(str(arg))
+
+        with mock.patch.object(workflow, "invoke_entry", side_effect=fake_invoke), \
+                mock.patch.object(workflow, "_fabric_tool", return_value="diagnostics"), \
+                mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
+                mock.patch("comm.crosslink_fun.fabric_is_set", return_value=False), \
+                mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
+            workflow.run_workflow(None, job_data=job, base_flat=flatten_job(job))
+
+        self.assertEqual(
+            seen,
+            [
+                ("reboot_main", "0 20 0 1 4 0"),
+                ("reboot_main", "1 2 0 3 4 0"),
+            ],
+        )
+        self.assertEqual(applied, [])
+
+        bare = {
+            "dut": {"host": "dut-a", "username": "u", "password": "p"},
+            "crosslink": "auto",
+            "workflow": {
+                "switchinfo_gate": False,
+                "steps": [{"id": "reb", "entry": "reboot_main"}],
+            },
+        }
+        seen[:] = []
+        with mock.patch.object(workflow, "invoke_entry", side_effect=fake_invoke), \
+                mock.patch.object(workflow, "_fabric_tool", return_value="diagnostics"), \
+                mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
+                mock.patch("comm.crosslink_fun.fabric_is_set", return_value=False), \
+                mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
+            workflow.run_workflow(None, job_data=bare, base_flat=flatten_job(bare))
+        self.assertEqual(seen, [("reboot_main", None)])
+
 
 if __name__ == "__main__":
     unittest.main()

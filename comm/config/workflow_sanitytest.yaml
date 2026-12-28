@@ -50,8 +50,9 @@ timings:
 
 # Crosslink 全局默认。步骤不写则用这一份；步骤里写了 crosslink 则覆盖全局。
 #   auto | crosslink.json | "0 20 0 1 4 0"
-# 开测和 reboot 每轮起来后先检查 fabric。已有 F-USP/F-DSP 则不再 cs set。
+# 开测先检查 fabric。已有 F-USP/F-DSP 则不再 cs set。
 # 未设置时才按该步生效值配置，再采集基线。FUN_023 结束会 cs clear，若 fabric 已不在则恢复基线 fabric。
+# reboot 不继承顶层 crosslink，也不沿用重启前的 fabric。每轮起来后按 reboot.crosslink 重新 cs set。
 crosslink: auto
 # crosslink: /path/crosslink.json
 # crosslink: "0 20 0 1 4 0"
@@ -92,7 +93,8 @@ reboot:
   fail_policy: continue    # stop | continue
   # uart_cmd: "aer all 5"  # 多个用逗号分隔；末尾数字为超时
   # script: null
-  # 不写则用顶层 crosslink；本段或 reboot step 可覆盖。每轮起来后先检查，未设置才 cs set，再和基线比
+  # 不继承顶层 crosslink。不写则 reboot 不配置 fabric。写了则每轮重启后按该值 cs set。
+  crosslink: auto
   lane_margin: false       # 每轮起来后采 PCIe lane margin（失败只告警）
   ignore_mep_driver: false
   ignore_gpu_link_speed: true   # 默认忽略 GPU 组 current_speed
