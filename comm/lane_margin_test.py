@@ -3,6 +3,7 @@
 """PCIe Switch Rx Lane Margin 测试。
 
 流程：
+  0. 开测前检查 fabric 是否已设置；未设置时默认按 auto 先 cs set。默认 auto 且 cs get 没有可用 port 时忽略；cs set 失败仍失败
   1. diagnostics --list / port all 获取 station、port、LinkSpeed
   2. 仅测链路 UP、协商 Gen4/Gen5、且 LTSSM 当前为 L0 的端口。
      linkdown、其它 Gen、或状态机不是 L0 的口直接跳过，不跑 lm，避免空等约 30s。
@@ -1748,6 +1749,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         "port_bdf_snapshot.py",
         "lane_margin_test.py",
         "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",
+        "crosslink_fun.py",
     ):
         src = find_support_script(name) if name != "lane_margin_test.py" else os.path.abspath(__file__)
         if name == "lane_margin_test.py":
@@ -1788,6 +1790,9 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         remote_args += ["--stid", str(args.stid)]
     if args.port is not None:
         remote_args += ["--port", str(args.port)]
+    crosslink = str(getattr(args, "crosslink", "") or "").strip()
+    if crosslink:
+        remote_args += ["--crosslink", crosslink]
     if args.no_lock_gpu:
         remote_args.append("--no-lock-gpu")
     if args.keep_gpu_lock:
@@ -2105,6 +2110,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--count", type=int, default=1,
         help="重复测试次数，默认 1；>1 时结果写入 output/iter_1..iter_N/",
     )
+    p.add_argument(
+        "--crosslink", default="",
+        help="fabric 配置：auto、crosslink.json 或六个整数。不写则默认 auto。已设置则不改；未设置时先 cs set。默认 auto 时，cs get 没有可用 port 则忽略；cs set 失败仍失败",
+    )
     return p
 
 
@@ -2179,6 +2188,36 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.output = run_dir
     logger = setup_logger(run_dir)
     logger.info("lane_margin_test  run_dir=%s  count=%s", run_dir, count)
+
+    try:
+        from comm.crosslink_fun import ensure_fabric_before_lane_margin
+    except ImportError:
+        try:
+            from crosslink_fun import ensure_fabric_before_lane_margin  # type: ignore
+        except ImportError:
+            ensure_fabric_before_lane_margin = None
+    if ensure_fabric_before_lane_margin is None:
+        logger.error("fabric check unavailable: crosslink_fun.py missing")
+        return 2
+    else:
+        diag = str(getattr(args, "diagnostics", "") or "").strip()
+        if use_local and not diag:
+            try:
+                diag = find_diagnostics("")
+            except Exception as e:
+                logger.error("fabric check needs diagnostics: %s", e)
+                return 2
+        try:
+            ensure_fabric_before_lane_margin(
+                logger, diag or "diagnostics", getattr(args, "crosslink", ""),
+                local=use_local,
+                host=None if use_local else args.host,
+                username=None if use_local else args.user,
+                password=None if use_local else args.password,
+            )
+        except Exception as e:
+            logger.error("lane margin fabric check failed: %s", e)
+            return 2
 
     # 默认 1 次：结果仍直接落在 run_dir（不套 iter_1，兼容旧路径）
     if count == 1:

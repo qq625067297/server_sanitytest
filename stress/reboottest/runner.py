@@ -1291,6 +1291,7 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                         diagnostics=diag_path,
                         timeout=70,
                         uart_map_json=um if um and os.path.isfile(um) else None,
+                        crosslink=crosslink_arg,
                     )
             else:
                 logger.warning("[lane-margin] skipped: no log dir / iteration index")

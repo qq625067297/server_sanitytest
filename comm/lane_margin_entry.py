@@ -16,7 +16,7 @@ def register(cli):
     @lane_margin_cli()
     def lane_margin_main(
         host, username, password, tool, local, timeout, count, output,
-        parallel, stid, port,
+        parallel, stid, port, crosslink,
     ):
         """独立跑 PCIe lane margin（工程内 comm/lane_margin_test.py）。
 
@@ -48,7 +48,6 @@ def register(cli):
         _swinfo_done = False
         _result_emitted = False
         try:
-            _swinfo.start()
             tool_name, diag_zip = _prepare_tool(logger, tool)
 
             # 单一当次目录：入口与采集脚本共用，禁止再生成 run_<ip>_%Y%m%d_%H%M%S。
@@ -101,6 +100,26 @@ def register(cli):
                         "lane_margin_main uploaded tool=%s -> %s", tool_name, diag_path,
                     )
                 argv.extend(["--diagnostics", str(diag_path)])
+
+            from comm.crosslink_fun import ensure_fabric_before_lane_margin
+            try:
+                ensure_fabric_before_lane_margin(
+                    logger, diag_path, crosslink,
+                    local=bool(local),
+                    host=host, username=username, password=password,
+                )
+            except Exception as e:
+                logger.error("lane margin fabric check failed: %s", e)
+                _emit_final_verdict(
+                    logger, "lane_margin_main", False,
+                    lines=["host: %s" % (host or "local"), "error: %s" % e],
+                    exit_code=1, host=host,
+                )
+                sys.exit(1)
+            argv.extend(["--crosslink", str(crosslink or "auto").strip() or "auto"])
+
+            # fabric 会改变拓扑。单跑的测试前 switchinfo 放在 fabric 就绪之后。
+            _swinfo.start()
 
             if timeout is not None:
                 argv.extend(["--timeout", str(int(timeout))])

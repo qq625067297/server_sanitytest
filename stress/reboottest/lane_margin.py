@@ -101,6 +101,7 @@ def collect_lane_margin(
     extra_args=None,
     port_bdf_json=None,
     uart_map_json=None,
+    crosslink=None,
 ):
     """Run lane_margin_test against DUT; pull results into ``out_dir``.
 
@@ -143,6 +144,9 @@ def collect_lane_margin(
         cmd.extend(["--uart-map-json", os.path.abspath(um)])
         if logger:
             logger.info("[lane-margin] reuse uart_map %s", um)
+    spec = str(crosslink or "").strip()
+    if spec:
+        cmd.extend(["--crosslink", spec])
     if extra_args:
         cmd.extend(list(extra_args))
 

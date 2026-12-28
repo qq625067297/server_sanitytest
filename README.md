@@ -217,6 +217,7 @@ bash scripts/run_flashfw.sh HOST USER PASS --fw-tar /tmp/xxx.tar.gz --tool /opt/
 无串口设备，或 UART 映射为空 / 某片 Switch 没有串口时，改用 diagnostics 带内 `rxm -s <stn> -p <port> -l 0xff -r <rec>`（USP rec=6，DSP/Fab rec=1）。阈值与报告和串口路径相同。默认按 Switch 串行；需要时再加 `--parallel`。  
 外置 `/autotest/lane_margin_test` **保持独立、互不影响**；reboot 默认用工程内副本。
 
+- **fabric**：开测前用 `port all` 检查是否已有 F-USP/F-DSP。已设置则直接测。未设置时默认按 `auto` 做 `cs set`，再测；`--crosslink` 或 job 的 `crosslink` 可换成 json 或六个整数。只有一片 Switch 时不配 fabric。默认 `auto` 时，如果机型没有 fabric 功能、`cs get` 没有可用 port，则忽略并继续测；`cs set` 失败仍算失败
 - **随 reboot 收集**：`--lane-margin` / `--no-lane-margin`（默认关闭）；每轮 OS 起来并完成 post-check 后执行
 - 结果：`<log_dir>/lane_margin/iter_<n>/`；**失败只告警**，不判本轮 reboot 失败
 - job YAML：`lane_margin: true`（仅开关压测内收集）
@@ -280,7 +281,7 @@ svn 路径按平台/项目分别维护。
 | `flash_options` | 固件路径 / platform / cfg / `--fw-branch` / `--flash-timeout` / `--compile-timeout` | flashfw |
 | `reboot_core_options` | `--mode` / `--count` / `--fail-policy` / `--uart-cmd` / `--lane-margin` | reboot_main |
 | `reboot_timing_options` | SSH/OS/PDU 时序与 switchinfo 开关 | reboot |
-| `lane_margin_cli` | HOST/USER/PASS / `--local` / `--tool` / `--timeout` / `--output` | `lane_margin_main` |
+| `lane_margin_cli` | HOST/USER/PASS / `--local` / `--tool` / `--timeout` / `--output` / `--crosslink` | `lane_margin_main` |
 | `gpu_perf_cli` | HOST/USER/PASS / `--local` / `--tool` / `--quick` / `--scenarios` | `gpu_perf_main` |
 | `lt_stress_cli` | `--suite` / `--tool` / `--local` / `--companion` / `--extra` | `lt_stress_main` |
 
@@ -332,7 +333,7 @@ python3 stress/reboottest_asic.py \
 
 ### 4. `lane_margin_main`（仅 lane margin）
 
-不跑 reboot 循环，直接对 DUT 做一次 PCIe lane margin。**`--tool` 与 reboot/flashfw 相同**（默认 lab 配置包名）；远端会先上传该包，固定用 `/home/<pkg>/diagnostics`，不自动挑其它版本。压测内 `--lane-margin` 同样绑定本轮 `--tool`。
+不跑 reboot 循环，直接对 DUT 做一次 PCIe lane margin。开测前检查 fabric；未设置时默认按 `auto` 配置后再测。默认 `auto` 时，如果机型没有 fabric 功能、`cs get` 没有可用 port，则忽略并继续测；`cs set` 失败仍算失败。**`--tool` 与 reboot/flashfw 相同**（默认 lab 配置包名）；远端会先上传该包，固定用 `/home/<pkg>/diagnostics`，不自动挑其它版本。压测内 `--lane-margin` 同样绑定本轮 `--tool`。
 
 ```bash
 python3 sanitytest.py lane_margin_main 192.168.10.175 root 1

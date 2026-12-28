@@ -451,6 +451,202 @@ def clear_environment_crosslink(
         logger.info("[crosslink] environment fabric cleared")
 
 
+_LIST_INDEX_RE = re.compile(r"^(\d+)\)\s+")
+
+
+def _local_diag_capture(diag_bin: str, args: Sequence[str], timeout: int) -> Tuple[int, str]:
+    import subprocess
+
+    diag = str(diag_bin or "").strip() or "diagnostics"
+    diag_dir = os.path.dirname(os.path.abspath(diag)) if os.path.sep in diag else "."
+    cmd = [diag] + [str(a) for a in args]
+    try:
+        proc = subprocess.run(
+            cmd, cwd=diag_dir or ".", capture_output=True, text=True,
+            timeout=max(30, int(timeout or 120)), check=False,
+        )
+    except Exception as exc:
+        return 1, str(exc)
+    return int(proc.returncode or 0), "%s\n%s" % (proc.stdout or "", proc.stderr or "")
+
+
+def _switch_indices_from_list(text: str) -> List[int]:
+    found: List[int] = []
+    for line in strip_ansi(text).splitlines():
+        match = _LIST_INDEX_RE.match(line.strip())
+        if not match:
+            continue
+        idx = int(match.group(1))
+        if idx not in found:
+            found.append(idx)
+    return found
+
+
+def fabric_is_set(
+    logger, diag_bin, *, local=False, host=None, username=None, password=None, timeout=120,
+) -> bool:
+    """True when ``port all`` already shows F-USP or F-DSP."""
+    diag = str(diag_bin or "").strip() or "diagnostics"
+
+    def capture(args):
+        if local:
+            return _local_diag_capture(diag, args, timeout)
+        return _diag_capture(logger, host, username, password, diag, args, timeout)
+
+    rc, text = capture(["--list"])
+    indices = _switch_indices_from_list(text)
+    if not indices:
+        if logger:
+            logger.warning("[lane-margin] diagnostics --list 没有 Switch 行，改为探测 port all")
+        indices = list(range(8))
+    saw_switch = False
+    for idx in indices:
+        prc, ptext = capture(["-i", str(idx), "port", "all"])
+        ports = parse_fabric_ports(ptext)
+        if ports:
+            if logger:
+                logger.info(
+                    "[lane-margin] fabric already set: switch %s has %s fabric port(s)",
+                    idx, len(ports),
+                )
+            return True
+        if prc == 0 and ptext.strip():
+            saw_switch = True
+    if not saw_switch and rc != 0 and logger:
+        logger.warning("[lane-margin] fabric check could not read switch ports")
+    return False
+
+
+def _apply_fabric_local(logger, diag_bin, crosslink, timeout=180) -> None:
+    target = resolve_crosslink_set_target(
+        crosslink, empty_means=CROSSLINK_NONE, diag_bin=diag_bin,
+        logger=logger, timeout=timeout,
+    )
+    if target.get("skip"):
+        return
+    tail = [str(x) for x in (target.get("argv_tail") or [])]
+    if not tail:
+        raise RuntimeError("crosslink resolved to empty cs set args")
+    rc, out = _local_diag_capture(
+        diag_bin, ["-i", "0", "cs", "set"] + tail, timeout,
+    )
+    if logger:
+        for line in strip_ansi(out).splitlines():
+            if line.strip():
+                logger.info("[diag] %s", line.rstrip())
+    reason = cs_set_failure_reason(rc, out)
+    if reason:
+        raise RuntimeError("environment crosslink cs set failed: %s: %s" % (reason, " ".join(tail)))
+    if logger:
+        logger.info("[crosslink] environment fabric set: %s", " ".join(tail))
+
+
+def _lane_margin_switch_count(
+    logger, diag_bin, *, local=False, host=None, username=None, password=None, timeout=120,
+) -> int:
+    diag = str(diag_bin or "").strip() or "diagnostics"
+    if local:
+        _rc, text = _local_diag_capture(diag, ["--list"], timeout)
+    else:
+        _rc, text = _diag_capture(
+            logger, host, username, password, diag, ["--list"], timeout,
+        )
+    return len(_switch_indices_from_list(text))
+
+
+_CS_GET_SWITCH_LINE_RE = re.compile(
+    r"^\d+\)\s+\S+\s+0000:[0-9a-fA-F:.]+(?:\s|$)"
+)
+
+
+def _cs_get_lists_switches(text: str) -> bool:
+    """True when ``cs get`` printed at least one Switch row, with or without free ports."""
+    if parse_cs_get(text):
+        return True
+    for line in strip_ansi(text).splitlines():
+        if _CS_GET_SWITCH_LINE_RE.match(line.strip()):
+            return True
+    return False
+
+
+def _auto_cs_get_confirmed_no_ports(
+    logger, diag_bin, *, local=False, host=None, username=None, password=None, timeout=120,
+) -> bool:
+    """True only when ``cs get`` listed switches and showed no available port.
+
+    Some models have no fabric function. Their ``cs get`` lists switches with no
+    free port, and default ``auto`` continues the lane-margin test.
+    """
+    diag = str(diag_bin or "").strip() or "diagnostics"
+    if local:
+        _rc, text = _local_diag_capture(diag, ["-i", "0", "cs", "get"], timeout)
+    else:
+        _rc, text = _diag_capture(
+            logger, host, username, password, diag, ["-i", "0", "cs", "get"], timeout,
+        )
+    if not _cs_get_lists_switches(text):
+        return False
+    if available_port_keys(parse_cs_get(text)):
+        return False
+    return _CS_PORT_RE.search(strip_ansi(text)) is None
+
+
+def _ignore_unset_auto_fabric(logger, reason: str) -> None:
+    if logger:
+        logger.warning(
+            "[lane-margin] default auto: cs get has no available port; ignore fabric (%s)",
+            reason,
+        )
+
+
+def ensure_fabric_before_lane_margin(
+    logger, diag_bin, crosslink=None, *,
+    local=False, host=None, username=None, password=None, timeout=180,
+) -> None:
+    """Lane margin starts by checking fabric. Missing fabric is configured before the test.
+
+    Omitted crosslink defaults to ``auto``. An explicit config replaces that default.
+    One switch cannot form fabric, so that case continues without ``cs set``.
+    Default ``auto`` continues when ``cs get`` shows no available port, which is
+    the normal result on a model without fabric. A ``cs set`` failure still fails.
+    """
+    if fabric_is_set(
+        logger, diag_bin, local=local, host=host, username=username,
+        password=password, timeout=timeout,
+    ):
+        return
+    spec = crosslink_spec_text(crosslink) or CROSSLINK_AUTO
+    auto = spec.lower() == CROSSLINK_AUTO
+    if auto:
+        switch_count = _lane_margin_switch_count(
+            logger, diag_bin, local=local, host=host, username=username,
+            password=password, timeout=timeout,
+        )
+        if switch_count == 1:
+            if logger:
+                logger.info("[lane-margin] only one switch; skip fabric config")
+            return
+        if _auto_cs_get_confirmed_no_ports(
+            logger, diag_bin, local=local, host=host, username=username,
+            password=password, timeout=timeout,
+        ):
+            _ignore_unset_auto_fabric(logger, "no fabric port")
+            return
+    if logger:
+        logger.info("[lane-margin] fabric not set; apply fabric config %s", spec)
+    if local:
+        _apply_fabric_local(logger, diag_bin, spec, timeout=timeout)
+    else:
+        apply_environment_crosslink(
+            logger, host, username, password, diag_bin, spec, timeout=timeout,
+        )
+    if not fabric_is_set(
+        logger, diag_bin, local=local, host=host, username=username,
+        password=password, timeout=timeout,
+    ):
+        raise RuntimeError("fabric still not set after cs set: %s" % spec)
+
+
 def apply_environment_crosslink(
     logger, host, username, password, tool, crosslink, timeout=180,
 ) -> None:

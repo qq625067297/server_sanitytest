@@ -363,6 +363,10 @@ def lane_margin_cli():
         click.option(
             "--port", type=int, default=None, help="只测指定 diagnostics port",
         ),
+        crosslink_option(
+            "不写则默认 auto。开测前若 fabric 未设置，先按该配置 cs set。"
+            "默认 auto 时，cs get 没有可用 port 则忽略；cs set 失败仍失败"
+        ),
     )
 
 
