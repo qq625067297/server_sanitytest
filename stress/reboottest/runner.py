@@ -1028,6 +1028,15 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                 cmd_timeout,
             )
             reason = cs_set_failure_reason(rc, set_out)
+            if not reason:
+                try:
+                    from comm.crosslink_fun import confirm_fabric_applied
+                    confirm_fabric_applied(
+                        logger, diag_bin, host=host, username=username,
+                        password=password, timeout=cmd_timeout, spec=str(set_arg),
+                    )
+                except Exception as exc:
+                    reason = str(exc)
             if reason:
                 logger.error("crosslink set failed: %s", reason)
                 logger.error(

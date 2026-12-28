@@ -151,6 +151,43 @@ class CrosslinkFunTest(unittest.TestCase):
         self.assertEqual(crosslink_spec_text([0, 20, 0, 1, 4, 0]), "0 20 0 1 4 0")
         self.assertEqual(crosslink_spec_text(" auto "), "auto")
 
+    def test_confirm_fabric_applied_accepts_live_ports(self):
+        from comm.crosslink_fun import confirm_fabric_applied
+
+        calls = []
+
+        def fake_capture(_logger, _host, _user, _password, _diag, args, _timeout=None):
+            argv = [str(a) for a in args]
+            calls.append(argv)
+            if "--list" in argv:
+                return 0, "0) sw0\n"
+            return 0, _PORT_ALL
+
+        with mock.patch("comm.crosslink_fun._diag_capture", side_effect=fake_capture):
+            confirm_fabric_applied(
+                None, "diagnostics", host="192.168.10.220",
+                username="root", password="1", spec="auto",
+            )
+        self.assertTrue(any(item[-2:] == ["port", "all"] for item in calls))
+
+    def test_confirm_fabric_applied_fails_without_fabric_ports(self):
+        from comm.crosslink_fun import confirm_fabric_applied
+
+        def fake_capture(_logger, _host, _user, _password, _diag, args, _timeout=None):
+            argv = [str(a) for a in args]
+            if "--list" in argv:
+                return 0, "0) sw0\n"
+            return 0, "0      0       DSP      4096    256    512     Gen1 / Gen5    x16 / x16    Common without ssc    17      UP\n"
+
+        with mock.patch("comm.crosslink_fun._diag_capture", side_effect=fake_capture), \
+                mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as ctx:
+                confirm_fabric_applied(
+                    None, "diagnostics", host="192.168.10.220",
+                    username="root", password="1", spec="0 20 0 1 4 0",
+                )
+        self.assertIn("fabric still not set after cs set", str(ctx.exception))
+
     def test_cs_set_skip_without_fabric_is_failure(self):
         skipped = (
             "[WARNING]:usp/dsp switch or port is None, skip this config.\n"

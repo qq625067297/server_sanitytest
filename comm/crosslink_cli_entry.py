@@ -1,12 +1,11 @@
 """CLI: crosslink_fun_main (SERVER_SYS_FUN_023 set/clear)."""
-import datetime
 import sys
 
 import click
 
 from comm.cli_options import _diag_default, crosslink_option, host_credentials
 from comm.entry_support import _emit_final_verdict, _ensure_host, _prepare_tool
-from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
+from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 from stress.reboottest.logs import log_run_header
 
 
@@ -31,7 +30,7 @@ def register(cli):
         from comm.crosslink_fun import crosslink_set_clear_main
 
         _ensure_host(host, username, password)
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         host_tag = str(host).replace(":", "_").replace("/", "_")
         _log_dir, _sub = resolve_run_log_dirs(
             "crosslink_fun",

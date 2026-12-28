@@ -22,7 +22,11 @@ except Exception:
 
 def now_ts() -> str:
     # Contract: YYYYMMDDHHMMSS (no underscore between date and time).
-    return datetime.now().strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp
+        return run_stamp()
+    except Exception:
+        return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
@@ -372,38 +376,11 @@ def log_switch_info(
     return switches
 
 
-_CS_PORT_RE = re.compile(r"Port(\d+)\(s(\d+)p(\d+)\)")
-_CS_ROW_RE = re.compile(r"^(\d+)\)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(.*)$")
-
-
 def parse_cs_get(text: str) -> List[Dict[str, object]]:
     """Parse `diagnostics -i 0 cs get` rows into switch + available ports."""
-    rows: List[Dict[str, object]] = []
-    for line in (text or "").splitlines():
-        raw = line.strip()
-        match = _CS_ROW_RE.match(raw)
-        if not match:
-            continue
-        ports = []
-        for port in _CS_PORT_RE.finditer(match.group(4)):
-            ports.append(
-                {
-                    "port": int(port.group(1)),
-                    "station": int(port.group(2)),
-                    "sub": int(port.group(3)),
-                    "label": port.group(0),
-                }
-            )
-        rows.append(
-            {
-                "index": int(match.group(1)),
-                "nvme": match.group(2),
-                "pci": match.group(3).lower(),
-                "ports": ports,
-                "raw": raw,
-            }
-        )
-    return rows
+    from comm.crosslink_fun import parse_cs_get as _parse
+
+    return _parse(text)
 
 
 def _diag_env(diagnostics: Path) -> Dict[str, str]:
@@ -561,6 +538,16 @@ def prepare_fabric(
     )
     if reason:
         logger.error("cs set 失败: %s", reason)
+        return _finish(False)
+    from comm.crosslink_fun import confirm_fabric_applied
+
+    try:
+        confirm_fabric_applied(
+            logger, str(diagnostics), local=True,
+            spec=" ".join(str(n) for n in nums) if nums else str(crosslink_json or ""),
+        )
+    except Exception as exc:
+        logger.error("cs set 后 fabric 未就绪: %s", exc)
         return _finish(False)
     return _finish(True)
 

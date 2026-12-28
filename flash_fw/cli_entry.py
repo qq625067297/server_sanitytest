@@ -1,5 +1,4 @@
 """CLI: flashfw_main / flashfw_inband_main."""
-import datetime
 import sys
 import click
 
@@ -8,7 +7,7 @@ from comm.entry_support import (
     _collect_fw_version_msgs, _emit_final_verdict, _ensure_host,
     _header_if_explicit, _prepare_tool,
 )
-from comm.logger import get_log_dir, get_log_file, resolve_run_log_dirs, setup_logger
+from comm.logger import get_log_dir, get_log_file, resolve_run_log_dirs, run_stamp, setup_logger
 from flash_fw.flashfw_main import flashfw_main
 from flash_fw.inband_flash import flashfw_inband_main
 from stress.reboottest.logs import log_run_header
@@ -25,7 +24,7 @@ def register(cli):
         """
         _ensure_host(host, username, password)
         ctx = click.get_current_context()
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         host_tag = str(host).replace(":", "_").replace("/", "_")
         run_sub = "flashfw_%s_%s" % (host_tag, ts)
         _log_dir, _sub = resolve_run_log_dirs("flashfw", run_sub)
@@ -108,7 +107,7 @@ def register(cli):
         """
         _ensure_host(host, username, password)
         ctx = click.get_current_context()
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         host_tag = str(host).replace(":", "_").replace("/", "_")
         run_sub = "flashfw_inband_%s_%s_%s" % (mode, host_tag, ts)
         _log_dir, _sub = resolve_run_log_dirs("flashfw_inband", run_sub)

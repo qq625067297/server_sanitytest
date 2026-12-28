@@ -133,11 +133,19 @@ class RebootCrosslinkPathTest(unittest.TestCase):
             order.append("resolve:%s" % spec)
             return "0 20 0 1 4 0"
 
-        def fake_capture(*_args, **_kwargs):
-            order.append("set")
+        def fake_capture(_logger, _host, _user, _password, _diag, args, _timeout=None):
+            argv = [str(a) for a in (args or [])]
+            if "cs" in argv and "set" in argv:
+                order.append("set")
+                return 0, (
+                    "Fabric set switch-0 port-20 as usp success\n"
+                    "Fabric set switch-1 port-4 as dsp success\n"
+                )
+            if "--list" in argv:
+                return 0, "0) sw0\n1) sw1\n"
             return 0, (
-                "Fabric set switch-0 port-20 as usp success\n"
-                "Fabric set switch-1 port-4 as dsp success\n"
+                "5      20      F-USP    512     512    512     Gen5 / Gen5    x16 / x16    Common without ssc    0       UP\n"
+                "1      4       F-DSP    512     512    512     Gen5 / Gen5    x16 / x16    Common without ssc    0       UP\n"
             )
 
         runner.diag_tools = "diagnostics_release"
@@ -160,6 +168,44 @@ class RebootCrosslinkPathTest(unittest.TestCase):
                 None, None, crosslink_arg="auto",
             )
         self.assertEqual(order, ["resolve:auto", "set"])
+
+    def test_post_check_fails_when_port_all_has_no_fabric(self):
+        from stress.reboottest import runner
+
+        def fake_resolve(*_args, **_kwargs):
+            return "0 20 0 1 4 0"
+
+        def fake_capture(_logger, _host, _user, _password, _diag, args, _timeout=None):
+            argv = [str(a) for a in (args or [])]
+            if "cs" in argv and "set" in argv:
+                return 0, (
+                    "Fabric set switch-0 port-20 as usp success\n"
+                    "Fabric set switch-1 port-4 as dsp success\n"
+                )
+            if "--list" in argv:
+                return 0, "0) sw0\n"
+            return 0, "0      0       DSP      4096    256    512     Gen1 / Gen5    x16 / x16    Common without ssc    17      UP\n"
+
+        runner.diag_tools = "diagnostics_release"
+        runner.crosslink = "auto"
+        with mock.patch(
+            "stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve,
+        ), mock.patch(
+            "comm.crosslink_fun._diag_capture", side_effect=fake_capture,
+        ), mock.patch(
+            "stress.reboottest.remote_checks.is_dut_diag_bin", return_value=False,
+        ), mock.patch(
+            "stress.reboottest.runner.run_switchinfo_check", return_value=(0, True, [], True),
+        ), mock.patch(
+            "stress.reboottest.runner.switchinfo_snapshot_ok", return_value=False,
+        ), mock.patch(
+            "stress.reboottest.runner.fetch_remote_error_info", return_value={},
+        ), mock.patch("time.sleep"):
+            got, _error_info, _copied = runner.collect_iteration_post_checks(
+                _Log(), "192.168.10.211", "root", "1", 30, 1, 1, 30,
+                None, None, crosslink_arg="auto",
+            )
+        self.assertEqual(got.get("error_code"), "crosslink_failed")
 
     def test_six_ints_unchanged(self):
         with mock.patch("stress.reboottest.remote_checks.resolve_diag_bin", return_value="/home/diag/diagnostics"):

@@ -262,13 +262,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default="",
         metavar="SPEC",
         help='fabric：auto、crosslink.json、或六个整数如 "0 20 0 1 4 0"。'
-             "未传且未传 --diag-cs-config 时等同 auto（cs get 自动选口）",
+             "未传则不配置。写了才在开跑前 cs set；已有 F-USP/F-DSP 则不改",
     )
     parser.add_argument(
         "--diag-cs-config",
         default="",
         help="兼容旧参数：等同 --crosslink <crosslink.json>；"
-             "优先使用 --crosslink。未传时（默认）走 auto",
+             "优先使用 --crosslink。未传则不配置",
     )
 
     parser.add_argument("--iperf-script", default="./iperf_press.sh", help="iperf 压测脚本路径（同机双口 netns 版本）")

@@ -2023,8 +2023,15 @@ def main(argv):
             ctx.begin("00_diag")
             code, diag_out = execute(ctx, diag_cmd, 180)
             ctx.end()
-            from comm.crosslink_fun import cs_set_failure_reason
+            from comm.crosslink_fun import confirm_fabric_applied, cs_set_failure_reason
             reason = cs_set_failure_reason(code, diag_out)
+            if not reason:
+                try:
+                    confirm_fabric_applied(
+                        root, args.diag, local=True, spec=str(args.crosslink or ""),
+                    )
+                except Exception as exc:
+                    reason = str(exc)
             if reason:
                 root.error("diagnostics 设置 fabric 失败: %s" % reason)
                 return 2

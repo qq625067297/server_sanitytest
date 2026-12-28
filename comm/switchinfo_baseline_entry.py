@@ -1,11 +1,10 @@
 """CLI: switchinfo_baseline_main（烧录后采集拓扑基线，与 reboot 压测分开）。"""
-import datetime
 import sys
 import click
 
 from comm.cli_options import _diag_default, crosslink_option, host_credentials
 from comm.entry_support import _emit_final_verdict, _ensure_host, _prepare_tool
-from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
+from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 from stress.reboottest.logs import log_run_header
 
 def register(cli):
@@ -35,7 +34,7 @@ def register(cli):
         from comm.switchinfo_gate import collect_and_publish_baseline
 
         _ensure_host(host, username, password)
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         _log_dir, _sub = resolve_run_log_dirs(
             "switchinfo_baseline",
             "switchinfo_baseline_%s_%s" % (host, ts),

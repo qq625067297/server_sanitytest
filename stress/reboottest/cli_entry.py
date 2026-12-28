@@ -1,5 +1,4 @@
 """CLI: reboot_main."""
-import datetime
 import os
 import sys
 import click
@@ -8,7 +7,7 @@ from comm.cli_options import reboot_cli, timing_kwargs_from_params
 from comm.entry_support import (
     _build_timings, _emit_final_verdict, _ensure_host, _prepare_tool,
 )
-from comm.logger import resolve_run_log_dirs, setup_logger
+from comm.logger import resolve_run_log_dirs, run_stamp, setup_logger
 from stress.reboottest.logs import log_run_header
 from stress.reboottest_asic import initialize_host, reboottest_main
 
@@ -40,7 +39,7 @@ def register(cli):
             raise click.UsageError("reboot_main 需要 --mode warm|cold|ac（或 job 中 reboot.mode）")
         _log_dir, _sub = resolve_run_log_dirs(
             "reboottest",
-            "%s_%s_%s" % (mode, host, datetime.datetime.now().strftime("%Y%m%d%H%M%S")),
+            "%s_%s_%s" % (mode, host, run_stamp()),
         )
         logger = setup_logger(log_name="reboottest", sub_dir=_sub, log_dir=_log_dir)
         tool, diag_zip = _prepare_tool(logger, tool)

@@ -1,5 +1,4 @@
 """CLI: gpu_perf_main."""
-import datetime
 import os
 import sys
 import click
@@ -9,7 +8,7 @@ from comm.entry_support import (
     LOGS_ROOT, _emit_failed_result_if_missing, _emit_final_verdict,
     _ensure_host, _prepare_tool, failure_reason,
 )
-from comm.logger import get_log_dir, resolve_run_log_dirs, setup_logger
+from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 
 def register(cli):
     @cli.command("gpu_perf_main")
@@ -30,7 +29,7 @@ def register(cli):
             load_fail_lines, run_local, run_remote,
         )
 
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         _log_dir, _sub = resolve_run_log_dirs("gpu_perf", "gpu_perf_main_%s" % ts)
         logger = setup_logger(log_name="gpu_perf", sub_dir=_sub, log_dir=_log_dir)
         from comm.standalone_switchinfo import StandaloneSwitchinfo

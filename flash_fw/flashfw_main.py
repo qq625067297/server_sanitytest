@@ -1729,7 +1729,9 @@ def main():
         raise RuntimeError("flash mode requires host/username/password")
 
     # Per-run folder like reboottest: artifacts/logs/flashfw/flashfw_<host>_<timestamp>/
-    ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    from comm.logger import run_stamp
+
+    ts = run_stamp()
     host_tag = str(args.host).replace(":", "_").replace("/", "_")
     run_sub = "flashfw_%s_%s" % (host_tag, ts)
     # log_name fixed (like reboottest); run timestamp only in sub_dir / .log file name

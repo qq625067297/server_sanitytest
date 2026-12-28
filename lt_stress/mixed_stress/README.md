@@ -220,10 +220,10 @@ sudo python3 gpu_mixed_stress_auto.py --only-kill
 
 - `--diag-profile 0/1`：0 关闭；1 开启（仅在启动时执行一次）
 - `--diag-zip`：diagnostics 工具 zip 包路径（相对路径以 `--workdir` 为基准）
-- `--crosslink`：与全工程统一，三种写法
-  - `auto`（默认，未传时等同）：`cs clear` → `cs get` 自动选两片各一口 → `cs set`
-  - `crosslink.json`：按配置文件 `cs set`
-  - `"0 20 0 1 4 0"`：六个整数直接 `cs set`
+- `--crosslink`：与全工程统一，三种写法。未传则不配置 fabric
+  - `auto`：先看 `port all`。已有 F-USP/F-DSP 则不改；否则 `cs get` 自动选两片各一口再 `cs set`
+  - `crosslink.json`：先看 `port all`。已有 F-USP/F-DSP 则不改；否则按配置文件 `cs set`
+  - `"0 20 0 1 4 0"`：先看 `port all`。已有 F-USP/F-DSP 则不改；否则六个整数直接 `cs set`
 - `--diag-cs-config`：兼容旧参数，等同 `--crosslink <json>`
 
 ## 常用命令示例

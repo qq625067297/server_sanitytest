@@ -89,7 +89,11 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 def now_stamp():
     # 与工程其它 run 目录一致：YYYYMMDDHHMMSS（无下划线）
-    return datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp
+        return run_stamp()
+    except Exception:
+        return datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def strip_ansi(text):

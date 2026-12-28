@@ -36,7 +36,11 @@ def _run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
 
 def _now_ts() -> str:
     # Contract: YYYYMMDDHHMMSS (no underscore between date and time).
-    return datetime.now().strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp
+        return run_stamp()
+    except Exception:
+        return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def _safe_filename_token(s: str) -> str:

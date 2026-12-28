@@ -8,7 +8,6 @@ warnings.filterwarnings(
     message=r"Python 3\.8 is no longer supported",
 )
 
-import datetime
 import os
 import sys
 
@@ -25,6 +24,7 @@ import click
 
 from comm.entry_registry import default_map_commands, entry_choice_names
 from comm.entry_support import LOGS_ROOT, _emit_final_verdict
+from comm.logger import run_stamp
 from comm.job_config import (
     KNOWN_ENTRIES, job_default_map, load_job_config, resolve_entry,
 )
@@ -127,7 +127,7 @@ def run_cmd(ctx, job, entry, list_steps):
         return
 
     if want_workflow and wf:
-        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ts = run_stamp()
         wf_name = str(wf.get("name") or "workflow").replace("/", "_")
         logger = setup_logger(
             log_name="workflow",

@@ -46,6 +46,64 @@ class LaneMarginFabricTest(unittest.TestCase):
     def test_parser_accepts_crosslink(self):
         args = build_parser().parse_args(["--local", "--crosslink", "auto"])
         self.assertEqual(args.crosslink, "auto")
+        self.assertFalse(args.keep_fabric)
+
+    def test_parser_accepts_keep_fabric(self):
+        args = build_parser().parse_args(["--local", "--keep-fabric"])
+        self.assertTrue(args.keep_fabric)
+
+    def test_keep_fabric_skips_fabric_ensure(self):
+        import tempfile
+        from comm import lane_margin_test
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch(
+                "comm.lane_margin_test.prepare_run_dir", return_value=tmp,
+            ), mock.patch(
+                "comm.lane_margin_test.setup_logger", return_value=mock.Mock(),
+            ), mock.patch(
+                "comm.crosslink_fun.ensure_fabric_before_lane_margin",
+            ) as ensure, mock.patch(
+                "comm.lane_margin_test._run_once", return_value=0,
+            ) as run_once:
+                rc = lane_margin_test.main(["--local", "--keep-fabric", "--output", tmp])
+        self.assertEqual(rc, 0)
+        ensure.assert_not_called()
+        run_once.assert_called_once()
+
+    def test_reboot_collect_keeps_fabric_when_crosslink_omitted(self):
+        import tempfile
+        from stress.reboottest import lane_margin
+
+        captured = {}
+
+        def fake_stream(cmd, _timeout, _emit):
+            captured["cmd"] = list(cmd)
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                lane_margin, "resolve_lane_margin_script",
+                return_value="/tmp/lane_margin_test.py",
+            ), mock.patch(
+                "comm.remote_run.stream_command", side_effect=fake_stream,
+            ), mock.patch(
+                "comm.lane_margin_test.lane_margin_controller_budget", return_value=10,
+            ):
+                rc = lane_margin.collect_lane_margin(
+                    mock.Mock(), "192.168.10.220", "root", "1", tmp, crosslink="",
+                )
+                self.assertEqual(rc, 0)
+                self.assertIn("--keep-fabric", captured["cmd"])
+                self.assertNotIn("--crosslink", captured["cmd"])
+
+                captured.clear()
+                rc = lane_margin.collect_lane_margin(
+                    mock.Mock(), "192.168.10.220", "root", "1", tmp, crosslink="auto",
+                )
+        self.assertEqual(rc, 0)
+        self.assertIn("--crosslink", captured["cmd"])
+        self.assertNotIn("--keep-fabric", captured["cmd"])
 
     def test_already_set_does_not_apply(self):
         logger = mock.Mock()

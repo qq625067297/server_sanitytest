@@ -11,7 +11,7 @@ import time
 import logging
 import zipfile
 from pathlib import Path
-from typing import Iterable, Optional, Callable, List, Dict, Tuple, Set
+from typing import Iterable, Optional, Callable, List, Dict, Tuple
 from datetime import datetime
 from .ms_types import RuntimeConfig, StopState, _run, _parse_nccl_random_gpus, _gpu_index_pool
 from .ms_utils import (
@@ -244,23 +244,6 @@ def _prepare_gpu_burn_workdir(burn_cmd: str, base_dir: Path, logger: logging.Log
     return burn_dir
 
 
-def _find_crosslink(root_dir: Path) -> Optional[Path]:
-    candidates: List[Path] = [root_dir / "crosslink.json"]
-    candidates.extend(sorted(root_dir.rglob("crosslink.json")))
-    seen: Set[Path] = set()
-    for c in candidates:
-        try:
-            rp = c.resolve()
-        except Exception:
-            continue
-        if rp in seen:
-            continue
-        seen.add(rp)
-        if rp.is_file():
-            return rp
-    return None
-
-
 def _load_diag_resolve():
     try:
         from lt_stress.diag_resolve import from_env_or_home, package_and_bin
@@ -295,13 +278,13 @@ def _resolve_diagnostics_pkg(
     zip_path: Path,
     extract_base_dir: Path,
     logger: logging.Logger,
-) -> Tuple[Path, Path, Optional[Path]]:
+) -> Tuple[Path, Path]:
     """Locate diagnostics package: env/home → zip → error."""
     from_env_or_home, package_and_bin = _load_diag_resolve()
     hit_bin = from_env_or_home(log=logger.info)
     if hit_bin:
         root = hit_bin.parent
-        return root, hit_bin, _find_crosslink(root)
+        return root, hit_bin
 
     zp = Path(zip_path) if zip_path else Path()
     if zp and str(zp) not in (".", "") and zp.expanduser().is_file():
@@ -313,7 +296,7 @@ def _resolve_diagnostics_pkg(
     )
 
 
-def _extract_diagnostics_tool(zip_path: Path, extract_base_dir: Path, logger: logging.Logger) -> Tuple[Path, Path, Optional[Path]]:
+def _extract_diagnostics_tool(zip_path: Path, extract_base_dir: Path, logger: logging.Logger) -> Tuple[Path, Path]:
     p = zip_path.expanduser().resolve()
     if not p.exists():
         raise FileNotFoundError(f"diagnostics zip 不存在: {p}")
@@ -361,7 +344,7 @@ def _extract_diagnostics_tool(zip_path: Path, extract_base_dir: Path, logger: lo
     except Exception as e:
         logger.warning("diagnostics chmod failed: %s", e)
 
-    return root_dir, diagnostics, _find_crosslink(root_dir)
+    return root_dir, diagnostics
 
 
 def _list_switches(diagnostics: Path) -> List[Dict[str, str]]:
@@ -408,7 +391,7 @@ def _collect_and_log_switch_info(cfg: RuntimeConfig, log_dir: Path, logger: logg
 
     try:
         extract_base = Path(log_dir) / ".cache" / "diagnostics_tool"
-        _root, diagnostics, _cfg = _resolve_diagnostics_pkg(zip_path, extract_base, logger)
+        _root, diagnostics = _resolve_diagnostics_pkg(zip_path, extract_base, logger)
         switches = _list_switches(diagnostics)
     except Exception as e:
         logger.warning("收集 Switch 信息失败: %s", e)
@@ -455,11 +438,19 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
     if int(cfg.diag_profile) != 1:
         return
 
+    # --crosslink 优先；兼容旧 --diag-cs-config。都空则不配置 fabric。
+    crosslink_spec = str(getattr(cfg, "crosslink", "") or "").strip()
+    if not crosslink_spec and getattr(cfg, "diag_cs_config", None):
+        crosslink_spec = str(cfg.diag_cs_config)
+    if not crosslink_spec:
+        logger.info("crosslink omitted; skip fabric config")
+        return
+
     extract_base = log_dir / ".cache" / "diagnostics_tool"
     zip_path = Path(getattr(cfg, "diag_zip", "") or "")
     if zip_path and not zip_path.is_absolute():
         zip_path = (Path(cfg.workdir) / zip_path).resolve()
-    root_dir, diagnostics, default_cs_cfg_in_zip = _resolve_diagnostics_pkg(
+    root_dir, diagnostics = _resolve_diagnostics_pkg(
         zip_path, extract_base, logger,
     )
 
@@ -471,13 +462,7 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
         auto_cs_set_six, classify_crosslink, fabric_is_set, parse_crosslink_spec,
     )
 
-    # --crosslink 优先；兼容旧 --diag-cs-config；都空则 auto
-    crosslink_spec = str(getattr(cfg, "crosslink", "") or "").strip()
-    if not crosslink_spec and getattr(cfg, "diag_cs_config", None):
-        crosslink_spec = str(cfg.diag_cs_config)
-    if not crosslink_spec:
-        crosslink_spec = "auto"
-    kind = classify_crosslink(crosslink_spec, empty_means="auto")
+    kind = classify_crosslink(crosslink_spec, empty_means="none")
 
     env = os.environ.copy()
     lib_dir = root_dir / "lib"
@@ -512,7 +497,7 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
 
     get_cp = None
     if kind == CROSSLINK_JSON:
-        six, json_path = parse_crosslink_spec(crosslink_spec, empty_means="auto")
+        six, json_path = parse_crosslink_spec(crosslink_spec, empty_means="none")
         cfg_path = Path(json_path or crosslink_spec)
         if not cfg_path.is_absolute():
             cfg_path = (cfg.workdir / cfg_path).resolve()
@@ -522,7 +507,7 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
         diag_logger.info("diagnostics (json) cmd=%s %s", diagnostics, " ".join(diag_args))
         cp = _diag_run(diag_args)
     elif kind == CROSSLINK_SIX:
-        six, _ = parse_crosslink_spec(crosslink_spec, empty_means="auto")
+        six, _ = parse_crosslink_spec(crosslink_spec, empty_means="none")
         assert six is not None
         diag_args = ["-i", "0", "cs", "set", *six]
         diag_logger.info("diagnostics (six) cmd=%s %s", diagnostics, " ".join(diag_args))
@@ -557,6 +542,11 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
     )
     if reason:
         raise RuntimeError("diagnostics cs set 执行失败: %s" % reason)
+    from comm.crosslink_fun import confirm_fabric_applied
+
+    confirm_fabric_applied(
+        diag_logger, str(diagnostics), local=True, spec=crosslink_spec,
+    )
 
 
 def _run_phase(

@@ -2114,6 +2114,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--crosslink", default="",
         help="fabric 配置：auto、crosslink.json 或六个整数。不写则默认 auto。已设置则不改；未设置时先 cs set。默认 auto 时，cs get 没有可用 port 则忽略；cs set 失败仍失败",
     )
+    p.add_argument(
+        "--keep-fabric", action="store_true",
+        help="不检查、不配置 fabric。reboot 收集且本轮未配置 crosslink 时使用",
+    )
     return p
 
 
@@ -2196,7 +2200,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             from crosslink_fun import ensure_fabric_before_lane_margin  # type: ignore
         except ImportError:
             ensure_fabric_before_lane_margin = None
-    if ensure_fabric_before_lane_margin is None:
+    if getattr(args, "keep_fabric", False):
+        logger.info("keep fabric: skip fabric check and cs set")
+    elif ensure_fabric_before_lane_margin is None:
         logger.error("fabric check unavailable: crosslink_fun.py missing")
         return 2
     else:

@@ -147,6 +147,10 @@ def collect_lane_margin(
     spec = str(crosslink or "").strip()
     if spec:
         cmd.extend(["--crosslink", spec])
+    else:
+        # Standalone lane margin defaults omitted --crosslink to auto.
+        # Reboot collection follows the reboot run: no crosslink means leave fabric alone.
+        cmd.append("--keep-fabric")
     if extra_args:
         cmd.extend(list(extra_args))
 

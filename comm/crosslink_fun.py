@@ -439,6 +439,10 @@ def apply_crosslink_arg(
     reason = cs_set_failure_reason(rc, out)
     if reason:
         raise RuntimeError("environment crosslink cs set failed: %s: %s" % (reason, text))
+    confirm_fabric_applied(
+        logger, diag_bin, host=host, username=username, password=password,
+        timeout=timeout, spec=text,
+    )
     if logger:
         logger.info("[crosslink] environment fabric set: %s", text)
 
@@ -527,6 +531,30 @@ def fabric_is_set(
     return False
 
 
+def confirm_fabric_applied(
+    logger, diag_bin, *, local=False, host=None, username=None, password=None,
+    timeout=120, spec="",
+) -> None:
+    """Fail unless ``port all`` shows fabric after ``cs set``.
+
+    ``cs set`` can exit 0 without applying fabric. Callers that already treat
+    a skip or non-zero rc as failure still need this live check.
+    """
+    import time
+
+    for attempt in range(3):
+        if fabric_is_set(
+            logger, diag_bin, local=local, host=host, username=username,
+            password=password, timeout=timeout,
+        ):
+            return
+        if attempt < 2:
+            time.sleep(1)
+    raise RuntimeError(
+        "fabric still not set after cs set: %s" % (spec or "port all missing F-USP/F-DSP")
+    )
+
+
 def _apply_fabric_local(logger, diag_bin, crosslink, timeout=180) -> None:
     if fabric_is_set(logger, diag_bin, local=True, timeout=timeout):
         if logger:
@@ -551,6 +579,9 @@ def _apply_fabric_local(logger, diag_bin, crosslink, timeout=180) -> None:
     reason = cs_set_failure_reason(rc, out)
     if reason:
         raise RuntimeError("environment crosslink cs set failed: %s: %s" % (reason, " ".join(tail)))
+    confirm_fabric_applied(
+        logger, diag_bin, local=True, timeout=timeout, spec=" ".join(tail),
+    )
     if logger:
         logger.info("[crosslink] environment fabric set: %s", " ".join(tail))
 
