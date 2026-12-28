@@ -452,12 +452,13 @@ def prepare_fabric(
     crosslink: Optional[List[int]] = None,
     out_json: Optional[Path] = None,
 ) -> bool:
-    """开跑前 `cs get` 打印可用口。给出 auto / json / 6 个参数时才 `cs clear` + `cs set`。
+    """开跑前 `cs get` 打印可用口。给出 auto / json / 6 个参数时才设置。
 
     未要求设置时，查看失败只告警并返回 True。要求设置但失败时返回 False。
+    ``port all`` 已有 F-USP/F-DSP 时不再 ``cs clear`` / ``cs set``。
     ``crosslink_json == "auto"``：按 cs get 自动选两片各一口。
     """
-    from comm.crosslink_fun import auto_cs_set_six
+    from comm.crosslink_fun import auto_cs_set_six, fabric_is_set
 
     nums = [int(n) for n in (crosslink or [])]
     want_auto = str(crosslink_json or "").strip().lower() == "auto"
@@ -511,6 +512,11 @@ def prepare_fabric(
     if not want_set:
         logger.info("不设置 fabric")
         logger.info("================================================")
+        return _finish(True)
+    if fabric_is_set(logger, str(diagnostics), local=True):
+        logger.info("fabric already set; skip cs set")
+        logger.info("================================================")
+        record["action"] = "keep"
         return _finish(True)
 
     if want_auto:

@@ -130,7 +130,7 @@ CROSSLINK_JSON = "json"
 
 _CROSSLINK_HELP = (
     'fabric：auto（cs get 自动选口）、crosslink.json、'
-    '或六个整数如 "0 20 0 1 4 0"'
+    '或六个整数如 "0 20 0 1 4 0"。已设置则不改'
 )
 
 
@@ -414,13 +414,23 @@ def ensure_crosslink_json_before_set(
 def apply_crosslink_arg(
     logger, host, username, password, tool, arg, timeout=180,
 ) -> None:
-    """``cs set`` an already resolved fabric argument."""
+    """``cs set`` an already resolved fabric argument.
+
+    If ``port all`` already shows F-USP/F-DSP, leave that fabric unchanged.
+    """
     text = crosslink_spec_text(arg)
     if not text:
         return
     from stress.reboottest.remote_checks import resolve_diag_bin
 
     diag_bin = resolve_diag_bin(tool) or "/home/diagtools/diagnostics"
+    if fabric_is_set(
+        logger, diag_bin, host=host, username=username, password=password,
+        timeout=timeout,
+    ):
+        if logger:
+            logger.info("[crosslink] fabric already set; skip cs set")
+        return
     rc, out = _diag_capture(
         logger, host, username, password, diag_bin,
         ["-i", "0", "cs", "set"] + text.split(),
@@ -497,7 +507,7 @@ def fabric_is_set(
     indices = _switch_indices_from_list(text)
     if not indices:
         if logger:
-            logger.warning("[lane-margin] diagnostics --list 没有 Switch 行，改为探测 port all")
+            logger.warning("[fabric] diagnostics --list 没有 Switch 行，改为探测 port all")
         indices = list(range(8))
     saw_switch = False
     for idx in indices:
@@ -506,18 +516,22 @@ def fabric_is_set(
         if ports:
             if logger:
                 logger.info(
-                    "[lane-margin] fabric already set: switch %s has %s fabric port(s)",
+                    "[fabric] already set: switch %s has %s fabric port(s)",
                     idx, len(ports),
                 )
             return True
         if prc == 0 and ptext.strip():
             saw_switch = True
     if not saw_switch and rc != 0 and logger:
-        logger.warning("[lane-margin] fabric check could not read switch ports")
+        logger.warning("[fabric] check could not read switch ports")
     return False
 
 
 def _apply_fabric_local(logger, diag_bin, crosslink, timeout=180) -> None:
+    if fabric_is_set(logger, diag_bin, local=True, timeout=timeout):
+        if logger:
+            logger.info("[crosslink] fabric already set; skip cs set")
+        return
     target = resolve_crosslink_set_target(
         crosslink, empty_means=CROSSLINK_NONE, diag_bin=diag_bin,
         logger=logger, timeout=timeout,
@@ -655,7 +669,17 @@ def apply_environment_crosslink(
     if not spec:
         return
     from stress.reboottest.cli import resolve_crosslink_arg
+    from stress.reboottest.remote_checks import resolve_diag_bin
 
+    diag_bin = resolve_diag_bin(tool) or str(tool or "").strip() or "diagnostics"
+    # Occupied ports disappear from cs get. Check before auto pick or cs set.
+    if fabric_is_set(
+        logger, diag_bin, host=host, username=username, password=password,
+        timeout=timeout,
+    ):
+        if logger:
+            logger.info("[crosslink] fabric already set; skip cs set")
+        return
     arg = resolve_crosslink_arg(logger, host, username, password, tool, spec)
     if not arg:
         return

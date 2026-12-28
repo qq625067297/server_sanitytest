@@ -1912,7 +1912,7 @@ def build_parser():
     fabric_group = parser.add_mutually_exclusive_group()
     fabric_group.add_argument(
         "--crosslink", default=None,
-        help="crosslink.json、六个整数，或 auto（cs get 自动选口）。开跑前 diagnostics -i N cs set",
+        help="crosslink.json、六个整数，或 auto（cs get 自动选口）。开跑前先检查 fabric，已设置则不改，未设置才 cs set",
     )
     fabric_group.add_argument("--no-fabric", action="store_true", help="这台机器没有 fabric，不调用 diagnostics，TC-P0-05 不按同 Switch 比例判失败")
     parser.add_argument("--list", action="store_true")
@@ -1950,13 +1950,23 @@ def main(argv):
         if args.no_fabric:
             apply_fabric(False, args.fabric_links)
         elif args.crosslink:
-            count, path, indexes = parse_crosslink_arg(
-                args.crosslink, diag=args.diag, diag_index=args.diag_index,
-            )
-            apply_fabric(True, args.fabric_links if args.fabric_links is not None else count)
-            diag_cmd = diag_set_cmd(args.diag, args.diag_index, path, indexes)
-            if str(args.crosslink).strip().lower() == "auto" and indexes:
-                print("crosslink auto -> cs set %s" % " ".join(str(n) for n in indexes))
+            from comm.crosslink_fun import CROSSLINK_AUTO, classify_crosslink, fabric_is_set
+
+            already = fabric_is_set(None, args.diag, local=True)
+            if already and classify_crosslink(args.crosslink, empty_means="none") == CROSSLINK_AUTO:
+                apply_fabric(True, args.fabric_links if args.fabric_links is not None else 1)
+                print("fabric already set; skip cs set")
+            else:
+                count, path, indexes = parse_crosslink_arg(
+                    args.crosslink, diag=args.diag, diag_index=args.diag_index,
+                )
+                apply_fabric(True, args.fabric_links if args.fabric_links is not None else count)
+                if already:
+                    print("fabric already set; skip cs set")
+                else:
+                    diag_cmd = diag_set_cmd(args.diag, args.diag_index, path, indexes)
+                    if str(args.crosslink).strip().lower() == "auto" and indexes:
+                        print("crosslink auto -> cs set %s" % " ".join(str(n) for n in indexes))
         else:
             apply_fabric(None, args.fabric_links)
     except (OSError, ValueError) as ex:

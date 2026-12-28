@@ -319,7 +319,7 @@ def main():
     )
     parser.add_argument(
         "--crosslink", type=str, default=None,
-        help="fabric：crosslink.json、六个整数，或 auto（cs get 自动选口后 cs set）",
+        help="fabric：crosslink.json、六个整数，或 auto。每轮起来后先检查，已设置则不改；未设置才 cs set",
     )
     parser.add_argument(
         "--script", type=str, default=None,

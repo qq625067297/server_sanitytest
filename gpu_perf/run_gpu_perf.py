@@ -737,7 +737,23 @@ class Runner(object):
         found = parse_gpus(out)
         return len(found) >= len(self.gpus) and set(self.gpus).issubset(set(found))
 
+    def fabric_already_set(self):
+        if not self.diag:
+            return False
+        from comm.crosslink_fun import fabric_is_set
+
+        return fabric_is_set(
+            self.logger, os.path.join(self.diag, "diagnostics"), local=True,
+        )
+
     def ensure_fabric(self, enable):
+        # 开测先看 port all。已有 F-USP/F-DSP 就不再 cs set。
+        # nofabric 场景仍要关掉 fabric，那是测试动作。
+        if enable and self.fabric_already_set():
+            up, why = self.fabric_ports_up()
+            if not up:
+                return False, why
+            return True, "fabric 已设置，%s" % why
         linked, detail = self.crosslink_state()
         if linked is None:
             return False, detail
@@ -756,8 +772,8 @@ class Runner(object):
     def restore_crosslink(self):
         if self.cross_was is None or self.args.no_toggle or not self.diag:
             return
-        linked, _detail = self.crosslink_state()
-        if linked == self.cross_was:
+        already = self.fabric_already_set()
+        if already == bool(self.cross_was):
             return
         self.note("恢复 crosslink 到测试前状态: %s" % ("开" if self.cross_was else "关"))
         ok, msg = self.crosslink_set(self.cross_was)
@@ -1989,9 +2005,9 @@ def main():
     runner = Runner(args)
     runner.discover()
     linked, detail = runner.crosslink_state()
-    runner.cross_was = linked
+    runner.cross_was = runner.fabric_already_set() if runner.diag else linked
     runner.fabric_path, path_detail = runner.detect_fabric_path(linked)
-    runner.note("测试前 crosslink: %s %s" % (linked, detail))
+    runner.note("测试前 crosslink: %s %s" % (runner.cross_was, detail))
     if args.no_fabric:
         runner.note("参数 --no-fabric：不设置 fabric，跳过 fabric 场景")
     elif runner.fabric_path:

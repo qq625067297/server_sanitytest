@@ -423,11 +423,21 @@ def _ensure_workflow_crosslink(
     password = merged.get("password")
     if not (host and username and password is not None):
         return
-    arg = _resolve_workflow_crosslink(logger, merged, state, host, username, password)
-    if not arg:
+    from comm.crosslink_fun import crosslink_spec_text, fabric_is_set
+
+    if not crosslink_spec_text(merged.get("crosslink")):
         return
     tool = _fabric_tool(logger, merged, state)
     timeout = int(merged.get("cmd_timeout") or 180)
+    if fabric_is_set(
+        logger, tool, host=host, username=username, password=password, timeout=timeout,
+    ):
+        if logger:
+            logger.info("[crosslink] fabric already set; skip cs set")
+        return
+    arg = _resolve_workflow_crosslink(logger, merged, state, host, username, password)
+    if not arg:
+        return
     if state.get("applied") and state.get("applied") != arg:
         clear_environment_crosslink(
             logger, host, username, password, tool, timeout=timeout,
@@ -450,10 +460,22 @@ def _restore_baseline_crosslink(
         return
     state["applied"] = None
     arg = state.get("baseline_arg")
+    spec = state.get("global_spec") or crosslink_spec_text(merged.get("crosslink"))
+    if not arg and not spec:
+        return
+    tool = _fabric_tool(logger, merged, state)
+    timeout = int(merged.get("cmd_timeout") or 180)
+    from comm.crosslink_fun import fabric_is_set
+
+    if fabric_is_set(
+        logger, tool, host=host, username=username, password=password, timeout=timeout,
+    ):
+        if logger:
+            logger.info("[crosslink] fabric already set; skip baseline restore")
+        if arg:
+            state["applied"] = arg
+        return
     if not arg:
-        spec = state.get("global_spec") or crosslink_spec_text(merged.get("crosslink"))
-        if not spec:
-            return
         probe = dict(merged)
         probe["crosslink"] = spec
         arg = _resolve_workflow_crosslink(
@@ -461,8 +483,6 @@ def _restore_baseline_crosslink(
         )
     if not arg:
         return
-    tool = _fabric_tool(logger, merged, state)
-    timeout = int(merged.get("cmd_timeout") or 180)
     apply_crosslink_arg(
         logger, host, username, password, tool, arg, timeout=timeout,
     )

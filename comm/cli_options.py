@@ -198,7 +198,7 @@ def reboot_core_options(include_mode=True, include_fail_policy=True, count_help=
             "--script", default=None, type=str,
             help="DUT 上执行的命令（可带参数）。首个程序路径不存在时按 basename 自动检索并复用参数",
         ),
-        crosslink_option("不写则本步不配置 fabric。写 auto 则开跑前自动选口并 cs set"),
+        crosslink_option("不写则本步不配置 fabric。写 auto 则开跑前自动选口并 cs set。fabric 已设置则不改"),
         click.option(
             "--lane-margin/--no-lane-margin", default=False, show_default=True,
             help="每轮 reboot 起来后收集 PCIe lane margin（comm/lane_margin_test.py；默认关闭；失败只告警）",
@@ -403,7 +403,7 @@ def gpu_perf_cli():
         ),
         click.option(
             "--crosslink", default=None,
-            help='不写则默认 auto，按 cs get 选口。可写 crosslink.json 或六个整数如 "0 20 0 1 4 0"',
+            help='不写则默认 auto。开测前先检查 fabric，已设置则不改；未设置时按 cs get 选口。可写 crosslink.json 或六个整数如 "0 20 0 1 4 0"',
         ),
         click.option(
             "--pcie-theory-pct", type=float, default=65.0, show_default=True,
@@ -444,7 +444,7 @@ def switch_stress_cli():
         click.option("--stress", type=int, default=0, show_default=True, help="加长并发压测秒数"),
         click.option("--soak", type=int, default=0, show_default=True, help="TC-P0-08 压测秒数"),
         click.option("--bytes", "bytes_size", default="256M", show_default=True, help="P2P 拷贝大小"),
-        crosslink_option("不写则本入口不配置 fabric。写 auto 则开跑前自动选口并 cs set"),
+        crosslink_option("不写则本入口不配置 fabric。写 auto 则开跑前自动选口并 cs set。fabric 已设置则不改"),
         click.option(
             "--no-fabric", is_flag=True, default=False,
             help="无 fabric：不调 diagnostics，TC-P0-05 不按同 Switch 比例判失败",

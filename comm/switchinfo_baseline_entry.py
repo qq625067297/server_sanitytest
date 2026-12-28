@@ -19,7 +19,7 @@ def register(cli):
     @click.option("--ssh-timeout", type=int, default=120, show_default=True)
     @click.option("--cmd-timeout", type=int, default=180, show_default=True)
     @click.option("--ignore-mep-driver/--no-ignore-mep-driver", default=False, show_default=True)
-    @crosslink_option("不写则本步不配置 fabric。写 auto 则采集前自动选口并 cs set")
+    @crosslink_option("不写则本步不配置 fabric。写 auto 则采集前自动选口并 cs set。fabric 已设置则不改")
     def switchinfo_baseline_main(
         host, username, password, tool, switch_vendor, ssh_timeout, cmd_timeout,
         ignore_mep_driver, crosslink,

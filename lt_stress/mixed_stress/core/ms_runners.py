@@ -468,7 +468,7 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
 
     from comm.crosslink_fun import (
         CROSSLINK_AUTO, CROSSLINK_JSON, CROSSLINK_SIX,
-        auto_cs_set_six, classify_crosslink, parse_crosslink_spec,
+        auto_cs_set_six, classify_crosslink, fabric_is_set, parse_crosslink_spec,
     )
 
     # --crosslink 优先；兼容旧 --diag-cs-config；都空则 auto
@@ -491,6 +491,9 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
     diag_logger.info("diagnostics bin=%s", diagnostics)
     diag_logger.info("diagnostics reports 目录=%s；执行 cwd=%s（须为工具目录，避免 CWD 下同名 config.json 冲突）", work_dir, root_dir)
     diag_logger.info("diagnostics crosslink kind=%s spec=%s", kind, crosslink_spec)
+    if fabric_is_set(diag_logger, str(diagnostics), local=True):
+        diag_logger.info("fabric already set; skip cs set")
+        return
 
     def _diag_run(args: List[str]) -> subprocess.CompletedProcess:
         # cwd 必须是 diagnostics 解压目录（含其自带 config.json）。

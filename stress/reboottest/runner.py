@@ -985,56 +985,62 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
     if crosslink_arg:
         from comm.crosslink_fun import (
             CROSSLINK_JSON, classify_crosslink, cs_set_failure_reason,
-            ensure_crosslink_json_before_set, _diag_capture,
+            ensure_crosslink_json_before_set, fabric_is_set, _diag_capture,
         )
         from .remote_checks import is_dut_diag_bin, resolve_diag_bin
 
         set_arg = str(crosslink_arg)
-        try:
-            if (
-                classify_crosslink(set_arg, empty_means="none") == CROSSLINK_JSON
-                or classify_crosslink(crosslink, empty_means="none") == CROSSLINK_JSON
-            ):
-                set_arg = ensure_crosslink_json_before_set(
-                    logger, host, username, password, crosslink, set_arg,
-                )
-        except Exception as exc:
-            logger.error("crosslink json is not ready before cs set: %s", exc)
-            logger.error(
-                "crosslink set %s  -------------------------------------------------- [failed]",
-                crosslink_arg,
-            )
-            failure_result = result_failure(
-                "crosslink_failed", "crosslink",
-                "crosslink json is not ready before cs set: %s" % exc, rc=1,
-            )
-        if failure_result is None:
-            if is_dut_diag_bin(diag_tools):
-                diag_bin = resolve_diag_bin(diag_tools)
-            else:
-                diag_bin = "/home/%s/diagnostics" % str(diag_tools or "diagtools").strip()
-            quoted_parts = [part for part in str(set_arg).split() if part]
-            rc, set_out = _diag_capture(
-                logger, host, username, password, diag_bin,
-                ["-i", "0", "cs", "set"] + quoted_parts,
-                cmd_timeout,
-            )
-            reason = cs_set_failure_reason(rc, set_out)
-            if reason:
-                logger.error("crosslink set failed: %s", reason)
+        if is_dut_diag_bin(diag_tools):
+            diag_bin = resolve_diag_bin(diag_tools)
+        else:
+            diag_bin = "/home/%s/diagnostics" % str(diag_tools or "diagtools").strip()
+        if fabric_is_set(
+            logger, diag_bin, host=host, username=username, password=password,
+            timeout=cmd_timeout,
+        ):
+            logger.info("fabric already set; skip cs set")
+        else:
+            try:
+                if (
+                    classify_crosslink(set_arg, empty_means="none") == CROSSLINK_JSON
+                    or classify_crosslink(crosslink, empty_means="none") == CROSSLINK_JSON
+                ):
+                    set_arg = ensure_crosslink_json_before_set(
+                        logger, host, username, password, crosslink, set_arg,
+                    )
+            except Exception as exc:
+                logger.error("crosslink json is not ready before cs set: %s", exc)
                 logger.error(
                     "crosslink set %s  -------------------------------------------------- [failed]",
-                    set_arg,
+                    crosslink_arg,
                 )
                 failure_result = result_failure(
                     "crosslink_failed", "crosslink",
-                    "crosslink set failed: %s" % reason, rc=rc or 1,
+                    "crosslink json is not ready before cs set: %s" % exc, rc=1,
                 )
-            else:
-                logger.info(
-                    "crosslink set %s  -------------------------------------------------- [success]",
-                    set_arg,
+            if failure_result is None:
+                quoted_parts = [part for part in str(set_arg).split() if part]
+                rc, set_out = _diag_capture(
+                    logger, host, username, password, diag_bin,
+                    ["-i", "0", "cs", "set"] + quoted_parts,
+                    cmd_timeout,
                 )
+                reason = cs_set_failure_reason(rc, set_out)
+                if reason:
+                    logger.error("crosslink set failed: %s", reason)
+                    logger.error(
+                        "crosslink set %s  -------------------------------------------------- [failed]",
+                        set_arg,
+                    )
+                    failure_result = result_failure(
+                        "crosslink_failed", "crosslink",
+                        "crosslink set failed: %s" % reason, rc=rc or 1,
+                    )
+                else:
+                    logger.info(
+                        "crosslink set %s  -------------------------------------------------- [success]",
+                        set_arg,
+                    )
 
     if script and failure_result is None:
         failure_result = run_remote_check_step(

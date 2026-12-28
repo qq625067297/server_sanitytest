@@ -52,6 +52,7 @@ class WorkflowCrosslinkTest(unittest.TestCase):
                 mock.patch("stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve), \
                 mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
                 mock.patch("comm.crosslink_fun.clear_environment_crosslink"), \
+                mock.patch("comm.crosslink_fun.fabric_is_set", return_value=False), \
                 mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
             workflow.run_workflow(None, job_data=job, base_flat=flatten_job(job))
 
@@ -99,10 +100,45 @@ class WorkflowCrosslinkTest(unittest.TestCase):
                 mock.patch("stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve), \
                 mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
                 mock.patch("comm.crosslink_fun.clear_environment_crosslink", side_effect=fake_clear), \
+                mock.patch("comm.crosslink_fun.fabric_is_set", return_value=False), \
                 mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
             workflow.run_workflow(None, job_data=job, base_flat=flatten_job(job))
 
         self.assertEqual(order[:3], ["clear", "resolve:auto", "apply:0 20 0 1 4 0"])
+
+    def test_already_set_skips_clear_and_apply(self):
+        job = {
+            "dut": {"host": "dut-a", "username": "u", "password": "p"},
+            "crosslink": "auto",
+            "workflow": {
+                "switchinfo_gate": False,
+                "steps": [
+                    {"id": "base", "entry": "switchinfo_baseline_main"},
+                ],
+            },
+        }
+        order = []
+
+        def fake_clear(*_args, **_kwargs):
+            order.append("clear")
+
+        def fake_resolve(*_args, **_kwargs):
+            order.append("resolve")
+            return "0 20 0 1 4 0"
+
+        def fake_apply(*_args, **_kwargs):
+            order.append("apply")
+
+        with mock.patch.object(workflow, "invoke_entry", return_value=0), \
+                mock.patch.object(workflow, "_fabric_tool", return_value="diagnostics"), \
+                mock.patch("stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve), \
+                mock.patch("comm.crosslink_fun.apply_crosslink_arg", side_effect=fake_apply), \
+                mock.patch("comm.crosslink_fun.clear_environment_crosslink", side_effect=fake_clear), \
+                mock.patch("comm.crosslink_fun.fabric_is_set", return_value=True), \
+                mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
+            workflow.run_workflow(None, job_data=job, base_flat=flatten_job(job))
+
+        self.assertEqual(order, [])
 
 
 if __name__ == "__main__":
