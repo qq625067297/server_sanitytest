@@ -502,12 +502,19 @@ class PCIeDevice:
                     "获取全局 pci_rescan 锁超时 (>%.0fs): %s" % (timeout_s, why)
                 )
 
-    def _sysfs_write_timeout(self, path: str, value: str, timeout_s: float = 15.0) -> None:
+    @staticmethod
+    def _sysfs_write_timed(
+        path: str,
+        value: str,
+        timeout_s: float = 15.0,
+        check_stop=None,
+    ) -> None:
         """sysfs 写入带超时。
 
-        必须用独立子进程写，不能用本进程线程：PCI sysfs（rescan/remove/bind 等）
-        卡住时线程会进内核 D 态，超时后仍无法回收；主进程 exit 后 bash 一直
-        do_wait，Ctrl+C 后无提示符。子进程卡住只会变成孤儿，不影响本进程退出。
+        必须用独立子进程写，不能用本进程线程：PCI sysfs（rescan/remove/bind、
+        driver_override 等）卡住时线程会进内核 D 态，超时后仍无法回收；主进程
+        exit 后 bash 一直 do_wait，Ctrl+C 后无提示符。子进程卡住只会变成孤儿，
+        不影响本进程退出。
         """
         import sys as _sys
 
@@ -526,7 +533,8 @@ class PCIeDevice:
             )
             deadline = time.time() + float(timeout_s)
             while proc.poll() is None and time.time() < deadline:
-                self._check_stop()
+                if check_stop is not None:
+                    check_stop()
                 time.sleep(0.2)
             if proc.poll() is None:
                 try:
@@ -560,6 +568,15 @@ class PCIeDevice:
                 except Exception:
                     pass
             raise
+        finally:
+            if proc is not None and proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+
+    def _sysfs_write_timeout(self, path: str, value: str, timeout_s: float = 15.0) -> None:
+        self._sysfs_write_timed(path, value, timeout_s=timeout_s, check_stop=self._check_stop)
 
     def pci_rescan(self) -> None:
         """写 /sys/bus/pci/rescan。并行 Type0/2 时必须持锁，否则多路同时 rescan 易卡住/漏枚举。"""
@@ -698,14 +715,18 @@ class PCIeDevice:
         if not os.path.exists(path):
             return False
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("%s\n" % _PCI_DRIVER_OVERRIDE_BLOCK)
+            # unbind 超时后内核卸载可能仍占着设备锁；本进程直接写会一直等。
+            self._sysfs_write_timeout(
+                path, "%s\n" % _PCI_DRIVER_OVERRIDE_BLOCK, timeout_s=15.0,
+            )
             with _PCI_DRIVER_OVERRIDE_LOCK:
                 _PCI_DRIVER_OVERRIDE_BLOCKED.add(target)
             # 仍被 probe 到则再卸一次
             if self._pci_driver_name(target):
                 self.unbind_driver(target)
             return True
+        except TestAborted:
+            raise
         except Exception as e:
             self.logger.warning("写 driver_override 失败: bdf=%s err=%s", target, e)
             return False
@@ -717,10 +738,11 @@ class PCIeDevice:
         if not os.path.exists(path):
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("\n")
+            self._sysfs_write_timeout(path, "\n", timeout_s=15.0)
             with _PCI_DRIVER_OVERRIDE_LOCK:
                 _PCI_DRIVER_OVERRIDE_BLOCKED.discard(target)
+        except TestAborted:
+            raise
         except Exception as e:
             self.logger.warning("清 driver_override 失败: bdf=%s err=%s", target, e)
 
@@ -736,8 +758,7 @@ class PCIeDevice:
             if not os.path.exists(path):
                 continue
             try:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("\n")
+                cls._sysfs_write_timed(path, "\n", timeout_s=15.0)
             except Exception as e:
                 log.warning("结束时清 driver_override 失败: bdf=%s err=%s", bdf, e)
         if blocked:
@@ -810,8 +831,9 @@ class PCIeDevice:
                 self.logger.info("PCI drivers_autoprobe 原本已是 0，本场结束后仍恢复为 0")
                 return
             try:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("0")
+                self._sysfs_write_timeout(path, "0", timeout_s=15.0)
+            except TestAborted:
+                raise
             except Exception as e:
                 _PCI_DRIVERS_AUTOPROBE_SAVED = None
                 self.logger.warning("写 drivers_autoprobe=0 失败: %s", e)
@@ -836,8 +858,7 @@ class PCIeDevice:
             log.warning("恢复 drivers_autoprobe 失败: 无 %s (saved=%s)", path, saved)
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(saved)
+            cls._sysfs_write_timed(path, saved, timeout_s=15.0)
             log.info("已恢复 PCI drivers_autoprobe=%s", saved)
         except Exception as e:
             log.warning("恢复 drivers_autoprobe=%s 失败: %s", saved, e)
@@ -1986,12 +2007,13 @@ class PCIeDevice:
             sys_path = self._sysfs_path(bdf)
             reset_file = f"{sys_path}/reset"
             if os.path.exists(reset_file):
-                with open(reset_file, 'w') as f:
-                    f.write('1')
+                self._sysfs_write_timeout(reset_file, "1", timeout_s=15.0)
                 self._sleep_with_stop(0.5)
                 return os.path.exists(sys_path)
             self.logger.error("Hot Reset 失败: 无 sysfs reset 节点 bdf=%s", bdf)
             return False
+        except TestAborted:
+            raise
         except Exception as e:
             self.logger.error("Hot Reset 失败: %s", e)
             return False
