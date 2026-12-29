@@ -90,6 +90,15 @@ class EntryRegistryTest(unittest.TestCase):
         self.assertIsNone(hard_stop_reason("gpu_perf_main", 1))
         self.assertIsNone(hard_stop_reason("flashfw_main", 0))
         self.assertEqual(
+            hard_stop_reason("flashfw_main", 0, status="FAIL"),
+            "flash failed",
+        )
+        self.assertEqual(
+            hard_stop_reason("flashfw_inband_main", 0, status="ERROR"),
+            "flash failed",
+        )
+        self.assertIsNone(hard_stop_reason("gpu_perf_main", 0, status="FAIL"))
+        self.assertEqual(
             hard_stop_reason("gpu_perf_main", 1, gate_failed=True),
             "switchinfo gate",
         )

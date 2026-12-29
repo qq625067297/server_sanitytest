@@ -11,6 +11,56 @@ from comm import workflow
 from comm.job_config import flatten_job
 
 
+class WorkflowFlashStopTest(unittest.TestCase):
+    def _job(self, on_fail=None):
+        flash = {"id": "flash", "entry": "flashfw_main"}
+        if on_fail:
+            flash["on_fail"] = on_fail
+        return {
+            "dut": {"host": "dut-a", "username": "u", "password": "p"},
+            "workflow": {
+                "stop_on_fail": False,
+                "switchinfo_gate": False,
+                "steps": [
+                    flash,
+                    {"id": "inband", "entry": "flashfw_inband_main"},
+                    {"id": "base", "entry": "switchinfo_baseline_main"},
+                ],
+            },
+        }
+
+    def _run(self, job, invoke):
+        with mock.patch.object(workflow, "invoke_entry", side_effect=invoke), \
+                mock.patch.object(workflow, "_ensure_workflow_crosslink"), \
+                mock.patch("comm.switchinfo_gate.should_gate_step", return_value=False):
+            return workflow.run_workflow(
+                None, job_data=job, base_flat=flatten_job(job),
+            )
+
+    def test_flash_failure_stops_later_steps_when_stop_on_fail_is_false(self):
+        invoked = []
+
+        def fake_invoke(ctx, entry, flat, extra=None):
+            invoked.append(entry)
+            return 1 if entry == "flashfw_main" else 0
+
+        results = self._run(self._job(on_fail="continue"), fake_invoke)
+        self.assertEqual(invoked, ["flashfw_main"])
+        self.assertEqual(results, [("flash", "flashfw_main", 1)])
+
+    def test_flash_fail_status_stops_later_steps_even_if_exit_code_is_zero(self):
+        invoked = []
+
+        def fake_invoke(ctx, entry, flat, extra=None):
+            invoked.append(entry)
+            return 0
+
+        with mock.patch.object(workflow, "_step_status", return_value="FAIL"):
+            results = self._run(self._job(), fake_invoke)
+        self.assertEqual(invoked, ["flashfw_main"])
+        self.assertEqual(results[0][2], 0)
+
+
 class WorkflowCrosslinkTest(unittest.TestCase):
     def test_global_default_and_step_override_are_applied(self):
         job = {

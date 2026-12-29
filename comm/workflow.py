@@ -391,13 +391,15 @@ def format_workflow_step_line(step_id, entry, rc, collect_dir=None):
     return "  %s (%s): %s (rc=%s)" % (step_id, entry, status, rc)
 
 
-def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional[str]:
+def hard_stop_reason(
+    entry: str, rc: int, gate_failed: bool = False, status: Optional[str] = None,
+) -> Optional[str]:
     """Why this step must abort the rest of the workflow.
 
     ``stop_on_fail: false`` still continues after an ordinary step FAIL
     (reboot finished its count with non-fatal errors, gpu/net fail, …).
     These always stop later steps:
-      - flash failure
+      - flash failure, including result.json FAIL/ERROR even if the exit code is 0
       - reboot forced-stop (exit 2: fatal stage/code, preflight, or baseline not collected)
       - switchinfo baseline step failed (no snapshot to compare)
       - switchinfo gate forced stop, or a required pre-check that is still unhealthy
@@ -408,7 +410,9 @@ def hard_stop_reason(entry: str, rc: int, gate_failed: bool = False) -> Optional
         code = int(rc)
     except (TypeError, ValueError):
         code = 1
-    if code == 0:
+    verdict = str(status or "").strip().upper()
+    failed = code != 0 or verdict in ("FAIL", "ERROR")
+    if not failed:
         return None
     if entry in ("flashfw_main", "flashfw_inband_main"):
         return "flash failed"
@@ -1120,7 +1124,10 @@ def run_workflow(
             if logger:
                 logger.info("step [%s] finished rc=%s", label, rc)
             on_fail = step.get("on_fail") or "abort"
-            hard = hard_stop_reason(entry, rc, gate_failed=gate_failed)
+            hard = hard_stop_reason(
+                entry, rc, gate_failed=gate_failed,
+                status=step_records[-1].get("status"),
+            )
             if hard or (rc != 0 and stop_on_fail and on_fail in ("abort", "stop", "fail")):
                 if logger:
                     if hard:
