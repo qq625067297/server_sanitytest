@@ -314,7 +314,10 @@ def execute(ctx, cmd, timeout, env=None, quiet=False):
     text = "".join(chunks)
     if timed_out:
         proc.kill()
-        proc.wait()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         if quiet:
             ctx.write(text)
         ctx.write("TIMEOUT %ss" % timeout)
@@ -324,7 +327,18 @@ def execute(ctx, cmd, timeout, env=None, quiet=False):
         ctx.write("(完整输出省略，%d 字节)" % len(text))
         for line in text.splitlines():
             live_line(line, True, show_sample, hop, emit)
-    code = proc.wait()
+    remain = max(1.0, timeout - (time.time() - started))
+    try:
+        code = proc.wait(timeout=remain)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        ctx.write("TIMEOUT %ss" % timeout)
+        emit("TIMEOUT %ss" % timeout, "error")
+        return 124, text
     return code, text
 
 
@@ -467,7 +481,10 @@ def load_and_sample_links(ctx, mode, gpus, seconds):
         proc.wait(timeout=seconds + 90)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         load_fh.close()
         out = open(load_log, encoding="utf-8", errors="replace").read()
         ctx.write(out)
@@ -1087,7 +1104,10 @@ def case_pp(ctx):
             proc.wait(timeout=240)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
             failed = "GPU%d 与 GPU%d Send/Recv 超时" % (a, b)
         fh.close()
         text = open(path, encoding="utf-8", errors="replace").read()
@@ -1138,7 +1158,10 @@ def case_mix(ctx):
         proc.wait(timeout=sec + 30)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
     out, _ = "", ""
     if proc.stdout:
         out = proc.stdout.read()

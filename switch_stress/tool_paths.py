@@ -230,8 +230,12 @@ def ensure_pattern():
     ]
     notes = []
     for cmd in attempts:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              universal_newlines=True, env=env)
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  universal_newlines=True, env=env, timeout=180)
+        except subprocess.TimeoutExpired:
+            notes.append("nvcc timed out after 180s\n")
+            continue
         notes.append(proc.stdout or "")
         if proc.returncode == 0 and os.path.isfile(bin_path):
             try:

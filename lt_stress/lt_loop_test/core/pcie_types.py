@@ -78,6 +78,87 @@ def sysfs_read_bytes_timed(path, offset, size, timeout_s=5.0):
     )
 
 
+def sysfs_exists_timed(path, timeout_s=5.0):
+    """Return True when the sysfs path exists. Timeout raises TimeoutError."""
+    script = (
+        "import os, sys\n"
+        "sys.exit(0 if os.path.exists(sys.argv[1]) else 1)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.time() + float(timeout_s)
+        while proc.poll() is None and time.time() < deadline:
+            time.sleep(0.05)
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+            raise TimeoutError("sysfs 探测超时 (>%ss): path=%s" % (timeout_s, path))
+        return proc.returncode == 0
+    finally:
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+
+def sysfs_read_text_timed(path, timeout_s=5.0, max_bytes=64):
+    """Read a small sysfs text node in a child process. Timeout raises."""
+    script = (
+        "import sys\n"
+        "with open(sys.argv[1], 'r', encoding='utf-8', errors='ignore') as fh:\n"
+        "    sys.stdout.write(fh.read(int(sys.argv[2])))\n"
+    )
+    raw = _sysfs_child(
+        [sys.executable, "-c", script, str(path), str(int(max_bytes))],
+        timeout_s=timeout_s,
+        what="读取",
+        path=path,
+        capture=True,
+    )
+    return (raw or b"").decode("utf-8", "replace")
+
+
+def sysfs_nvme_state_timed(root, timeout_s=5.0):
+    """Return the first NVMe controller state, or None. Timeout raises."""
+    script = (
+        "import os, sys\n"
+        "root = sys.argv[1]\n"
+        "try:\n"
+        "    names = os.listdir(root)\n"
+        "except Exception:\n"
+        "    sys.exit(0)\n"
+        "for name in names:\n"
+        "    st = os.path.join(root, name, 'state')\n"
+        "    try:\n"
+        "        if os.path.isfile(st):\n"
+        "            with open(st, 'r', encoding='utf-8', errors='ignore') as fh:\n"
+        "                sys.stdout.write(fh.read().strip())\n"
+        "            break\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    raw = _sysfs_child(
+        [sys.executable, "-c", script, str(root)],
+        timeout_s=timeout_s,
+        what="读取",
+        path=root,
+        capture=True,
+    )
+    text = (raw or b"").decode("utf-8", "replace").strip()
+    return text or None
+
+
 def sysfs_driver_name_timed(link, timeout_s=5.0):
     """Return the bound driver name, or '' when unbound. Timeout raises."""
     script = (

@@ -13,6 +13,8 @@ from comm.ssh_ops import remotecmd
 
 
 def callcmd(command, timeout=120):
+    if timeout is None or float(timeout) <= 0:
+        timeout = 120
     pipe = subprocess.Popen(command, universal_newlines=True, stderr=subprocess.PIPE,
                         stdout=subprocess.PIPE, executable="/bin/bash", start_new_session=True, shell=True)
     try:
@@ -24,7 +26,10 @@ def callcmd(command, timeout=120):
             os.killpg(pipe.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        output, error = pipe.communicate()
+        try:
+            output, error = pipe.communicate(timeout=1)
+        except Exception:
+            output, error = "", ""
         timeout_msg = f"command timeout after {timeout}s: {command}"
         return False, error or output or timeout_msg
 

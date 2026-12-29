@@ -17,6 +17,7 @@ import time
 import paramiko
 import sys
 import os
+import signal
 import logging
 
 try:
@@ -69,12 +70,34 @@ except Exception:
     pass
 
 
+def _kill_cmd_group(pipe):
+    try:
+        os.killpg(pipe.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            pipe.kill()
+        except Exception:
+            pass
+    try:
+        pipe.communicate(timeout=1)
+    except Exception:
+        pass
+
+
 def callcmd(logger, command, timeout=120, retry=2, ignore=False):
     skipped_error = ['no capabilities with that id']
+    if timeout is None or float(timeout) <= 0:
+        timeout = 120
     for i in range(retry):
         pipe = subprocess.Popen(command, universal_newlines=True, stderr=subprocess.PIPE,
                                 stdout=subprocess.PIPE, executable="/bin/bash", start_new_session=True, shell=True)
-        output, error = pipe.communicate(timeout=timeout)
+        try:
+            output, error = pipe.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_cmd_group(pipe)
+            if logger:
+                logger.error("Execute command %s timed out after %ss", command, timeout)
+            return False, "timeout"
         ret = pipe.returncode
         if ret != 0:
             error = error.replace("\n", "").replace("\r", "")

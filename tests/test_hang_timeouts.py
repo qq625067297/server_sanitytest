@@ -47,6 +47,23 @@ class HangTimeoutTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_workflow_steps({"steps": [{"entry": "gpu_perf_main", "timeout_s": 0}]})
 
+    def test_callcmd_timeout_kills_child(self):
+        import logging
+        from comm.ssh_ops import callcmd
+        started = time.time()
+        ok, msg = callcmd(logging.getLogger("hang"), "sleep 30", timeout=1, retry=1)
+        self.assertFalse(ok)
+        self.assertEqual(msg, "timeout")
+        self.assertLess(time.time() - started, 5)
+
+    def test_reboot_callcmd_timeout_returns(self):
+        from stress.reboottest.utils import callcmd
+        started = time.time()
+        ok, msg = callcmd("sleep 30", timeout=1)
+        self.assertFalse(ok)
+        self.assertIn("timeout", str(msg))
+        self.assertLess(time.time() - started, 5)
+
     def test_switchinfo_config_read_times_out(self):
         from comm.switchinfo import _read_config_bytes_timed
         tmp = tempfile.mkdtemp()

@@ -27,7 +27,10 @@ from .pcie_types import (
     _pci_sysfs_id_hex,
     sysfs_write_timed,
     sysfs_read_bytes_timed,
+    sysfs_read_text_timed,
     sysfs_driver_name_timed,
+    sysfs_exists_timed,
+    sysfs_nvme_state_timed,
 )
 
 # Switch 端口发现 / device id 过滤（模块级函数已抽出；此处再导出，调用点不变）。
@@ -449,7 +452,7 @@ class PCIeDevice:
     }
 
     def _validate(self):
-        if not os.path.exists(self.sys_path):
+        if not self._sysfs_exists(self.sys_path):
             raise RuntimeError(f"PCIe 设备 {self.bdf} 不存在")
 
     @staticmethod
@@ -542,13 +545,15 @@ class PCIeDevice:
                 "本口当前处于 Enable 后等待枚举阶段"
             )
             raise
+        except TimeoutError:
+            raise
         except Exception as e:
             self.logger.warning("pci_rescan 失败(忽略): %s", e)
 
     def _port_rescan(self, bdf: str) -> None:
         rescan_file = f"{self._sysfs_path(bdf)}/rescan"
         try:
-            if os.path.exists(rescan_file):
+            if self._sysfs_exists(rescan_file):
                 self._acquire_pci_rescan_lock("port_rescan %s" % bdf)
                 try:
                     self.logger.info("port rescan 开始: bdf=%s", bdf)
@@ -562,6 +567,8 @@ class PCIeDevice:
                 "port rescan 被中止(Stop requested): bdf=%s；非本口 Link Disable 断言失败",
                 bdf,
             )
+            raise
+        except TimeoutError:
             raise
         except Exception as e:
             self.logger.warning("port rescan 失败(忽略): bdf=%s err=%s", bdf, e)
@@ -587,14 +594,12 @@ class PCIeDevice:
     def _nvme_ctrl_state(self, bdf: str) -> Optional[str]:
         root = os.path.join(self._sysfs_path(bdf), "nvme")
         try:
-            for name in os.listdir(root):
-                st = os.path.join(root, name, "state")
-                if os.path.isfile(st):
-                    with open(st, "r", encoding="utf-8", errors="ignore") as f:
-                        return f.read().strip()
+            return sysfs_nvme_state_timed(root, timeout_s=5.0)
+        except TimeoutError:
+            self.logger.error("读取 NVMe state 超时: bdf=%s", bdf)
+            raise
         except Exception:
             return None
-        return None
 
     def revive_dead_nvme_controller(self, bdf: str, timeout_s: float = 8.0) -> bool:
         """USP 从 D3hot 回来后，把 state=dead 的管理 NVMe 重新 bind。
@@ -655,12 +660,12 @@ class PCIeDevice:
         若当前已绑定，先 unbind 再写入 driver_override。MEP 需要 bind 时用 clear_driver_autobind_block。
         """
         target = _normalize_pci_bdf(bdf)
-        if not os.path.exists(self._sysfs_path(target)):
+        if not self._sysfs_exists(self._sysfs_path(target)):
             return False
         if self._pci_driver_name(target):
             self.unbind_driver(target)
         path = self._driver_override_path(target)
-        if not os.path.exists(path):
+        if not self._sysfs_exists(path):
             return False
         try:
             # unbind 超时后内核卸载可能仍占着设备锁；本进程直接写会一直等。
@@ -683,7 +688,7 @@ class PCIeDevice:
         """清空 driver_override，允许正常匹配（MEP 手动 bind 前调用）。"""
         target = _normalize_pci_bdf(bdf)
         path = self._driver_override_path(target)
-        if not os.path.exists(path):
+        if not self._sysfs_exists(path):
             return
         try:
             self._sysfs_write_timeout(path, "\n", timeout_s=15.0)
@@ -703,7 +708,11 @@ class PCIeDevice:
             _PCI_DRIVER_OVERRIDE_BLOCKED.clear()
         for bdf in blocked:
             path = f"/sys/bus/pci/devices/{bdf}/driver_override"
-            if not os.path.exists(path):
+            try:
+                if not sysfs_exists_timed(path, timeout_s=5.0):
+                    continue
+            except TimeoutError:
+                log.warning("结束时探测 driver_override 超时: bdf=%s", bdf)
                 continue
             try:
                 cls._sysfs_write_timed(path, "\n", timeout_s=15.0)
@@ -744,7 +753,7 @@ class PCIeDevice:
                         unbound.append("%s(%s)" % (ep, drv))
                 if self.block_driver_autobind(ep):
                     blocked.append(ep)
-                elif os.path.exists(self._driver_override_path(ep)):
+                elif self._sysfs_exists(self._driver_override_path(ep)):
                     raise RuntimeError(
                         "整场 driver_override 失败，停止测试: bdf=%s" % ep
                     )
@@ -769,12 +778,13 @@ class PCIeDevice:
                     _PCI_DRIVERS_AUTOPROBE_SAVED,
                 )
                 return
-            if not os.path.exists(path):
+            if not self._sysfs_exists(path):
                 self.logger.warning("无 %s，无法关闭 PCI 自动 probe", path)
                 return
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    prev = (f.read() or "").strip() or "1"
+                prev = (sysfs_read_text_timed(path, timeout_s=5.0) or "").strip() or "1"
+            except TimeoutError:
+                raise
             except Exception as e:
                 self.logger.warning("读取 drivers_autoprobe 失败: %s", e)
                 return
@@ -806,7 +816,12 @@ class PCIeDevice:
             _PCI_DRIVERS_AUTOPROBE_SAVED = None
         if saved is None:
             return
-        if not os.path.exists(path):
+        try:
+            present = sysfs_exists_timed(path, timeout_s=5.0)
+        except TimeoutError:
+            log.warning("恢复 drivers_autoprobe 超时: 无 %s (saved=%s)", path, saved)
+            return
+        if not present:
             log.warning("恢复 drivers_autoprobe 失败: 无 %s (saved=%s)", path, saved)
             return
         try:
@@ -903,7 +918,7 @@ class PCIeDevice:
 
     def sysfs_remove_device(self, bdf: str, timeout_s: float = 15.0) -> bool:
         path = f"{self._sysfs_path(bdf)}/remove"
-        if not os.path.exists(path):
+        if not self._sysfs_exists(path):
             return False
         try:
             self._sysfs_write_timeout(path, "1", timeout_s=timeout_s)
@@ -939,7 +954,7 @@ class PCIeDevice:
         """
         saved: Dict[str, Dict[str, Optional[str]]] = {}
         for ep in list(dict.fromkeys(eps)):
-            if not os.path.exists(self._sysfs_path(ep)):
+            if not self._sysfs_exists(self._sysfs_path(ep)):
                 continue
             drv = self._pci_driver_name(ep)
             is_nvme = self._is_nvme_ep(ep) or drv == "nvme"
@@ -972,18 +987,18 @@ class PCIeDevice:
         for ep in list(dict.fromkeys(list(eps) + list(saved.keys()))):
             info = saved.get(ep) or {}
             parent = info.get("parent") or self.get_upstream_bdf(ep)
-            if not os.path.exists(self._sysfs_path(ep)):
+            if not self._sysfs_exists(self._sysfs_path(ep)):
                 if parent:
                     self._port_rescan(parent)
                 self.pci_rescan()
                 self.wait_config_state(ep, True, timeout_s=8.0)
-            is_mep = self._is_switch_mgmt_nvme(ep) if os.path.exists(self._sysfs_path(ep)) else False
+            is_mep = self._is_switch_mgmt_nvme(ep) if self._sysfs_exists(self._sysfs_path(ep)) else False
             is_nvme = ep in saved and (
                 self._is_nvme_ep(ep) or (info.get("driver") == "nvme")
             )
             if is_nvme:
                 self._sleep_with_stop(3.0, step=0.2)
-            if os.path.exists(self._sysfs_path(ep)):
+            if self._sysfs_exists(self._sysfs_path(ep)):
                 self.force_runtime_d0(ep)
             need_reenum = is_nvme and (not self.is_config_readable(ep))
             if need_reenum:
@@ -995,10 +1010,10 @@ class PCIeDevice:
                     self._port_rescan(parent)
                 self.pci_rescan()
                 self.wait_config_state(ep, True, timeout_s=10.0)
-                if os.path.exists(self._sysfs_path(ep)):
+                if self._sysfs_exists(self._sysfs_path(ep)):
                     self.force_runtime_d0(ep)
                     is_mep = self._is_switch_mgmt_nvme(ep)
-            if not os.path.exists(self._sysfs_path(ep)):
+            if not self._sysfs_exists(self._sysfs_path(ep)):
                 continue
             cur_drv = self._pci_driver_name(ep)
             if is_mep:
@@ -1011,7 +1026,7 @@ class PCIeDevice:
                     "驱动保持卸除: bdf=%s 卸掉自动 probe 的 %s",
                     ep, cur_drv,
                 )
-            if not self.block_driver_autobind(ep) and os.path.exists(self._driver_override_path(ep)):
+            if not self.block_driver_autobind(ep) and self._sysfs_exists(self._driver_override_path(ep)):
                 raise RuntimeError("复位后 driver_override 失败: bdf=%s" % ep)
 
     def unbind_probed_eps(self, eps: List[str]) -> None:
@@ -1020,16 +1035,19 @@ class PCIeDevice:
         始终保留 MEP。
         """
         for ep in list(dict.fromkeys(eps)):
-            if not os.path.exists(self._sysfs_path(ep)):
+            if not self._sysfs_exists(self._sysfs_path(ep)):
                 continue
             if self._is_switch_mgmt_nvme(ep):
                 continue
-            if not self.block_driver_autobind(ep) and os.path.exists(self._driver_override_path(ep)):
+            if not self.block_driver_autobind(ep) and self._sysfs_exists(self._driver_override_path(ep)):
                 raise RuntimeError("SBR 后 driver_override 失败: bdf=%s" % ep)
 
     @classmethod
     def _port_type_from_exp_flags(cls, cap_reg: int) -> PortType:
         return cls._PORT_TYPE_MAP.get((int(cap_reg) >> 4) & 0x0F, PortType.EP)
+
+    def _sysfs_exists(self, path: str) -> bool:
+        return sysfs_exists_timed(path, timeout_s=5.0)
 
     def _sysfs_path(self, bdf: str = None) -> str:
         target = _normalize_pci_bdf(bdf or self.bdf)
@@ -1117,7 +1135,7 @@ class PCIeDevice:
             raise RuntimeError("读取配置空间超时: %s" % e)
         except subprocess.CalledProcessError as e:
             config_path = f"/sys/bus/pci/devices/{_normalize_pci_bdf(bdf_use)}/config"
-            if isinstance(offset, int) and os.path.exists(config_path):
+            if isinstance(offset, int) and self._sysfs_exists(config_path):
                 data = sysfs_read_bytes_timed(config_path, offset, size, timeout_s=5.0)
                 if size == 1:
                     return struct.unpack('B', data)[0]
@@ -1690,7 +1708,7 @@ class PCIeDevice:
             self._port_rescan(bdf)
             self.pci_rescan()
 
-            if not os.path.exists(self._sysfs_path(bdf)):
+            if not self._sysfs_exists(self._sysfs_path(bdf)):
                 self.logger.error("Link Enable+rescan 后设备 sysfs 不存在: bdf=%s", bdf)
                 return False
 
@@ -1965,10 +1983,10 @@ class PCIeDevice:
                 bdf = self.bdf
             sys_path = self._sysfs_path(bdf)
             reset_file = f"{sys_path}/reset"
-            if os.path.exists(reset_file):
+            if self._sysfs_exists(reset_file):
                 self._sysfs_write_timeout(reset_file, "1", timeout_s=15.0)
                 self._sleep_with_stop(0.5)
-                return os.path.exists(sys_path)
+                return self._sysfs_exists(sys_path)
             self.logger.error("Hot Reset 失败: 无 sysfs reset 节点 bdf=%s", bdf)
             return False
         except TestAborted:

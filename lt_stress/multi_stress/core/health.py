@@ -67,9 +67,14 @@ def check_round_health(
 
     # Dump snapshots
     write_json(out_dir / "gpu_list.json", gpus)
-    cp = run(["dmesg"], capture_output=True, text=True, check=False)
+    try:
+        cp = run(["dmesg"], capture_output=True, text=True, check=False, timeout=30)
+        dmesg_text = cp.stdout or ""
+    except Exception as e:
+        logger.warning("dmesg dump failed: %s", e)
+        dmesg_text = ""
     (out_dir / "dmesg_tail.txt").write_text(
-        "\n".join((cp.stdout or "").splitlines()[-500:]) + "\n",
+        "\n".join(dmesg_text.splitlines()[-500:]) + "\n",
         encoding="utf-8",
         errors="replace",
     )

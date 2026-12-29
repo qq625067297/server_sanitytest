@@ -311,7 +311,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _nvidia_smi_gpus(logger: logging.Logger) -> List[str]:
     try:
-        cp = _run(["nvidia-smi", "-L"], capture_output=True, text=True, check=False)
+        cp = _run(["nvidia-smi", "-L"], capture_output=True, text=True, check=False, timeout=30)
     except Exception as e:
         logger.warning("nvidia-smi -L failed: err=%s", e)
         return []

@@ -395,10 +395,12 @@ def check_svn_update(logger, projectname='yunduv', platform='yunxi', release='re
         logger.error("Get svn log failed: %s", full_url)
         return False, []
     logger.info("Get svn log succeed.")
+    # svn log -v 会列出该提交里的全部路径。只收本产品目录，避免 /yunduv/ 命中其它平台或 ASIC 包。
+    svn_marker = "/" + svn_path.strip("/") + "/"
     update_files = [
         i.strip().split()[-1]
         for i in msg.split("\n")
-        if i.strip().startswith("A") and path_filter in i.strip()
+        if i.strip().startswith("A") and svn_marker in i.strip() and path_filter in i.strip()
     ]
     if not update_files:
         logger.error("Check svn update failed. No new file updated under %s", full_url)
@@ -406,13 +408,37 @@ def check_svn_update(logger, projectname='yunduv', platform='yunxi', release='re
     logger.info("Check svn update succeed. New file updated: %s", update_files)
     return True, update_files
 
+def select_latest_svn_archive(logger, platform, projectname, release):
+    """Pick the newest archive currently in the product SVN directory."""
+    try:
+        from .inband_flash import list_svn_archives, pick_latest_svn_rel
+    except ImportError:
+        from inband_flash import list_svn_archives, pick_latest_svn_rel
+    listed = list_svn_archives(logger, platform, projectname, release)
+    if not listed:
+        raise RuntimeError(
+            "no svn firmware archives for %s/%s/%s" % (platform, projectname, release)
+        )
+    chosen = pick_latest_svn_rel(logger, listed)
+    logger.info("[fw-svn] selected latest archive: %s", chosen)
+    return chosen
+
+
 def get_fw_image_from_svn(update_files, logger, ip, username, password, projectname='', platform='', cfg='', release='debug'):
-    """Fetch svn firmware into an isolated local run dir, then upload to DUT."""
+    """Fetch the latest product SVN firmware into an isolated local run dir, then upload to DUT.
+
+    ``update_files`` is kept for the existing call signature. Selection uses the
+    product directory listing, not the last svn-log additions: those can include
+    older packages, and processing them in log order leaves the oldest image.
+    """
     run_id, run_dir = _fw_local_run_dir()
     svn_dir = ensure_dir(os.path.join(run_dir, "svn"))
     extract_dir = os.path.join(run_dir, "output")
     logger.info("[fw-svn] run_id=%s local=%s", run_id, run_dir)
-    print(f"Check svn update files: {update_files}")
+    chosen = select_latest_svn_archive(logger, platform, projectname, release)
+    if update_files:
+        logger.info("[fw-svn] svn log additions ignored for selection: %s", update_files)
+    update_files = [chosen]
     all_image_list = []
     for i in update_files:
         # 过滤fpga和emu版本
@@ -1601,14 +1627,14 @@ def flashfw_main(
                 logger, platform=platform, projectname=projectname, release=release,
             )
             if not svn_ok:
-                logger.warning("Check svn update failed, fallback to existing local builds if available.")
-            if svn_ok and not update_files:
-                logger.warning("No new svn update found, fallback to existing local builds if available.")
-            if svn_ok and update_files:
-                try:
-                    all_images = get_fw_image_from_svn(update_files, logger, ip, username, password, projectname=projectname, platform=platform, cfg=cfg, release=release)
-                except Exception as e:
-                    logger.warning(f"Get fw image from svn failed: {e}")
+                logger.warning("Check svn update failed, still try the latest package in the product directory.")
+            try:
+                all_images = get_fw_image_from_svn(
+                    update_files, logger, ip, username, password,
+                    projectname=projectname, platform=platform, cfg=cfg, release=release,
+                )
+            except Exception as e:
+                logger.warning(f"Get fw image from svn failed: {e}")
             if not all_images:
                 fallback_tar = _latest_output_tar()
                 if not fallback_tar or not os.path.exists(fallback_tar):

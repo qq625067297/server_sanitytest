@@ -128,6 +128,10 @@ def run_cmd(cmd, timeout, env=None, cwd=None, log=None, logger=None):
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         thread.join(5)
         out = clean_output("".join(pieces))
         if log:
@@ -135,7 +139,7 @@ def run_cmd(cmd, timeout, env=None, cwd=None, log=None, logger=None):
         if logger:
             logger.error("TIMEOUT %ss" % timeout)
         return 124, out
-    thread.join()
+    thread.join(5)
     out = clean_output("".join(pieces))
     if logger and code not in (0, None):
         logger.warning("命令退出码 %s" % code)

@@ -236,7 +236,7 @@ def _run_cmd(args: Iterable[str], logger: logging.Logger, timeout: Optional[floa
             list(args),
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=120 if timeout is None else timeout,
             check=False,
         )
         if cp.stdout:

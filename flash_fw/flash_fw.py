@@ -1,4 +1,6 @@
 import logging
+import os
+import signal
 import sys
 import subprocess
 import re
@@ -156,9 +158,23 @@ def get_version(serialport=SERIALPORT):
         f"{DiagTools} -uart {serialport} --baudrate 230400 devinfo",
         shell=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
+        stderr=subprocess.PIPE,
+        start_new_session=True,
     )
-    stdout, stderr = process.communicate()
+    try:
+        stdout, stderr = process.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except Exception:
+            process.kill()
+        try:
+            process.communicate(timeout=1)
+        except Exception:
+            pass
+        if logger:
+            logger.error("diagnostics devinfo timed out")
+        return None
     if process.returncode == 0:
         output = stdout.decode().strip().split("\n")
         for i in output:

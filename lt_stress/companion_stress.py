@@ -667,7 +667,8 @@ def run_gpu_with_companions(
             result["precondition"] = True
             raise RuntimeError("前置条件不满足: 验收要求 GPU、NVMe、网卡同时在场")
         if not (plan["run_disk"] or plan["run_net"]):
-            result["gpu_rc"] = subprocess.run(gpu_cmd, cwd=cwd, env=env, check=False).returncode
+            from comm.proc_timeout import run_bounded
+            result["gpu_rc"] = run_bounded(gpu_cmd, 86400, cwd=cwd, env=env, check=False)
             result["companion_rc"] = 0
             return _finish(root, result, result["gpu_rc"])
         with ExitStack() as stack:

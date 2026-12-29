@@ -1660,6 +1660,7 @@ def _pull_remote_dir(
     tar_remote = _ssh_base(args) + [
         "tar -C %s -cf - . 2>/dev/null" % remote_q,
     ]
+    ssh = None
     try:
         ssh = subprocess.Popen(
             tar_remote, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1677,6 +1678,10 @@ def _pull_remote_dir(
             ssh_rc = ssh.wait(timeout=180)
         except subprocess.TimeoutExpired:
             ssh.kill()
+            try:
+                ssh.wait(timeout=5)
+            except Exception:
+                pass
             raise
         err = (ssh.stderr.read().decode("utf-8", "replace") if ssh.stderr else "")
         if ssh_rc == 0 and local.returncode == 0:
@@ -1695,6 +1700,15 @@ def _pull_remote_dir(
             )
     except Exception as e:
         logger.warning("pull tar exception: %s", e)
+        try:
+            if ssh is not None and ssh.poll() is None:
+                ssh.kill()
+                try:
+                    ssh.wait(timeout=5)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     # Fallback: legacy SCP protocol (-O), copy dir then flatten basename
     parent = os.path.dirname(local_dir.rstrip("/")) or "."

@@ -493,9 +493,10 @@ class PCIEUtils:
 
     def get_driver(self, bdf):
         driver_file = os.path.join(f'{syspath}', f'{bdf}', 'driver')
-        if os.path.exists(driver_file):
+        exists, _exists_msg = self.callcmd("test -e %s" % driver_file, timeout=5, retry=1)
+        if exists:
             # ret, msg = self.callcmd(f"readlink {syspath}{bdf}/driver")
-            ret, msg = self.callcmd(f"readlink {driver_file}")
+            ret, msg = self.callcmd(f"readlink {driver_file}", timeout=5, retry=1)
             if ret:
                 msg = msg.strip().split('/')[-1]
                 if msg:

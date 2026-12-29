@@ -228,7 +228,11 @@ def _prepare_gpu_burn_workdir(burn_cmd: str, base_dir: Path, logger: logging.Log
         return burn_dir
 
     logger.info("未找到 %s，尝试生成(compare.ptx)...", kernel_path)
-    cp = _run(["make", "-C", str(burn_dir), kernel_path.name], capture_output=True, text=True, check=False)
+    try:
+        cp = _run(["make", "-C", str(burn_dir), kernel_path.name], capture_output=True, text=True, check=False, timeout=180)
+    except subprocess.TimeoutExpired:
+        logger.error("生成 compare kernel 超时: %s", burn_dir)
+        return burn_dir
     if cp.stdout:
         for line in cp.stdout.splitlines():
             logger.info("%s", line)

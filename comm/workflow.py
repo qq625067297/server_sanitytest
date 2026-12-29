@@ -634,6 +634,10 @@ def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None,
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
             return 124
 
     try:

@@ -153,6 +153,10 @@ def nvidia_smi_gpus(logger: Optional[logging.Logger] = None) -> List[Dict[str, s
         if logger:
             logger.warning("nvidia-smi 不可用")
         return []
+    except Exception as e:
+        if logger:
+            logger.warning("nvidia-smi -L failed: %s", e)
+        return []
     if cp.returncode != 0:
         if logger:
             logger.warning("nvidia-smi -L failed: rc=%s", cp.returncode)
