@@ -6,6 +6,8 @@ import unittest
 
 import logging
 
+from unittest import mock
+
 from flash_fw.inband_flash import (
     find_fw_image_bin,
     parse_fw_version,
@@ -14,6 +16,7 @@ from flash_fw.inband_flash import (
     prepare_inband_package,
     read_version_from_fw_bin,
     remote_fw_upload_name,
+    resolve_old_archive,
     version_str,
 )
 from flash_fw.fw_image_select import _select_fw_images
@@ -120,6 +123,96 @@ class InbandFwImageTest(unittest.TestCase):
             self.assertEqual(ver, (1, 0, 72, 1))
             self.assertTrue(os.path.isfile(fw))
             self.assertTrue(fw.endswith("fw_image.bin"))
+
+    def test_old_archive_uses_previous_release_not_named_older_version(self):
+        log = logging.getLogger("inband-old")
+        listed = [
+            "fw/huazhi_yunduv_release_20260726_01.00.53.21.tar.gz",
+            "fw/huazhi_yunduv_release_20261014.tar.gz",
+            "fw/huazhi_yunduv_release_20261013.tar.gz",
+            "fw/huazhi_yunduv_release_20261004.tar.gz",
+        ]
+        versions = {
+            "huazhi_yunduv_release_20261013.tar.gz": (1, 0, 53, 61),
+            "huazhi_yunduv_release_20261004.tar.gz": (1, 0, 53, 51),
+            "huazhi_yunduv_release_20260726_01.00.53.21.tar.gz": (1, 0, 53, 21),
+        }
+        probed = []
+
+        def _export(_logger, rel, dest):
+            probed.append(os.path.basename(rel))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as fh:
+                fh.write(b"pkg")
+            return dest
+
+        def _prepare(_logger, archive_path, run_dir=None, label=None, release="release"):
+            base = os.path.basename(archive_path)
+            ver = versions[base]
+            return archive_path, version_str(ver), ver
+
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch(
+                "flash_fw.inband_flash.list_svn_archives", return_value=listed,
+            ), mock.patch(
+                "flash_fw.inband_flash._svn_export_archive", side_effect=_export,
+            ), mock.patch(
+                "flash_fw.inband_flash.prepare_inband_package", side_effect=_prepare,
+            ):
+                chosen = resolve_old_archive(
+                    log,
+                    new_ver=(1, 0, 53, 71),
+                    new_archive="fw/huazhi_yunduv_release_20261014.tar.gz",
+                    old_fw_tar=None,
+                    platform="huazhi",
+                    projectname="yunduv",
+                    release="release",
+                    run_dir=root,
+                )
+        self.assertTrue(chosen.endswith("huazhi_yunduv_release_20261013.tar.gz"))
+        self.assertEqual(probed, ["huazhi_yunduv_release_20261013.tar.gz"])
+
+    def test_old_archive_skips_previous_package_when_version_is_not_older(self):
+        log = logging.getLogger("inband-old-skip")
+        listed = [
+            "fw/pkg_20261014.tar.gz",
+            "fw/pkg_20261013.tar.gz",
+            "fw/pkg_20261004.tar.gz",
+        ]
+        versions = {
+            "pkg_20261013.tar.gz": (1, 0, 53, 71),
+            "pkg_20261004.tar.gz": (1, 0, 53, 51),
+        }
+
+        def _export(_logger, rel, dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as fh:
+                fh.write(b"pkg")
+            return dest
+
+        def _prepare(_logger, archive_path, run_dir=None, label=None, release="release"):
+            ver = versions[os.path.basename(archive_path)]
+            return archive_path, version_str(ver), ver
+
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch(
+                "flash_fw.inband_flash.list_svn_archives", return_value=listed,
+            ), mock.patch(
+                "flash_fw.inband_flash._svn_export_archive", side_effect=_export,
+            ), mock.patch(
+                "flash_fw.inband_flash.prepare_inband_package", side_effect=_prepare,
+            ):
+                chosen = resolve_old_archive(
+                    log,
+                    new_ver=(1, 0, 53, 71),
+                    new_archive="fw/pkg_20261014.tar.gz",
+                    old_fw_tar=None,
+                    platform="huazhi",
+                    projectname="yunduv",
+                    release="release",
+                    run_dir=root,
+                )
+        self.assertTrue(chosen.endswith("pkg_20261004.tar.gz"))
 
     def test_remote_name_uses_basename_plus_md5(self):
         with tempfile.TemporaryDirectory() as root:

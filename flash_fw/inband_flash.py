@@ -371,10 +371,11 @@ def resolve_old_archive(
     release: str,
     run_dir: str,
 ) -> str:
-    """Archive whose fw version is strictly older than new_ver (nearest).
+    """Previous release whose firmware version is strictly older than new_ver.
 
-    Package names are often date-only; read version from ``fw_image*.bin`` when
-    needed. Prefer candidates with an older release stamp than the new package.
+    Walk older packages by release date and read the version from the package.
+    A dotted version in one filename must not hide a nearer previous package
+    whose name is date-only.
     """
     if old_fw_tar:
         path = os.path.abspath(str(old_fw_tar))
@@ -390,28 +391,6 @@ def resolve_old_archive(
     new_stamp = parse_release_stamp(new_base)
     new_name = os.path.basename(new_base) if new_base else ""
 
-    # 1) Dotted version already in archive name.
-    scored = []
-    for rel in listed:
-        base = os.path.basename(rel)
-        if new_name and base == new_name:
-            continue
-        ver = parse_fw_version(base)
-        if ver and ver < new_ver:
-            stamp = parse_release_stamp(base) or 0
-            scored.append((ver, stamp, rel))
-    if scored:
-        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        best_ver, _st, best_rel = scored[0]
-        logger.info(
-            "[inband] old candidate from name: %s (ver=%s < new=%s)",
-            best_rel, version_str(best_ver), version_str(new_ver),
-        )
-        dest = os.path.join(run_dir, "svn_old", os.path.basename(best_rel))
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        return _svn_export_archive(logger, best_rel, dest)
-
-    # 2) Probe packages older by date stamp (or all but newest if no stamps).
     def _probe_order(rel: str):
         base = os.path.basename(rel)
         stamp = parse_release_stamp(base) or 0
@@ -432,21 +411,20 @@ def resolve_old_archive(
             rel for rel in listed
             if not (new_name and os.path.basename(rel) == new_name)
         ]
-    # Newest-older first (by stamp), then probe until we find ver < new_ver.
+    # Previous release first. Stop at the first package whose version is older.
     candidates = sorted(candidates, key=_probe_order, reverse=True)
     logger.info(
-        "[inband] probing %s older svn archive(s) for version < %s",
-        len(candidates), version_str(new_ver),
+        "[inband] probing previous svn archive(s) for version < %s: %s",
+        version_str(new_ver), len(candidates),
     )
     probe_root = os.path.join(run_dir, "svn_old_probe")
     os.makedirs(probe_root, exist_ok=True)
-    found = []
-    for rel in candidates[:12]:
+    for rel in candidates:
         stem = os.path.basename(rel)
         dest = os.path.join(probe_root, stem)
         try:
             _svn_export_archive(logger, rel, dest)
-            _fw_bin, _vs, ver = prepare_inband_package(
+            _fw_bin, ver_s, ver = prepare_inband_package(
                 logger, dest, run_dir=probe_root, label="probe_%s" % stem,
                 release=release,
             )
@@ -454,22 +432,20 @@ def resolve_old_archive(
             logger.warning("[inband] probe skip %s: %s", rel, e)
             continue
         if ver < new_ver:
-            found.append((ver, parse_release_stamp(stem) or 0, dest))
-            # Nearest older by version is enough once we scanned newest-first
-            # among date-filtered set; keep collecting a few then pick max ver.
-            if len(found) >= 3:
-                break
-    if not found:
-        raise RuntimeError(
-            "no svn package older than %s (platform=%s project=%s release=%s). "
-            "Pass --old-fw-tar explicitly if needed."
-            % (version_str(new_ver), platform, projectname, release)
+            logger.info(
+                "[inband] previous package %s ver=%s < new=%s",
+                rel, ver_s, version_str(new_ver),
+            )
+            return dest
+        logger.info(
+            "[inband] skip %s ver=%s; not older than %s",
+            rel, ver_s, version_str(new_ver),
         )
-    found.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    logger.info(
-        "[inband] old package %s ver=%s", found[0][2], version_str(found[0][0]),
+    raise RuntimeError(
+        "no svn package older than %s (platform=%s project=%s release=%s). "
+        "Pass --old-fw-tar explicitly if needed."
+        % (version_str(new_ver), platform, projectname, release)
     )
-    return found[0][2]
 
 
 def _diag_cmd(diag_home_or_bin: str, index: int, *parts: str) -> str:

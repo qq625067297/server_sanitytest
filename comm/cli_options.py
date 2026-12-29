@@ -307,7 +307,7 @@ def flashfw_inband_cli():
             "--old-fw-tar",
             default=None,
             type=str,
-            help="旧版本压缩包（可选）。不写则从 SVN 选比待测版本更旧的最近一档",
+            help="旧版本压缩包（可选）。不写则从 SVN 选待测版本的前一个更旧版本",
         ),
     )
 
