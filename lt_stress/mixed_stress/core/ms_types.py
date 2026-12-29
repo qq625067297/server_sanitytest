@@ -34,6 +34,8 @@ def _run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     if text:
         kwargs.setdefault("universal_newlines", True)
 
+    # 未显式给超时时也要返回，避免探测命令死等。
+    kwargs.setdefault("timeout", 30)
     return subprocess.run(cmd, **kwargs)
 
 
@@ -176,7 +178,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default="", help="配置文件路径（支持 JSON/TOML；建议用 mixed_stress_config.json，勿命名为 config.json 以免与 diagnostics 冲突；命令行优先）")
     parser.add_argument("--workdir", default=str(Path(__file__).resolve().parent.parent), help="混合压测目录")
     parser.add_argument("--log-dir", default="",
-                        help="日志根目录（默认 workdir/logs；每次运行自动创建 logs/YYYYMMDD_HHMMSS_<tag>/）")
+                        help="日志根目录（默认 workdir/logs；每次运行自动创建 logs/YYYYMMDDHHMMSS_<tag>/）")
     parser.add_argument("--gpu-count", type=int, default=8, help="期望 GPU 数量（默认 8，用于掉卡检测基准）")
     parser.add_argument("--plan", choices=["random", "scenario"], default="random", help="random: 原有随机压测; scenario: 按步骤执行")
     parser.add_argument("--only-kill", action="store_true", help="仅执行杀进程+监控，不启动压测命令")

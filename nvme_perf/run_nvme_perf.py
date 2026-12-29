@@ -41,10 +41,22 @@ def _target_for(disk):
     """Return (path, is_file, cleanup_path). Never write the OS disk."""
     mounts = mounted_targets(disk["name"])
     if not mounts:
-        node = Path("/sys/class/block") / disk["name"]
-        holders = node / "holders"
-        if (not stat.S_ISBLK(os.stat(disk["path"]).st_mode) or not holders.is_dir()
-                or any(holders.iterdir()) or any(node.glob(disk["name"] + "p[0-9]*"))):
+        node = "/sys/class/block/%s" % disk["name"]
+        holders = node + "/holders"
+        try:
+            from comm.sysfs_timed import sysfs_isdir, sysfs_listdir
+            blocked = (
+                not stat.S_ISBLK(os.stat(disk["path"]).st_mode)
+                or not sysfs_isdir(holders)
+                or bool(sysfs_listdir(holders))
+                or any(
+                    name.startswith(disk["name"] + "p") and name[len(disk["name"]) + 1:].isdigit()
+                    for name in sysfs_listdir(node)
+                )
+            )
+        except TimeoutError as exc:
+            raise RuntimeError("拒绝裸写状态未知的盘：%s" % disk["name"]) from exc
+        if blocked:
             raise RuntimeError("拒绝裸写存在分区、活动卷或状态未知的盘：%s" % disk["name"])
         with open("/proc/swaps", encoding="utf-8") as fh:
             if any(os.path.realpath(row.split()[0]) == disk["path"] for row in fh if row.strip()):

@@ -65,6 +65,25 @@ class SwitchStressEntryTest(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(any("TC-P0-01" in x for x in fails))
 
+    def test_pass_result_fails_when_summary_has_fail(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "RESULT.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("PASS\n")
+            with open(os.path.join(root, "summary.tsv"), "w", encoding="utf-8") as fh:
+                fh.write("id\tpriority\tstatus\tdetail\n")
+                fh.write("TC-P0-01\tP0\tFAIL\tbad\n")
+            ok, fails = load_result(path)
+            self.assertFalse(ok)
+            self.assertTrue(any("TC-P0-01" in x for x in fails))
+
+    def test_empty_case_selection_is_not_a_pass(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, "switch_stress", "run_suite.py")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("没有选中任何用例，不能判定通过", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from comm import entry_support, remote_run
+from gpu_perf import remote_runner as gpu
 from net_perf import remote_runner as net
 
 
@@ -18,6 +19,32 @@ def test_native_network_verdict_includes_failed_measurement(tmp_path):
         {"name": "latency", "verdict": "PASS"},
     ]}))
     assert net.load_summary_pass(path) == (False, ["FAIL  bw  link=eth0, gbps=42, threshold=80"])
+
+
+def test_network_pass_verdict_does_not_hide_failed_case(tmp_path):
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps({"verdict": "PASS", "pass": True, "cases": [
+        {"name": "bw", "link": "eth0", "gbps": 42, "threshold": 80, "verdict": "FAIL"},
+    ]}))
+    passed, fails = net.load_summary_pass(path)
+    assert passed is False
+    assert fails == ["FAIL  bw  link=eth0, gbps=42, threshold=80"]
+
+
+def test_gpu_pass_flag_does_not_hide_failed_check(tmp_path):
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps({"pass": True, "checks": [
+        {"ok": False, "text": "d2d bandwidth"},
+    ]}))
+    passed, fails = gpu.load_fail_lines(path)
+    assert passed is False
+    assert fails == ["FAIL  d2d bandwidth"]
+
+
+def test_gpu_empty_summary_is_not_a_pass(tmp_path):
+    path = tmp_path / "summary.json"
+    path.write_text("{}")
+    assert gpu.load_fail_lines(path) == (None, [])
 
 
 def test_partial_line_deadline_and_observed_directory(monkeypatch):

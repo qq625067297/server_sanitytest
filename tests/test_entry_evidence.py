@@ -118,6 +118,51 @@ class EntryEvidenceTest(unittest.TestCase):
                 )
             self.assertNotEqual(result.exit_code, 0)
 
+    def test_nvme_skipped_without_pass_is_not_success(self):
+        from sanitytest import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_local(argv, logger=None, **_kwargs):
+                summary = os.path.join(tmp, "run", "summary.json")
+                os.makedirs(os.path.dirname(summary), exist_ok=True)
+                with open(summary, "w", encoding="utf-8") as fh:
+                    json.dump({"skipped": True, "cases": []}, fh)
+                return 0
+
+            runner = CliRunner()
+            with patch("nvme_perf.cli_entry.resolve_run_log_dirs", return_value=(tmp, "run")), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.start"), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.finish", return_value=0), \
+                 patch("nvme_perf.remote_runner.run_local", side_effect=fake_local):
+                result = runner.invoke(
+                    cli, ["nvme_perf_main", "--local"], catch_exceptions=False,
+                )
+            self.assertNotEqual(result.exit_code, 0)
+
+    def test_nvme_pass_flag_does_not_hide_failed_case(self):
+        from sanitytest import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_local(argv, logger=None, **_kwargs):
+                summary = os.path.join(tmp, "run", "summary.json")
+                os.makedirs(os.path.dirname(summary), exist_ok=True)
+                with open(summary, "w", encoding="utf-8") as fh:
+                    json.dump({
+                        "pass": True,
+                        "cases": [{"item_id": "nvme.single.perf", "status": "FAIL"}],
+                    }, fh)
+                return 0
+
+            runner = CliRunner()
+            with patch("nvme_perf.cli_entry.resolve_run_log_dirs", return_value=(tmp, "run")), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.start"), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.finish", return_value=0), \
+                 patch("nvme_perf.remote_runner.run_local", side_effect=fake_local):
+                result = runner.invoke(
+                    cli, ["nvme_perf_main", "--local"], catch_exceptions=False,
+                )
+            self.assertNotEqual(result.exit_code, 0)
+
     def test_nvme_skip_plus_failed_finish_fails(self):
         from sanitytest import cli
 
@@ -203,6 +248,13 @@ class EntryEvidenceTest(unittest.TestCase):
             with open(os.path.join(tmp, "run", "result.json"), encoding="utf-8") as fh:
                 payload = json.load(fh)
             self.assertEqual(payload["status"], "FAIL")
+
+    def test_gpu_perf_empty_checks_are_not_a_pass(self):
+        path = os.path.join(ROOT, "gpu_perf", "run_gpu_perf.py")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("nvidia-smi 没有列出 GPU", text)
+        self.assertIn("没有可判定的 GPU 测试项", text)
 
     def test_lane_margin_early_failure_writes_result_json(self):
         from sanitytest import cli

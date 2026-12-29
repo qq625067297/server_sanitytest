@@ -35,6 +35,40 @@ def _stop_group(proc):
         pass
 
 
+def wrap_remote_pidfile(remote_cmd, pidfile):
+    """Run ``remote_cmd`` in its own session and record the session leader.
+
+    The controller timeout only ends the local SSH client. The pid file lets
+    a later stop kill the this-run DUT process group.
+    """
+    pid_dir = os.path.dirname(str(pidfile)) or "."
+    return (
+        "mkdir -p %s && setsid bash -lc %s & echo $! > %s; wait $!"
+        % (shlex.quote(pid_dir), shlex.quote(str(remote_cmd)), shlex.quote(str(pidfile)))
+    )
+
+
+def stop_remote_suite(ssh, pidfile, logger=None, label="停止超时负载"):
+    """Stop the this-run remote process group recorded in ``pidfile``."""
+    if not pidfile:
+        return False
+    script = (
+        "pid=$(cat %s 2>/dev/null || true); "
+        "[ -n \"$pid\" ] || exit 1; "
+        "kill -TERM -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; "
+        "sleep 2; "
+        "kill -KILL -\"$pid\" 2>/dev/null || kill -KILL \"$pid\" 2>/dev/null || true"
+        % shlex.quote(str(pidfile))
+    )
+    try:
+        proc = control_command(ssh + [script], label=label, timeout=30, check=False)
+    except (OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        if logger:
+            logger.error("stop remote suite failed: %s", exc)
+        return False
+    return proc.returncode == 0
+
+
 def stream_command(cmd, timeout, emit):
     """在同一截止时间内读取输出并等待退出；emit 接收文本块而非完整行。"""
     deadline = time.monotonic() + timeout

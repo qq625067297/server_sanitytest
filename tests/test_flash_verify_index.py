@@ -10,7 +10,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from flash_fw.flashfw_main import (  # noqa: E402
+    _append_standalone_uart_pairs,
     _build_auto_uart_pairs,
+    _check_fw_version_via_uart,
+    _explicit_diag_index,
     _pair_diag_index,
     _verify_flashed_versions,
 )
@@ -82,6 +85,105 @@ class FlashVerifyIndexTest(unittest.TestCase):
         )
         self.assertEqual(sorted(_pair_diag_index(pair, -1) for pair in pairs), [0, 1])
         self.assertEqual({str(pair[2]) for pair in pairs}, {"0"})
+        from collections import Counter
+        from flash_fw.flashfw_main import _flash_board_name
+        counts = Counter({"0": 2})
+        boards = [_flash_board_name(pair, i, counts) for i, pair in enumerate(pairs)]
+        self.assertEqual(sorted(boards), ["sw-0-b0a", "sw-1-b90"])
+        self.assertEqual(len(set(boards)), 2)
+        from flash_fw.flashfw_main import _board_tag
+        # Without the paired name, dual SID logs used to collapse or lose the bus.
+        self.assertEqual(
+            [_board_tag(pair[2], fallback_index=_pair_diag_index(pair, i), sid_counts=counts)
+             for i, pair in enumerate(pairs)],
+            ["sw-i0", "sw-i1"],
+        )
+
+    def test_standalone_leftover_without_inventory_row_has_no_guessed_index(self):
+        pairs = [("/dev/ttyUSB0", "/tmp/all_image.bin", 0, 0)]
+        detail = {
+            "payload": {
+                "probes": [
+                    {"port": "/dev/ttyUSB0", "ok": True, "switch_id": 0, "sn": "SN-A"},
+                    {"port": "/dev/ttyUSB1", "ok": True, "switch_id": 1, "sn": "SN-B"},
+                ],
+            }
+        }
+        out = _append_standalone_uart_pairs(
+            self.log, pairs, ["/tmp/all_image.bin"], detail, {},
+            inventory_rows=[{"index": 0, "switch_id": 0, "sn": "SN-A"}],
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual(_pair_diag_index(out[1], -1), -1)
+        self.assertEqual(out[1][0], "/dev/ttyUSB1")
+
+    def test_standalone_leftover_uses_unused_inventory_index(self):
+        pairs = [("/dev/ttyUSB0", "/tmp/all_image.bin", 0, 0)]
+        detail = {
+            "payload": {
+                "probes": [
+                    {"port": "/dev/ttyUSB0", "ok": True, "switch_id": 0, "sn": "SN-A"},
+                    {
+                        "port": "/dev/ttyUSB1", "ok": True, "switch_id": 0,
+                        "sn": "SN-B", "mep_bdf": "0000:90:00.0",
+                    },
+                ],
+            }
+        }
+        rows = [
+            {"index": 0, "switch_id": 0, "sn": "SN-A", "pci_addr": "0000:0a:00.0"},
+            {"index": 1, "switch_id": 0, "sn": "SN-B", "pci_addr": "0000:90:00.0"},
+        ]
+        out = _append_standalone_uart_pairs(
+            self.log, pairs, ["/tmp/all_image.bin"], detail, {},
+            inventory_rows=rows,
+        )
+        self.assertEqual(_pair_diag_index(out[1], -1), 1)
+
+    def test_tagged_image_does_not_bind_another_switch(self):
+        rows = [
+            {
+                "index": 0,
+                "switch_id": 0,
+                "sn": "SN0",
+                "pci_addr": "0000:01:00.0",
+                "fw_version": "01.00",
+            },
+            {
+                "index": 1,
+                "switch_id": 1,
+                "sn": "SN1",
+                "pci_addr": "0000:02:00.0",
+                "fw_version": "01.00",
+            },
+        ]
+        detail = {
+            "payload": {
+                "probes": [
+                    {
+                        "port": "/dev/ttyUSB0", "ok": True, "switch_id": 0,
+                        "sn": "SN0", "mep_bdf": "0000:01:00.0",
+                    },
+                    {
+                        "port": "/dev/ttyUSB1", "ok": True, "switch_id": 1,
+                        "sn": "SN1", "mep_bdf": "0000:02:00.0",
+                    },
+                ],
+            }
+        }
+        pairs = _build_auto_uart_pairs(
+            self.log,
+            ["/tmp/board_sw0_fw/all_image.bin", "/tmp/board_sw9_fw/all_image.bin"],
+            ("/dev/ttyUSB0", "/dev/ttyUSB1", None, None),
+            detail,
+            2,
+            inventory_rows=rows,
+            workflow=True,
+        )
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0][0], "/dev/ttyUSB0")
+        self.assertIn("sw0", pairs[0][1])
+        self.assertNotIn("sw9", pairs[0][1])
 
     def test_no_inventory_fallback_uses_pair_order_not_switch_id(self):
         pairs = _build_auto_uart_pairs(
@@ -131,6 +233,67 @@ class FlashVerifyIndexTest(unittest.TestCase):
             )
         self.assertTrue(ok)
         self.assertEqual(seen, [0, 1])
+
+    def test_explicit_slot_without_inventory_row_has_no_guessed_index(self):
+        self.assertEqual(_explicit_diag_index(1, []), 1)
+        self.assertIsNone(_explicit_diag_index(1, [{"index": 0, "switch_id": 0}]))
+        self.assertEqual(_explicit_diag_index(1, [{"index": 1, "switch_id": 0}]), 1)
+
+    def test_workflow_verify_fails_without_diag_index(self):
+        with mock.patch("flash_fw.flashfw_main.check_fw_version") as check:
+            ok = _verify_flashed_versions(
+                self.log, "host", "user", "pass",
+                [("/dev/ttyUSB1", "/tmp/all_image.bin", 1)],
+                "release", diag_bin="/tmp/diagnostics", workflow=True,
+            )
+        self.assertFalse(ok)
+        check.assert_not_called()
+
+    def test_standalone_verify_without_index_uses_uart(self):
+        with mock.patch("flash_fw.flashfw_main.check_fw_version") as check, \
+                mock.patch(
+                    "flash_fw.flashfw_main._check_fw_version_via_uart",
+                    return_value=True,
+                ) as uart:
+            ok = _verify_flashed_versions(
+                self.log, "host", "user", "pass",
+                [("/dev/ttyUSB1", "/tmp/all_image.bin", 1)],
+                "release", diag_bin="/tmp/diagnostics", workflow=False,
+            )
+        self.assertTrue(ok)
+        check.assert_not_called()
+        uart.assert_called_once()
+
+    def test_uart_verify_keeps_named_port_when_sid_is_shared(self):
+        detail = {
+            "payload": {
+                "probes": [
+                    {"port": "/dev/ttyUSB0", "ok": True, "switch_id": 0, "sn": "SN-A"},
+                    {"port": "/dev/ttyUSB1", "ok": True, "switch_id": 0, "sn": "SN-B"},
+                ],
+            }
+        }
+        seen = []
+
+        def _read(_logger, _ip, _user, _password, port, _diag):
+            seen.append(port)
+            return "01.00.00", 0, "SN-B"
+
+        with mock.patch(
+            "stress.reboottest.remote_checks.resolve_uart_map",
+            return_value=(None, None, None, None, detail),
+        ), mock.patch(
+            "flash_fw.flashfw_main._uart_devinfo_version", side_effect=_read,
+        ), mock.patch(
+            "flash_fw.flashfw_main._read_version_from_image",
+            return_value=("01.00.00", "image"),
+        ):
+            ok = _check_fw_version_via_uart(
+                self.log, "host", "user", "pass", "/tmp/all_image.bin",
+                "/dev/ttyUSB1", 0, "release", "/tmp/diagnostics",
+            )
+        self.assertTrue(ok)
+        self.assertEqual(seen, ["/dev/ttyUSB1"])
 
 
 if __name__ == "__main__":

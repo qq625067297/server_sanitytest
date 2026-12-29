@@ -15,7 +15,7 @@ from core.pcie_types import (
     _ip_netns_list, _expand_device_args, cli_device_args, _auto_detect_switch_dsp_devices,
     _check_dsp_downstream_link_widths,
     _bdf_locate_ifname_any_ns, _move_if_to_root, _move_if_to_ns, _netns_delete, _reload_pci_driver,
-    _make_session_log_dir, _write_result_file,
+    _make_session_log_dir, _write_result_file, shutdown_executor_bounded,
     Optional, Dict, List, Tuple, Union, ThreadPoolExecutor, as_completed,
     datetime, Path, time, signal, argparse, os, sys, logging, threading,
 )
@@ -1240,12 +1240,14 @@ def main():
                     break
 
         finally:
-            try:
-                if executor is not None:
-                    executor.shutdown(wait=not user_interrupt, cancel_futures=True)
-            except TypeError:
-                if executor is not None:
-                    executor.shutdown(wait=not user_interrupt)
+            # 超时后 worker 仍可能卡在内核；收尾不能无限等 join。
+            workers_stuck = not shutdown_executor_bounded(
+                executor,
+                logger,
+                timeout_s=0.0 if user_interrupt else 30.0,
+            )
+            if workers_stuck and suite_exit == 0:
+                suite_exit = 1
 
         if not suite_exit:
             for dev, tester in testers.items():
@@ -1313,6 +1315,10 @@ def main():
         if user_interrupt:
             logger.warning("用户中断：清理完成，强制退出")
             os._exit(130)
+        # 非 daemon worker 仍活着时，sys.exit 仍会在进程退出阶段死等。
+        if locals().get("workers_stuck"):
+            logger.warning("LT worker 未退出：汇总已写出，强制结束进程")
+            os._exit(suite_exit or 1)
         if suite_exit:
             sys.exit(suite_exit)
 

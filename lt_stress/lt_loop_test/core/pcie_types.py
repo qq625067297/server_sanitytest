@@ -962,5 +962,38 @@ class TestResult:
         }
 
 
+def shutdown_executor_bounded(executor, logger=None, timeout_s: float = 30.0) -> bool:
+    """Stop a ThreadPoolExecutor without waiting forever for a stuck worker.
+
+    Returns True when every worker thread has exited within timeout_s.
+    """
+    if executor is None:
+        return True
+    try:
+        executor.shutdown(wait=False, cancel_futures=True)
+    except TypeError:
+        executor.shutdown(wait=False)
+    threads = list(getattr(executor, "_threads", None) or [])
+    deadline = time.time() + max(0.0, float(timeout_s))
+    for th in threads:
+        remain = deadline - time.time()
+        if remain <= 0:
+            break
+        try:
+            th.join(timeout=remain)
+        except Exception:
+            pass
+    alive = [th for th in threads if th.is_alive()]
+    if alive:
+        names = [getattr(th, "name", "?") for th in alive]
+        if logger is not None:
+            try:
+                logger.error("LT worker 在 %.0fs 内未退出: %s", float(timeout_s), names)
+            except Exception:
+                pass
+        return False
+    return True
+
+
 # _execute_single_test 三态：True=PASS, False=FAIL, TEST_SKIP=能力/环境不支持跳过
 TEST_SKIP = "SKIP"

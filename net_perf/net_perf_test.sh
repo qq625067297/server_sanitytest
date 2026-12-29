@@ -17,8 +17,96 @@ setpci() {
     if command -v timeout >/dev/null 2>&1; then
         command timeout 5 setpci "$@"
     else
-        command setpci "$@"
+        cmd_limit 5 command setpci "$@"
     fi
+}
+
+# sysfs 读卡住时 5 秒内返回，避免整段测试死等。
+# GNU timeout 不在时，后台跑并按时杀掉，避免 sysfs 读死等。
+sysfs_limit() {
+    local sec=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout "$sec" "$@"
+        return
+    fi
+    "$@" &
+    local pid=$! i rc=0
+    for ((i = 0; i < sec; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || rc=$?
+            return "$rc"
+        fi
+        sleep 1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    return 124
+}
+
+sysfs_cat() {
+    sysfs_limit 5 cat "$1"
+}
+
+sysfs_exists() {
+    sysfs_limit 5 test -e "$1"
+}
+
+ns_sysfs_cat() {
+    local ns=$1 path=$2
+    if [ "$ns" = "1" ]; then
+        sysfs_cat "$path"
+    elif command -v timeout >/dev/null 2>&1; then
+        command timeout 5 ip netns exec "$ns" cat "$path"
+    else
+        cmd_limit 5 ip netns exec "$ns" cat "$path"
+    fi
+}
+
+lspci() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 20 lspci "$@"
+    else
+        cmd_limit 20 command lspci "$@"
+    fi
+}
+
+mlxconfig() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 20 mlxconfig "$@"
+    else
+        cmd_limit 20 command mlxconfig "$@"
+    fi
+}
+
+# ip / ethtool / ss 探测卡住时按时返回。打流进程本身不走这里。
+cmd_limit() {
+    local sec=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout "$sec" "$@"
+        return
+    fi
+    "$@" &
+    local pid=$! rc=0 end
+    end=$(( $(date +%s) + sec ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$(date +%s)" -ge "$end" ]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            local reap_end
+            reap_end=$(( $(date +%s) + 2 ))
+            while kill -0 "$pid" 2>/dev/null; do
+                if [ "$(date +%s)" -ge "$reap_end" ]; then
+                    return 124
+                fi
+                sleep 1
+            done
+            wait "$pid" 2>/dev/null || true
+            return 124
+        fi
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null || rc=$?
+    return "$rc"
 }
 
 ORIG_ARGS=("$@")
@@ -95,7 +183,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     echo "没有 python3，无法解析 iperf3 结果"
     exit 1
 fi
-if ! iperf3 --help 2>&1 | grep -q -- '--bidir'; then
+if ! cmd_limit 10 iperf3 --help 2>&1 | grep -q -- '--bidir'; then
     echo "iperf3 不支持 --bidir，需要 3.7 或更新版本"
     exit 1
 fi
@@ -130,7 +218,7 @@ CASE_FILE=$(mktemp)
 
 note_case() {
     command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$@" >> "$CASE_FILE" <<'PY'
+    cmd_limit 15 python3 - "$@" >> "$CASE_FILE" <<'PY'
 import json, sys
 num = {"gbps","min_gbps","avg_gbps","max_gbps","tool_gbps","threshold","loss_pct","t_min","t_typical","t_avg","t_max","samples","errors","duration_s","iterations","msg_rate","p50","forward_gbps","reverse_gbps"}
 obj = {}
@@ -161,13 +249,15 @@ write_json() {
     if [ "${#RESULTS[@]}" -gt 0 ]; then
         printf '%s\n' "${RESULTS[@]}" > "$sumf"
         grep -q FAIL "$sumf" && verdict=FAIL
+    else
+        verdict=FAIL
     fi
     if ! command -v python3 >/dev/null 2>&1; then
         echo "没有 python3，未生成 summary.json 和 report.html"
         rm -f "$sumf"
-        return 0
+        return 1
     fi
-    python3 - "$CASE_FILE" "$sumf" "$out" "$page" net "$LOG" "$verdict" "$(hostname 2>/dev/null || echo unknown)" "${ORIG_ARGS[*]:-}" "$(cd "$(dirname "$0")" && pwd)/platform_info.py" "$(dirname "$LOG")/platform.json" <<'PY'
+    if ! cmd_limit 60 python3 - "$CASE_FILE" "$sumf" "$out" "$page" net "$LOG" "$verdict" "$(hostname 2>/dev/null || echo unknown)" "${ORIG_ARGS[*]:-}" "$(cd "$(dirname "$0")" && pwd)/platform_info.py" "$(dirname "$LOG")/platform.json" <<'PY'
 import datetime, html, importlib.util, json, os, sys
 case_path, sum_path, out, page, mode, log, verdict, host, args, plat_py, plat_json = sys.argv[1:12]
 cases = []
@@ -319,6 +409,16 @@ table.cfg td:first-child { width: 140px; background: #e7f6ea; white-space: nowra
 with open(page, "w", encoding="utf-8") as f:
     f.write(page_html)
 PY
+    then
+        echo "summary.json 生成失败"
+        rm -f "$sumf" "$CASE_FILE"
+        return 1
+    fi
+    if [ ! -f "$out" ]; then
+        echo "summary.json 未写出"
+        rm -f "$sumf" "$CASE_FILE"
+        return 1
+    fi
     echo "数据: $out"
     echo "报告: $page"
     rm -f "$sumf" "$CASE_FILE"
@@ -342,7 +442,7 @@ collect_platform() {
     if [ ! -f "$py" ] || ! command -v python3 >/dev/null 2>&1; then
         return 0
     fi
-    python3 "$py" "$(dirname "$LOG")/platform.json" || true
+    cmd_limit 30 python3 "$py" "$(dirname "$LOG")/platform.json" || true
 }
 
 echo "日志: $LOG"
@@ -378,7 +478,22 @@ DISCOVER_SAVED=()
 DISCOVER_PROBE_IFS=()
 
 run_cmd() {
-    "$@"
+    cmd_limit 15 "$@"
+}
+
+# 子进程被杀掉后仍可能卡在驱动里。等到时限就返回，避免收尾死等。
+wait_pid() {
+    local pid=$1 sec=${2:-20} i rc=0
+    [ -n "$pid" ] || return 0
+    for ((i = 0; i < sec; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || rc=$?
+            return "$rc"
+        fi
+        sleep 1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    return 124
 }
 
 ns_inode() {
@@ -434,7 +549,7 @@ kill_server() {
         done
         for sp in "${STRESS_PIDS[@]}"; do
             [ -n "$sp" ] || continue
-            wait "$sp" 2>/dev/null || true
+            wait_pid "$sp" 20 || true
         done
         STRESS_PIDS=()
     fi
@@ -464,7 +579,7 @@ kill_server() {
     fi
     signal_ns_tests KILL || true
     if [ -n "${SRV_PID}" ]; then
-        wait "$SRV_PID" 2>/dev/null || true
+        wait_pid "$SRV_PID" 20 || true
     fi
     SRV_PID=""
     if [ "$stopped" -eq 1 ]; then
@@ -475,9 +590,9 @@ kill_server() {
 ns_has_if() {
     local ns=$1 ifn=$2
     if [ "$ns" = "1" ]; then
-        ip link show "$ifn" >/dev/null 2>&1
+        cmd_limit 10 ip link show "$ifn" >/dev/null 2>&1
     else
-        ip netns exec "$ns" ip link show "$ifn" >/dev/null 2>&1
+        cmd_limit 15 ip netns exec "$ns" ip link show "$ifn" >/dev/null 2>&1
     fi
 }
 
@@ -485,11 +600,11 @@ wait_lower_up() {
     local ns=$1 ifn=$2 i where
     for i in $(seq 1 40); do
         if [ "$ns" = "1" ]; then
-            ip link set "$ifn" up >/dev/null 2>&1 || true
-            ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
+            cmd_limit 10 ip link set "$ifn" up >/dev/null 2>&1 || true
+            cmd_limit 10 ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
         else
-            ip netns exec "$ns" ip link set "$ifn" up >/dev/null 2>&1 || true
-            ip netns exec "$ns" ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
+            cmd_limit 15 ip netns exec "$ns" ip link set "$ifn" up >/dev/null 2>&1 || true
+            cmd_limit 15 ip netns exec "$ns" ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
         fi
         sleep 0.5
     done
@@ -536,7 +651,7 @@ restore_moved() {
             src=1
         else
             local ns
-            for ns in $(ip netns list | awk '{print $1}'); do
+            for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
                 if ns_has_if "$ns" "$ifn"; then
                     src=$ns
                     break
@@ -559,17 +674,17 @@ restore_moved() {
     for item in "${RESTORE_MTU[@]+"${RESTORE_MTU[@]}"}"; do
         ifn=${item%% *}
         mtu=${item##* }
-        if ip link show "$ifn" >/dev/null 2>&1; then
-            ip link set dev "$ifn" mtu "$mtu" >/dev/null 2>&1 || true
+        if cmd_limit 10 ip link show "$ifn" >/dev/null 2>&1; then
+            cmd_limit 10 ip link set dev "$ifn" mtu "$mtu" >/dev/null 2>&1 || true
         fi
     done
     for item in "${ETH_SAVE[@]+"${ETH_SAVE[@]}"}"; do
         read -r ifn kind a b <<< "$item"
-        ip link show "$ifn" >/dev/null 2>&1 || continue
+        cmd_limit 10 ip link show "$ifn" >/dev/null 2>&1 || continue
         case "$kind" in
-            ring) ethtool -G "$ifn" rx "$a" tx "$b" >/dev/null 2>&1 || true ;;
-            channel) ethtool -L "$ifn" combined "$a" >/dev/null 2>&1 || true ;;
-            txq) ip link set "$ifn" txqueuelen "$a" >/dev/null 2>&1 || true ;;
+            ring) cmd_limit 10 ethtool -G "$ifn" rx "$a" tx "$b" >/dev/null 2>&1 || true ;;
+            channel) cmd_limit 10 ethtool -L "$ifn" combined "$a" >/dev/null 2>&1 || true ;;
+            txq) cmd_limit 10 ip link set "$ifn" txqueuelen "$a" >/dev/null 2>&1 || true ;;
         esac
     done
     ETH_SAVE=()
@@ -601,7 +716,7 @@ rollback_pair_setup() {
             if ns_has_if 1 "$ifn"; then
                 src=1
             else
-                for ns in $(ip netns list | awk '{print $1}'); do
+                for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
                     if ns_has_if "$ns" "$ifn"; then
                         src=$ns
                         break
@@ -609,9 +724,9 @@ rollback_pair_setup() {
                 done
             fi
             if [ -n "$src" ] && [ "$src" != "1" ]; then
-                ip netns exec "$src" ip addr flush dev "$ifn" >/dev/null 2>&1 || true
+                cmd_limit 15 ip netns exec "$src" ip addr flush dev "$ifn" >/dev/null 2>&1 || true
                 move_if "$ifn" "$src" 1 || true
-                ip link set "$ifn" up >/dev/null 2>&1 || true
+                cmd_limit 10 ip link set "$ifn" up >/dev/null 2>&1 || true
             fi
         done
         if [ "$MARK_IF" -eq 0 ]; then
@@ -624,7 +739,7 @@ rollback_pair_setup() {
         for item in "${RESTORE_MTU[@]:MARK_MTU}"; do
             ifn=${item%% *}
             mtu=${item##* }
-            ip link set dev "$ifn" mtu "$mtu" >/dev/null 2>&1 || true
+            cmd_limit 10 ip link set dev "$ifn" mtu "$mtu" >/dev/null 2>&1 || true
         done
         if [ "$MARK_MTU" -eq 0 ]; then
             RESTORE_MTU=()
@@ -635,11 +750,11 @@ rollback_pair_setup() {
     if [ "${#ETH_SAVE[@]}" -gt "$MARK_ETH" ]; then
         for item in "${ETH_SAVE[@]:MARK_ETH}"; do
             read -r ifn kind a b <<< "$item"
-            ip link show "$ifn" >/dev/null 2>&1 || continue
+            cmd_limit 10 ip link show "$ifn" >/dev/null 2>&1 || continue
             case "$kind" in
-                ring) ethtool -G "$ifn" rx "$a" tx "$b" >/dev/null 2>&1 || true ;;
-                channel) ethtool -L "$ifn" combined "$a" >/dev/null 2>&1 || true ;;
-                txq) ip link set "$ifn" txqueuelen "$a" >/dev/null 2>&1 || true ;;
+                ring) cmd_limit 10 ethtool -G "$ifn" rx "$a" tx "$b" >/dev/null 2>&1 || true ;;
+                channel) cmd_limit 10 ethtool -L "$ifn" combined "$a" >/dev/null 2>&1 || true ;;
+                txq) cmd_limit 10 ip link set "$ifn" txqueuelen "$a" >/dev/null 2>&1 || true ;;
             esac
         done
         if [ "$MARK_ETH" -eq 0 ]; then
@@ -650,7 +765,7 @@ rollback_pair_setup() {
     fi
     if [ "${#CREATED_NS[@]}" -gt "$MARK_NS" ]; then
         for ((i=MARK_NS; i<${#CREATED_NS[@]}; i++)); do
-            ip netns delete "${CREATED_NS[$i]}" >/dev/null 2>&1 || true
+            cmd_limit 15 ip netns delete "${CREATED_NS[$i]}" >/dev/null 2>&1 || true
         done
         if [ "$MARK_NS" -eq 0 ]; then
             CREATED_NS=()
@@ -672,17 +787,17 @@ restore_discover_probe() {
     local ifn
     # 网口已经在临时命名空间里，必须从那个命名空间移回，根命名空间的 ip link 看不到它。
     for ifn in "${DISCOVER_PROBE_IFS[@]+"${DISCOVER_PROBE_IFS[@]}"}"; do
-        ip netns exec npdisc_a ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
-        ip netns exec npdisc_b ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
-        ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
-        ip link set "$ifn" up >/dev/null 2>&1 || true
+        cmd_limit 15 ip netns exec npdisc_a ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        cmd_limit 15 ip netns exec npdisc_b ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        cmd_limit 10 ip link set "$ifn" netns 1 >/dev/null 2>&1 || true
+        cmd_limit 10 ip link set "$ifn" up >/dev/null 2>&1 || true
         if declare -F wait_carrier_is >/dev/null 2>&1; then
             wait_carrier_is "$ifn" 1 || true
         fi
     done
     DISCOVER_PROBE_IFS=()
-    ip netns delete npdisc_a >/dev/null 2>&1 || true
-    ip netns delete npdisc_b >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns delete npdisc_a >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns delete npdisc_b >/dev/null 2>&1 || true
 }
 
 restore_discover_links() {
@@ -692,7 +807,7 @@ restore_discover_links() {
     for item in "${DISCOVER_SAVED[@]}"; do
         ifn=${item%% *}
         st=${item##* }
-        ip link set "$ifn" "$st" >/dev/null 2>&1 || true
+        cmd_limit 10 ip link set "$ifn" "$st" >/dev/null 2>&1 || true
     done
     DISCOVER_SAVED=()
 }
@@ -707,7 +822,7 @@ on_exit() {
         restore_cpus
     fi
     if [ "$IRQB_WAS_ACTIVE" -eq 1 ]; then
-        systemctl start irqbalance >/dev/null 2>&1 || true
+        cmd_limit 15 systemctl start irqbalance >/dev/null 2>&1 || true
         IRQB_WAS_ACTIVE=0
     fi
 }
@@ -727,7 +842,7 @@ norm_bdf() {
     if [[ ! "$b" =~ ^[0-9a-f]{4}: ]]; then
         b="0000:${b}"
     fi
-    if [ ! -e "/sys/bus/pci/devices/$b" ]; then
+    if ! sysfs_exists "/sys/bus/pci/devices/$b"; then
         echo "找不到 PCI 设备 $b" >&2
         return 1
     fi
@@ -736,11 +851,11 @@ norm_bdf() {
 
 is_ib_now() {
     local bdf=$1 class d ll
-    class=$(cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
+    class=$(sysfs_cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
     [ "$class" = "0x020700" ] && return 0
     for d in /sys/bus/pci/devices/"$bdf"/infiniband/*; do
-        [ -e "$d/ports/1/link_layer" ] || continue
-        ll=$(cat "$d/ports/1/link_layer" 2>/dev/null || true)
+        sysfs_exists "$d/ports/1/link_layer" || continue
+        ll=$(sysfs_cat "$d/ports/1/link_layer" 2>/dev/null || true)
         [ "$ll" = "InfiniBand" ] && return 0
     done
     return 1
@@ -751,11 +866,11 @@ is_eth_now() {
     if is_ib_now "$bdf"; then
         return 1
     fi
-    class=$(cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
+    class=$(sysfs_cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
     [ "$class" = "0x020000" ] && return 0
     for d in /sys/bus/pci/devices/"$bdf"/infiniband/*; do
-        [ -e "$d/ports/1/link_layer" ] || continue
-        ll=$(cat "$d/ports/1/link_layer" 2>/dev/null || true)
+        sysfs_exists "$d/ports/1/link_layer" || continue
+        ll=$(sysfs_cat "$d/ports/1/link_layer" 2>/dev/null || true)
         [ "$ll" = "Ethernet" ] && return 0
     done
     return 1
@@ -764,11 +879,11 @@ is_eth_now() {
 cx_ports_of_slot() {
     local slot=$1 p bdf
     for p in /sys/bus/pci/devices/"${slot}".*; do
-        [ -e "$p" ] || continue
+        sysfs_exists "$p" || continue
         bdf=$(basename "$p")
-        [ -e "$p/physfn" ] && continue
-        [ "$(cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
-        case "$(cat "$p/class" 2>/dev/null || true)" in
+        sysfs_exists "$p/physfn" && continue
+        [ "$(sysfs_cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
+        case "$(sysfs_cat "$p/class" 2>/dev/null || true)" in
             0x020000|0x020700) printf '%s\n' "$bdf" ;;
         esac
     done
@@ -816,7 +931,7 @@ require_eth_mode() {
         port=$((16#$fn + 1))
         slot=${bdf%.*}
         cfg="${slot}.0"
-        [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
+        sysfs_exists "/sys/bus/pci/devices/$cfg" || cfg=$bdf
         key="LINK_TYPE_P${port}"
         val=""
         cfg_out=""
@@ -854,10 +969,15 @@ require_eth_mode() {
 }
 
 get_pcie_cap() {
-    local bdf=$1 cap_ptr ptr cap_id next_ptr
+    local bdf=$1 cap_ptr ptr cap_id next_ptr hops=0
     cap_ptr=$(setpci -s "$bdf" 0x34.B 2>/dev/null) || { echo ""; return; }
     ptr=$((16#$cap_ptr))
     while [ "$ptr" -ne 0 ]; do
+        hops=$((hops + 1))
+        if [ "$hops" -gt 48 ]; then
+            echo ""
+            return
+        fi
         cap_id=$(setpci -s "$bdf" "$(printf '0x%x' "$ptr").B" 2>/dev/null) || { echo ""; return; }
         if [ "$cap_id" = "10" ]; then
             echo "$ptr"
@@ -902,8 +1022,8 @@ set_mps_enc() {
 apply_mps_bdf() {
     local bdf=$1 path i
     local chain=()
-    path=$(readlink -f "/sys/bus/pci/devices/$bdf")
-    while [ -e "$path/vendor" ]; do
+    path=$(timeout 5 readlink -f "/sys/bus/pci/devices/$bdf")
+    while sysfs_exists "$path/vendor"; do
         chain+=("$(basename "$path")")
         path=$(dirname "$path")
     done
@@ -955,8 +1075,8 @@ lesser_link() {
 check_pcie_path() {
     local bdf=$1 path i dev role cap sta n partner es ew status bad=0
     local chain=() roles=() cap_s=() cap_w=() sta_s=() sta_w=()
-    path=$(readlink -f "/sys/bus/pci/devices/$bdf")
-    while [ -e "$path/vendor" ]; do
+    path=$(timeout 5 readlink -f "/sys/bus/pci/devices/$bdf")
+    while sysfs_exists "$path/vendor"; do
         dev=$(basename "$path")
         chain+=("$dev")
         roles+=("$(pcie_role "$dev")")
@@ -1000,7 +1120,7 @@ check_pcie_path() {
 }
 
 numa_of() {
-    cat "/sys/bus/pci/devices/$1/numa_node"
+    sysfs_cat "/sys/bus/pci/devices/$1/numa_node"
 }
 
 # 带宽进程绑到网卡所在 NUMA 的一组核。avoid 是对端已占用的最后一个 CPU 号。
@@ -1161,7 +1281,7 @@ app_sibling_set() {
     done < <(expand_cpu_list "$spec")
     [ "${#cpus[@]}" -ge 1 ] || { echo "$spec"; return 0; }
     for cpu in "${cpus[@]}"; do
-        sib=$(cat "/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list" 2>/dev/null || echo "$cpu")
+        sib=$(sysfs_cat "/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list" 2>/dev/null || echo "$cpu")
         sib=${sib// /}
         other=""
         IFS=',' read -ra parts <<< "$sib"
@@ -1238,9 +1358,9 @@ pids_alive() {
 nic_driver() {
     local ns=$1 ifn=$2 drv
     if [ "$ns" = "1" ]; then
-        drv=$(basename "$(readlink -f "/sys/class/net/$ifn/device/driver" 2>/dev/null)" 2>/dev/null || true)
+        drv=$(basename "$(timeout 5 readlink -f "/sys/class/net/$ifn/device/driver" 2>/dev/null)" 2>/dev/null || true)
     else
-        drv=$(ip netns exec "$ns" bash -c "basename \$(readlink -f /sys/class/net/$ifn/device/driver 2>/dev/null)" 2>/dev/null || true)
+        drv=$(timeout 5 ip netns exec "$ns" bash -c "basename \$(readlink -f /sys/class/net/$ifn/device/driver 2>/dev/null)" 2>/dev/null || true)
     fi
     printf '%s\n' "${drv:-?}"
 }
@@ -1249,14 +1369,14 @@ eth_lines() {
     local ns=$1
     local runner='
 for p in /sys/class/net/*; do
-    [ -e "$p/device" ] || continue
-    [ "$(cat "$p/type" 2>/dev/null || true)" = "1" ] || continue
-    echo "$(basename "$p") $(basename "$(readlink -f "$p/device")")"
+    timeout 5 test -e "$p/device" || continue
+    [ "$(timeout 5 cat "$p/type" 2>/dev/null || true)" = "1" ] || continue
+    echo "$(basename "$p") $(basename "$(timeout 5 readlink -f "$p/device")")"
 done'
     if [ "$ns" = "1" ]; then
         bash -c "$runner"
     else
-        ip netns exec "$ns" bash -c "$runner"
+        cmd_limit 60 ip netns exec "$ns" bash -c "$runner"
     fi
 }
 
@@ -1267,7 +1387,7 @@ lookup_if() {
         echo "1 $line"
         return 0
     fi
-    for ns in $(ip netns list | awk '{print $1}'); do
+    for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
         line=$(eth_lines "$ns" | awk -v w="$want" '$2==w {print $1; exit}')
         if [ -n "$line" ]; then
             echo "$ns $line"
@@ -1280,9 +1400,9 @@ lookup_if() {
 read_mbps() {
     local ns=$1 ifn=$2 raw
     if [ "$ns" = "1" ]; then
-        raw=$(cat "/sys/class/net/$ifn/speed" 2>/dev/null || echo -1)
+        raw=$(sysfs_cat "/sys/class/net/$ifn/speed" 2>/dev/null || echo -1)
     else
-        raw=$(ip netns exec "$ns" cat "/sys/class/net/$ifn/speed" 2>/dev/null || echo -1)
+        raw=$(ns_sysfs_cat "$ns" "/sys/class/net/$ifn/speed" 2>/dev/null || echo -1)
     fi
     if [[ "$raw" =~ ^[0-9]+$ ]] && [ "$raw" -ge 1000 ]; then
         echo "$raw"
@@ -1293,7 +1413,7 @@ read_mbps() {
 
 ns_sysctl() {
     local ns=$1 key=$2 val=$3
-    ip netns exec "$ns" sysctl -w "${key}=${val}" >/dev/null 2>&1
+    cmd_limit 15 ip netns exec "$ns" sysctl -w "${key}=${val}" >/dev/null 2>&1
 }
 
 # net.core.* 属于初始网络命名空间，新 netns 里没有这些文件。在根上改，退出时改回。
@@ -1301,14 +1421,14 @@ ns_sysctl() {
 apply_host_core() {
     local key val old
     for key in net.core.rmem_max net.core.wmem_max net.core.netdev_max_backlog net.core.netdev_budget; do
-        old=$(sysctl -n "$key" 2>/dev/null) || continue
+        old=$(cmd_limit 10 sysctl -n "$key" 2>/dev/null) || continue
         case "$key" in
             net.core.rmem_max|net.core.wmem_max) val=33554432 ;;  # 32M >= iperf3 -w 16M
             net.core.netdev_max_backlog) val=250000 ;;
             net.core.netdev_budget) val=600 ;;
         esac
         SYSCTL_SAVE+=("$key $old")
-        sysctl -w "${key}=${val}" >/dev/null 2>&1 || true
+        cmd_limit 10 sysctl -w "${key}=${val}" >/dev/null 2>&1 || true
     done
 }
 
@@ -1318,7 +1438,7 @@ restore_host_core() {
     for item in "${SYSCTL_SAVE[@]}"; do
         key=${item%% *}
         old=${item#* }
-        sysctl -w "${key}=${old}" >/dev/null 2>&1 || true
+        cmd_limit 10 sysctl -w "${key}=${old}" >/dev/null 2>&1 || true
     done
     SYSCTL_SAVE=()
 }
@@ -1406,7 +1526,7 @@ pin_nic_irqs() {
 # 发送队列 i 绑到进程所用的第 i 个核。没有这个映射时，双向容易挤在少数核上。
 steer_tx() {
     local ns=$1 ifn=$2 appspec=$3
-    ip netns exec "$ns" python3 - "$ifn" "$appspec" <<'PY'
+    cmd_limit 15 ip netns exec "$ns" python3 - "$ifn" "$appspec" <<'PY'
 import glob, os, sys
 ifn, spec = sys.argv[1], sys.argv[2]
 cpus = []
@@ -1449,17 +1569,17 @@ tune_if() {
     TUNE_RING="-"
     TUNE_CH="-"
     TUNE_TXQ="-"
-    qlen=$(ip netns exec "$ns" cat "/sys/class/net/$ifn/tx_queue_len" 2>/dev/null || echo 1000)
+    qlen=$(ns_sysfs_cat "$ns" "/sys/class/net/$ifn/tx_queue_len" 2>/dev/null || echo 1000)
     ETH_SAVE+=("$ifn txq $qlen")
-    ip netns exec "$ns" ip link set "$ifn" txqueuelen 10000 >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns exec "$ns" ip link set "$ifn" txqueuelen 10000 >/dev/null 2>&1 || true
     TUNE_TXQ=10000
     if ! command -v ethtool >/dev/null 2>&1; then
         return 0
     fi
-    if ! ip netns exec "$ns" ethtool -K "$ifn" gro on gso on tso on rxhash on >/dev/null 2>&1; then
-        ip netns exec "$ns" ethtool -K "$ifn" gro on gso on tso on >/dev/null 2>&1 || true
+    if ! cmd_limit 15 ip netns exec "$ns" ethtool -K "$ifn" gro on gso on tso on rxhash on >/dev/null 2>&1; then
+        cmd_limit 15 ip netns exec "$ns" ethtool -K "$ifn" gro on gso on tso on >/dev/null 2>&1 || true
     fi
-    ring=$(ip netns exec "$ns" ethtool -g "$ifn" 2>/dev/null | awk '
+    ring=$(cmd_limit 15 ip netns exec "$ns" ethtool -g "$ifn" 2>/dev/null | awk '
         /^Pre-set maximums:/ {s=1; next}
         /^Current hardware settings:/ {s=2; next}
         s==1 && $1=="RX:" && $2 ~ /^[0-9]+$/ {rxmax=$2}
@@ -1474,8 +1594,8 @@ tune_if() {
         [ "$rxmax" -gt 1024 ] && rxmax=1024
         [ "$txmax" -gt 1024 ] && txmax=1024
         ETH_SAVE+=("$ifn ring ${rxcur:-0} ${txcur:-0}")
-        ip netns exec "$ns" ethtool -G "$ifn" rx "$rxmax" tx "$txmax" >/dev/null 2>&1 || true
-        got=$(ip netns exec "$ns" ethtool -g "$ifn" 2>/dev/null | awk '
+        cmd_limit 15 ip netns exec "$ns" ethtool -G "$ifn" rx "$rxmax" tx "$txmax" >/dev/null 2>&1 || true
+        got=$(cmd_limit 15 ip netns exec "$ns" ethtool -g "$ifn" 2>/dev/null | awk '
             /^Current hardware settings:/ {s=1; next}
             s && $1=="RX:" && $2 ~ /^[0-9]+$/ {rx=$2}
             s && $1=="TX:" && $2 ~ /^[0-9]+$/ {tx=$2}
@@ -1483,7 +1603,7 @@ tune_if() {
         ')
         TUNE_RING=${got:-${rxmax}/${txmax}}
     fi
-    ch=$(ip netns exec "$ns" ethtool -l "$ifn" 2>/dev/null | awk '
+    ch=$(cmd_limit 15 ip netns exec "$ns" ethtool -l "$ifn" 2>/dev/null | awk '
         /^Pre-set maximums:/ {s=1; next}
         /^Current hardware settings:/ {s=2; next}
         s==1 && $1=="Combined:" && $2 ~ /^[0-9]+$/ {mx=$2}
@@ -1496,8 +1616,8 @@ tune_if() {
         [ "$use" -gt "$cmax" ] && use=$cmax
         [ "$use" -lt 1 ] && use=1
         ETH_SAVE+=("$ifn channel ${ccur:-1}")
-        ip netns exec "$ns" ethtool -L "$ifn" combined "$use" >/dev/null 2>&1 || true
-        got=$(ip netns exec "$ns" ethtool -l "$ifn" 2>/dev/null | awk '
+        cmd_limit 15 ip netns exec "$ns" ethtool -L "$ifn" combined "$use" >/dev/null 2>&1 || true
+        got=$(cmd_limit 15 ip netns exec "$ns" ethtool -l "$ifn" 2>/dev/null | awk '
             /^Current hardware settings:/ {s=1; next}
             s && $1=="Combined:" && $2 ~ /^[0-9]+$/ {print $2; exit}
         ')
@@ -1506,8 +1626,8 @@ tune_if() {
 }
 
 hold_irqbalance() {
-    if systemctl is-active --quiet irqbalance 2>/dev/null; then
-        systemctl stop irqbalance >/dev/null 2>&1 || true
+    if cmd_limit 15 systemctl is-active --quiet irqbalance 2>/dev/null; then
+        cmd_limit 15 systemctl stop irqbalance >/dev/null 2>&1 || true
         IRQB_WAS_ACTIVE=1
         echo "irqbalance 已暂停，测完恢复"
     else
@@ -1521,13 +1641,13 @@ require_eth_mode
 
 admin_is_up() {
     local flags
-    flags=$(cat "/sys/class/net/$1/flags" 2>/dev/null || echo 0)
+    flags=$(sysfs_cat "/sys/class/net/$1/flags" 2>/dev/null || echo 0)
     [ $((flags & 1)) -eq 1 ]
 }
 
 read_carrier() {
     local c
-    c=$(cat "/sys/class/net/$1/carrier" 2>/dev/null || echo 0)
+    c=$(sysfs_cat "/sys/class/net/$1/carrier" 2>/dev/null || echo 0)
     printf '%s\n' "$c"
 }
 
@@ -1556,7 +1676,7 @@ all_eth_bdfs() {
     for p in /sys/bus/pci/devices/*; do
         bdf=$(basename "$p")
         is_eth_now "$bdf" || continue
-        [ -e "$p/physfn" ] && continue
+        sysfs_exists "$p/physfn" && continue
         printf '%s\n' "$bdf"
     done
 }
@@ -1565,13 +1685,13 @@ list_ib_skipped() {
     local p bdf fn port cfg noted=0 key cfg_out
     for p in /sys/bus/pci/devices/*; do
         bdf=$(basename "$p")
-        [ -e "$p/physfn" ] && continue
-        [ "$(cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
+        sysfs_exists "$p/physfn" && continue
+        [ "$(sysfs_cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
         is_ib_now "$bdf" || continue
         fn=${bdf##*.}
         port=$((16#$fn + 1))
         cfg="${bdf%.*}.0"
-        [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
+        sysfs_exists "/sys/bus/pci/devices/$cfg" || cfg=$bdf
         key="LINK_TYPE_P${port}"
         cfg_out=""
         if command -v mlxconfig >/dev/null 2>&1; then
@@ -1608,18 +1728,18 @@ ping_local_pair() {
     local a=$1 b=$2 t
     restore_discover_probe
     DISCOVER_PROBE_IFS=("$a" "$b")
-    ip netns add npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip netns add npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip link set "$a" netns npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip link set "$b" netns npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip netns exec npdisc_a ip link set lo up >/dev/null 2>&1 || true
-    ip netns exec npdisc_b ip link set lo up >/dev/null 2>&1 || true
-    ip netns exec npdisc_a ip addr add 100.253.0.1/30 dev "$a" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip netns exec npdisc_b ip addr add 100.253.0.2/30 dev "$b" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
-    ip netns exec npdisc_a ip link set "$a" up >/dev/null 2>&1 || true
-    ip netns exec npdisc_b ip link set "$b" up >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns add npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 15 ip netns add npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 10 ip link set "$a" netns npdisc_a >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 10 ip link set "$b" netns npdisc_b >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 15 ip netns exec npdisc_a ip link set lo up >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns exec npdisc_b ip link set lo up >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns exec npdisc_a ip addr add 100.253.0.1/30 dev "$a" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 15 ip netns exec npdisc_b ip addr add 100.253.0.2/30 dev "$b" >/dev/null 2>&1 || { restore_discover_probe; return 1; }
+    cmd_limit 15 ip netns exec npdisc_a ip link set "$a" up >/dev/null 2>&1 || true
+    cmd_limit 15 ip netns exec npdisc_b ip link set "$b" up >/dev/null 2>&1 || true
     for t in 1 2 3 4; do
-        if ip netns exec npdisc_a ping -c 1 -W 1 100.253.0.2 >/dev/null 2>&1; then
+        if cmd_limit 15 ip netns exec npdisc_a ping -c 1 -W 1 100.253.0.2 >/dev/null 2>&1; then
             restore_discover_probe
             return 0
         fi
@@ -1660,7 +1780,7 @@ discover_cables() {
         skip[$bdf]=1
         remember_link "$ifn"
         if ! admin_is_up "$ifn"; then
-            ip link set "$ifn" up >/dev/null 2>&1 || true
+            cmd_limit 10 ip link set "$ifn" up >/dev/null 2>&1 || true
         fi
         bdf_l+=("$bdf")
         ifn_l+=("$ifn")
@@ -1694,7 +1814,7 @@ discover_cables() {
             [ -n "${used[$j]+x}" ] && continue
             before_c[$j]=$(read_carrier "${ifn_l[$j]}")
         done
-        ip link set "${ifn_l[$i]}" down >/dev/null 2>&1 || true
+        cmd_limit 10 ip link set "${ifn_l[$i]}" down >/dev/null 2>&1 || true
         wait_carrier_is "${ifn_l[$i]}" 0 || true
         peer=""
         n=0
@@ -1713,7 +1833,7 @@ discover_cables() {
             [ "$n" -ge 1 ] && break
             sleep 0.25
         done
-        ip link set "${ifn_l[$i]}" up >/dev/null 2>&1 || true
+        cmd_limit 10 ip link set "${ifn_l[$i]}" up >/dev/null 2>&1 || true
         wait_carrier_is "${ifn_l[$i]}" 1 || true
         if [ "$n" -eq 1 ]; then
             wait_carrier_is "${ifn_l[$peer]}" 1 || true
@@ -1831,13 +1951,13 @@ setup_side() {
     ons=${loc%% *}
     ifn=${loc##* }
     RESTORE_IF+=("$ifn")
-    if ! ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+    if ! cmd_limit 15 ip netns list | awk '{print $1}' | grep -qx "$ns"; then
         run_cmd ip netns add "$ns"
         CREATED_NS+=("$ns")
     fi
     run_cmd ip netns exec "$ns" ip link set lo up
     move_if "$ifn" "$ons" "$ns"
-    orig=$(ip netns exec "$ns" cat "/sys/class/net/$ifn/mtu")
+    orig=$(ns_sysfs_cat "$ns" "/sys/class/net/$ifn/mtu")
     RESTORE_MTU+=("$ifn $orig")
     run_cmd ip netns exec "$ns" ip addr flush dev "$ifn"
     if [ "$MTU_MODE" != "keep" ]; then
@@ -1853,8 +1973,8 @@ setup_side() {
     ns_sysctl "$ns" net.ipv4.udp_wmem_min 8192 || true
     ns_sysctl "$ns" net.ipv4.tcp_slow_start_after_idle 0 || true
     if command -v iptables >/dev/null 2>&1; then
-        ip netns exec "$ns" iptables -t raw -I PREROUTING -j CT --notrack >/dev/null 2>&1 || true
-        ip netns exec "$ns" iptables -t raw -I OUTPUT -j CT --notrack >/dev/null 2>&1 || true
+        cmd_limit 15 ip netns exec "$ns" iptables -t raw -I PREROUTING -j CT --notrack >/dev/null 2>&1 || true
+        cmd_limit 15 ip netns exec "$ns" iptables -t raw -I OUTPUT -j CT --notrack >/dev/null 2>&1 || true
     fi
     SIDE_IF=$ifn
 }
@@ -1865,7 +1985,7 @@ wait_listen() {
         if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
             return 1
         fi
-        if ip netns exec "$ns" ss -H -l -n -u -t 2>/dev/null | awk -v p=":${port}" -v proto="$proto" '
+        if cmd_limit 15 ip netns exec "$ns" ss -H -l -n -u -t 2>/dev/null | awk -v p=":${port}" -v proto="$proto" '
             $1 == proto {
                 for (i = 1; i <= NF; i++) {
                     if (length($i) >= length(p) && substr($i, length($i) - length(p) + 1) == p) found = 1
@@ -1881,7 +2001,7 @@ wait_listen() {
 }
 
 iperf_metrics() {
-    python3 - "$@" <<'PY'
+    cmd_limit 30 python3 - "$@" <<'PY'
 import json, sys
 kind = sys.argv[1]
 files = sys.argv[2:]
@@ -1951,7 +2071,7 @@ PY
 
 # 压测：跳过第一段（爬坡），输出 区间min 区间avg 区间max 整段带宽 丢包 n
 iperf_stress() {
-    python3 - "$@" <<'PY'
+    cmd_limit 30 python3 - "$@" <<'PY'
 import json, sys
 kind = sys.argv[1]
 files = sys.argv[2:]
@@ -2063,7 +2183,7 @@ PY
 
 net_bytes() {
     local ns=$1 ifn=$2 name=$3 v
-    v=$(ip netns exec "$ns" cat "/sys/class/net/${ifn}/statistics/${name}" 2>/dev/null || true)
+    v=$(ns_sysfs_cat "$ns" "/sys/class/net/${ifn}/statistics/${name}" 2>/dev/null || true)
     [[ "$v" =~ ^[0-9]+$ ]] || return 1
     printf '%s\n' "$v"
 }
@@ -2152,7 +2272,7 @@ run_bw() {
         ccpu_i=$(cpu_slice "$ccpu" "$p" "$procs")
         streams_i=$(streams_of_proc "$PARALLEL" "$procs" "$p")
         [ "${streams_i:-0}" -lt 1 ] && streams_i=1
-        cli=(ip netns exec "$cns" taskset -c "$ccpu_i" iperf3 -c "$sip" -B "$cif_ip" -p "${ports_i[$p]}" -t "$dur" -J --connect-timeout 5000)
+        cli=(cmd_limit $((dur + 30)) ip netns exec "$cns" taskset -c "$ccpu_i" iperf3 -c "$sip" -B "$cif_ip" -p "${ports_i[$p]}" -t "$dur" -J --connect-timeout 5000)
         if [ "$mode" = "udp" ]; then
             mbps_i=$(udp_mbps_slice "$RATE_GBPS" "$procs" "$p")
             cli+=(-u -b "${mbps_i}M" -l "$udplen" -w 16M)
@@ -2167,7 +2287,7 @@ run_bw() {
         "${cli[@]}" >"${cli_outs[$p]}" 2>&1 &
         cli_pids+=("$!")
     done
-    local pns pc ps line gbps nsc cse sse
+    local pns pc ps line gbps nsc cse sse deadline
     local -a samp_gbps=()
     sleep 1
     pns=$(date +%s%N)
@@ -2181,7 +2301,19 @@ run_bw() {
         pc=$(net_bytes "$cns" "$cif" tx_bytes || echo 0)
         ps=0
     fi
+    deadline=$(( $(date +%s) + dur + 40 ))
     while pids_alive "${cli_pids[*]}"; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            say "带宽客户端超过 $((dur + 40))s 仍未退出，停止采样"
+            for p in "${cli_pids[@]}"; do
+                kill "$p" 2>/dev/null || true
+            done
+            sleep 1
+            for p in "${cli_pids[@]}"; do
+                kill -KILL "$p" 2>/dev/null || true
+            done
+            break
+        fi
         sleep 1
         pids_alive "${cli_pids[*]}" || break
         gbps=""
@@ -2201,7 +2333,7 @@ run_bw() {
     done
     local rc=0
     for p in "${cli_pids[@]}"; do
-        wait "$p" 2>/dev/null || { wrc=$?; [ "$rc" -eq 0 ] && rc=$wrc; }
+        wait_pid "$p" $((dur + 40)) || { wrc=$?; [ "$rc" -eq 0 ] && rc=$wrc; }
     done
     kill_server
     # TCP：网卡秒采样跳过首点后取均值（与屏幕「流量」一致）；iperf 整段 JSON 含爬坡，双向常明显偏低。
@@ -2339,7 +2471,7 @@ run_lat() {
         rm -f "$srv_out" "$cli_out"
         return
     fi
-    ip netns exec "$cns" taskset -c "$rcpu" sockperf pp -i "$sip" -p "$port" -m "$LAT_SIZE" -t "$LAT_TIME" "${tcpflag[@]+"${tcpflag[@]}"}" >"$cli_out" 2>&1
+    cmd_limit $((LAT_TIME + 20)) ip netns exec "$cns" taskset -c "$rcpu" sockperf pp -i "$sip" -p "$port" -m "$LAT_SIZE" -t "$LAT_TIME" "${tcpflag[@]+"${tcpflag[@]}"}" >"$cli_out" 2>&1
     local rc=$?
     kill_server
     local p50 avg tmin tmax verdict
@@ -2426,7 +2558,7 @@ stress_net_all() {
     local -a workdirs=() ready=() cli_pids=() cli=() prev_ns=() prev_c=() prev_s=()
     local rec idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams procs
     local port i pid rc min extra p nproc streams_i scpu_i ccpu_i mbps_i cpids workdir ok wrc
-    local nsc cse sse gbps snap any line pns
+    local nsc cse sse gbps snap any line pns deadline
     STRESS_PIDS=()
     for rec in "${STRESS_READY[@]}"; do
         IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "$rec"
@@ -2476,7 +2608,7 @@ stress_net_all() {
             ccpu_i=$(cpu_slice "$ccpu" "$p" "$nproc")
             streams_i=$(streams_of_proc "$streams" "$nproc" "$p")
             [ "${streams_i:-0}" -lt 1 ] && streams_i=1
-            cli=(ip netns exec "$cns" taskset -c "$ccpu_i" iperf3 -c "$sip" -B "$cip" -p "$port" -t "$STRESS_SEC" -J --connect-timeout 5000 -i "$STRESS_INTERVAL")
+            cli=(cmd_limit $((STRESS_SEC + 30)) ip netns exec "$cns" taskset -c "$ccpu_i" iperf3 -c "$sip" -B "$cip" -p "$port" -t "$STRESS_SEC" -J --connect-timeout 5000 -i "$STRESS_INTERVAL")
             if [ "$mode" = "udp" ]; then
                 mbps_i=$(udp_mbps_slice "$rate" "$nproc" "$p")
                 cli+=(-u -b "${mbps_i}M" -l "$udplen" -w 16M)
@@ -2524,6 +2656,7 @@ stress_net_all() {
             prev_s[$i]=0
         fi
     done
+    deadline=$(( $(date +%s) + STRESS_SEC + 40 ))
     while true; do
         any=0
         for i in "${!workdirs[@]}"; do
@@ -2533,6 +2666,21 @@ stress_net_all() {
             fi
         done
         [ "$any" -eq 1 ] || break
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            say "压测客户端超过 $((STRESS_SEC + 40))s 仍未退出，停止采样"
+            for i in "${!workdirs[@]}"; do
+                for pid in ${cli_pids[$i]}; do
+                    kill "$pid" 2>/dev/null || true
+                done
+            done
+            sleep 1
+            for i in "${!workdirs[@]}"; do
+                for pid in ${cli_pids[$i]}; do
+                    kill -KILL "$pid" 2>/dev/null || true
+                done
+            done
+            break
+        fi
         sleep 1
         snap=""
         local flowing=0
@@ -2564,7 +2712,7 @@ stress_net_all() {
         [ "${ready[$i]}" = "1" ] || continue
         rc=0
         for pid in ${cli_pids[$i]}; do
-            wait "$pid" 2>/dev/null || { wrc=$?; [ "$rc" -eq 0 ] && rc=$wrc; }
+            wait_pid "$pid" $((STRESS_SEC + 40)) || { wrc=$?; [ "$rc" -eq 0 ] && rc=$wrc; }
         done
         IFS='|' read -r idx sns sif scpu sip cns cif ccpu cip uni bi udplen rate mtu streams <<< "${STRESS_READY[$i]}"
         min=$uni
@@ -2695,7 +2843,7 @@ stress_net_until_stop() {
         [ "${ready[$i]}" = "1" ] || continue
         rc=0
         for pid in ${cli_pids[$i]}; do
-            wait "$pid" 2>/dev/null || true
+            wait_pid "$pid" 30 || true
         done
         if [ ! -s "${workdirs[$i]}/c0.json" ]; then
             rc=1
@@ -2764,7 +2912,7 @@ for spec in "${PAIR_LIST[@]}"; do
     [ "$RATE_GBPS" -lt 1 ] && RATE_GBPS=1
     UNI_MIN=$(awk -v r="$mbps" 'BEGIN{printf "%.0f", r/1000*0.90}')
     BI_MIN=$(awk -v r="$mbps" 'BEGIN{printf "%.0f", r/1000*1.70}')
-    SIDE_MTU=$(ip netns exec "$sns" cat "/sys/class/net/$sif/mtu")
+    SIDE_MTU=$(ns_sysfs_cat "$sns" "/sys/class/net/$sif/mtu")
     # iperf3 用带时间戳的 TCP MSS（MTU-52）判断 UDP 长度。再大就会在 JSON 前打印警告。
     UDPLEN=$((SIDE_MTU - 52))
     [ "$UDPLEN" -lt 64 ] && UDPLEN=64
@@ -2815,7 +2963,7 @@ for spec in "${PAIR_LIST[@]}"; do
     fi
     ping_ok=0
     for _try in $(seq 1 10); do
-        if ip netns exec "$cns" ping -c 1 -W 1 "$sip" >/dev/null; then
+        if cmd_limit 15 ip netns exec "$cns" ping -c 1 -W 1 "$sip" >/dev/null; then
             ping_ok=1
             break
         fi
@@ -2827,15 +2975,15 @@ for spec in "${PAIR_LIST[@]}"; do
         release_pair
         continue
     fi
-    if ! ip netns exec "$cns" ping -c 1 -W 1 -M do -s $((SIDE_MTU - 28)) "$sip" >/dev/null; then
+    if ! cmd_limit 15 ip netns exec "$cns" ping -c 1 -W 1 -M do -s $((SIDE_MTU - 28)) "$sip" >/dev/null; then
         if [ "$MTU_USER" -eq 0 ] && [ "$SIDE_MTU" -gt 1500 ]; then
             echo "大包 ping 失败，这对口改用 MTU 1500 再打流"
-            ip netns exec "$sns" ip link set "$sif" mtu 1500
-            ip netns exec "$cns" ip link set "$cif" mtu 1500
+            cmd_limit 15 ip netns exec "$sns" ip link set "$sif" mtu 1500
+            cmd_limit 15 ip netns exec "$cns" ip link set "$cif" mtu 1500
             SIDE_MTU=1500
             UDPLEN=$((SIDE_MTU - 52))
             [ "$UDPLEN" -lt 64 ] && UDPLEN=64
-            if ! ip netns exec "$cns" ping -c 1 -W 1 -M do -s $((SIDE_MTU - 28)) "$sip" >/dev/null; then
+            if ! cmd_limit 15 ip netns exec "$cns" ping -c 1 -W 1 -M do -s $((SIDE_MTU - 28)) "$sip" >/dev/null; then
                 echo "MTU 1500 仍不通"
                 RESULTS+=("pair${PAIR_IDX} FAIL 大包")
                 release_pair
@@ -2902,7 +3050,11 @@ else
     printf '%s\n' "${RESULTS[@]}"
 fi
 echo "日志: $LOG"
-write_json
+write_json || exit 1
+if [ "${#RESULTS[@]}" -eq 0 ]; then
+    echo "没有测试结果"
+    exit 1
+fi
 if printf '%s\n' "${RESULTS[@]+"${RESULTS[@]}"}" | grep -q FAIL; then
     exit 1
 fi

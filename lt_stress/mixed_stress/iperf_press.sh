@@ -25,6 +25,37 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"
 }
 
+# sysfs / ip / ss 卡住时按时返回。timeout 是外部命令，sudo 路径也能用。
+limit() {
+  local sec="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$sec" "$@"
+    return
+  fi
+  "$@" &
+  local pid=$! rc=0 end
+  end=$(( $(date +%s) + sec ))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      local reap_end
+      reap_end=$(( $(date +%s) + 2 ))
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ "$(date +%s)" -ge "$reap_end" ]; then
+          return 124
+        fi
+        sleep 1
+      done
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 1
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  return "$rc"
+}
+
 as_root() {
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     "$@"
@@ -32,6 +63,57 @@ as_root() {
   fi
   need_cmd sudo
   sudo -n "$@"
+}
+
+as_root_limit() {
+  local sec="$1"
+  shift
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    limit "$sec" "$@"
+    return $?
+  fi
+  need_cmd sudo
+  if command -v timeout >/dev/null 2>&1; then
+    sudo -n timeout "$sec" "$@"
+    return
+  fi
+  sudo -n "$@" &
+  local pid=$! rc=0 end
+  end=$(( $(date +%s) + sec ))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      local reap_end
+      reap_end=$(( $(date +%s) + 2 ))
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ "$(date +%s)" -ge "$reap_end" ]; then
+          return 124
+        fi
+        sleep 1
+      done
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 1
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  return "$rc"
+}
+
+sysfs_isdir() {
+  limit 5 test -d "$1"
+}
+
+sysfs_exists() {
+  limit 5 test -e "$1"
+}
+
+sysfs_cat() {
+  limit 5 cat "$1"
+}
+
+sysfs_first_name() {
+  limit 5 ls -1 "$1" 2>/dev/null | head -n1 || true
 }
 
 normalize_bdf() {
@@ -50,9 +132,9 @@ normalize_bdf() {
 ifname_from_bdf() {
   local bdf="$1"
   local sys="/sys/bus/pci/devices/$bdf/net"
-  [[ -d "$sys" ]] || die "未找到 BDF 对应的网口: $bdf ($sys)"
+  sysfs_isdir "$sys" || die "未找到 BDF 对应的网口: $bdf ($sys)"
   local ifname
-  ifname="$(ls -1 "$sys" 2>/dev/null | head -n1)"
+  ifname="$(sysfs_first_name "$sys")"
   [[ -n "$ifname" ]] || die "BDF 下未发现 net 接口: $bdf"
   echo "$ifname"
 }
@@ -60,9 +142,9 @@ ifname_from_bdf() {
 bdf_locate_ifname() {
   local bdf="$1"
   local sys="/sys/bus/pci/devices/$bdf/net"
-  if [[ -d "$sys" ]]; then
+  if sysfs_isdir "$sys"; then
     local ifname
-    ifname="$(ls -1 "$sys" 2>/dev/null | head -n1 || true)"
+    ifname="$(sysfs_first_name "$sys")"
     if [[ -n "$ifname" ]]; then
       echo "root $ifname"
       return 0
@@ -73,12 +155,12 @@ bdf_locate_ifname() {
   while read -r ns; do
     [[ -n "$ns" ]] || continue
     local ifname
-    ifname="$(as_root ip netns exec "$ns" bash -lc "ls -1 '/sys/bus/pci/devices/$bdf/net' 2>/dev/null | head -n1 || true")"
+    ifname="$(as_root_limit 5 ip netns exec "$ns" bash -lc "ls -1 '/sys/bus/pci/devices/$bdf/net' 2>/dev/null | head -n1 || true")"
     if [[ -n "$ifname" ]]; then
       echo "$ns $ifname"
       return 0
     fi
-  done < <(ip netns list 2>/dev/null | awk '{print $1}')
+  done < <(limit 5 ip netns list 2>/dev/null | awk '{print $1}')
 
   return 1
 }
@@ -98,10 +180,10 @@ ensure_bdf_in_root() {
     return 0
   fi
 
-  as_root ip netns exec "$ns" ip link set dev "$ifname" down >/dev/null 2>&1 || true
-  as_root ip netns exec "$ns" ip link set dev "$ifname" netns 1
+  as_root_limit 10 ip netns exec "$ns" ip link set dev "$ifname" down >/dev/null 2>&1 || true
+  as_root_limit 10 ip netns exec "$ns" ip link set dev "$ifname" netns 1
 
-  if ! ip link show dev "$ifname" >/dev/null 2>&1; then
+  if ! limit 5 ip link show dev "$ifname" >/dev/null 2>&1; then
     die "无法把网口迁回 root: bdf=$bdf from_ns=$ns if=$ifname"
   fi
 
@@ -111,9 +193,9 @@ ensure_bdf_in_root() {
 carrier_check() {
   local ifname="$1"
   local carrier_file="/sys/class/net/$ifname/carrier"
-  if [[ -f "$carrier_file" ]]; then
+  if sysfs_exists "$carrier_file"; then
     local c
-    c="$(cat "$carrier_file" 2>/dev/null || true)"
+    c="$(sysfs_cat "$carrier_file" 2>/dev/null || true)"
     [[ "$c" == "1" ]] || die "网口 link down: $ifname"
   fi
 }
@@ -122,8 +204,8 @@ ip_configure() {
   local ifname="$1"
   local ip4="$2"
   local prefix_len="$3"
-  as_root ip link set dev "$ifname" up
-  as_root ip addr replace "$ip4/$prefix_len" dev "$ifname"
+  as_root_limit 10 ip link set dev "$ifname" up
+  as_root_limit 10 ip addr replace "$ip4/$prefix_len" dev "$ifname"
 }
 
 start_local_server() {
@@ -148,35 +230,35 @@ stop_local_server() {
 
 netns_create() {
   local ns="$1"
-  if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+  if limit 5 ip netns list | awk '{print $1}' | grep -qx "$ns"; then
     return 0
   fi
-  as_root ip netns add "$ns"
-  as_root ip netns exec "$ns" ip link set lo up
+  as_root_limit 10 ip netns add "$ns"
+  as_root_limit 10 ip netns exec "$ns" ip link set lo up
 }
 
 netns_delete() {
   local ns="$1"
-  if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+  if limit 5 ip netns list | awk '{print $1}' | grep -qx "$ns"; then
     # 删除前先尝试清理里面可能存在的进程（如 iperf3）
-    as_root ip netns exec "$ns" pkill -f iperf3 >/dev/null 2>&1 || true
-    as_root ip netns delete "$ns" >/dev/null 2>&1 || true
+    as_root_limit 10 ip netns exec "$ns" pkill -f iperf3 >/dev/null 2>&1 || true
+    as_root_limit 10 ip netns delete "$ns" >/dev/null 2>&1 || true
   fi
 }
 
 move_if_to_ns() {
   local ifname="$1"
   local ns="$2"
-  as_root ip link set dev "$ifname" down
-  as_root ip link set dev "$ifname" netns "$ns"
+  as_root_limit 10 ip link set dev "$ifname" down
+  as_root_limit 10 ip link set dev "$ifname" netns "$ns"
 }
 
 move_if_to_root() {
   local ns="$1"
   local ifname="$2"
-  if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
-    as_root ip netns exec "$ns" ip link set dev "$ifname" down
-    as_root ip netns exec "$ns" ip link set dev "$ifname" netns 1
+  if limit 5 ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+    as_root_limit 10 ip netns exec "$ns" ip link set dev "$ifname" down
+    as_root_limit 10 ip netns exec "$ns" ip link set dev "$ifname" netns 1
   fi
 }
 
@@ -185,14 +267,14 @@ ns_ip_configure() {
   local ifname="$2"
   local ip4="$3"
   local prefix_len="$4"
-  as_root ip netns exec "$ns" ip link set dev "$ifname" up
-  as_root ip netns exec "$ns" ip addr replace "$ip4/$prefix_len" dev "$ifname"
+  as_root_limit 10 ip netns exec "$ns" ip link set dev "$ifname" up
+  as_root_limit 10 ip netns exec "$ns" ip addr replace "$ip4/$prefix_len" dev "$ifname"
 }
 
 ns_carrier_check() {
   local ns="$1"
   local ifname="$2"
-  as_root ip netns exec "$ns" bash -lc "c=\$(cat /sys/class/net/$ifname/carrier 2>/dev/null || echo 0); [[ \"\$c\" == \"1\" ]]"
+  as_root_limit 5 ip netns exec "$ns" bash -lc "c=\$(timeout 5 cat /sys/class/net/$ifname/carrier 2>/dev/null || echo 0); [[ \"\$c\" == \"1\" ]]"
 }
 
 ns_wait_carrier_up() {
@@ -201,13 +283,13 @@ ns_wait_carrier_up() {
   local timeout_s="${3:-10}"
   local deadline=$((SECONDS + timeout_s))
   while true; do
-    if as_root ip netns exec "$ns" bash -lc '
-      if [[ -f /sys/class/net/"$1"/carrier ]]; then
-        c=$(cat /sys/class/net/"$1"/carrier 2>/dev/null || echo 0)
+    if as_root_limit 8 ip netns exec "$ns" bash -lc '
+      if timeout 5 test -f /sys/class/net/"$1"/carrier; then
+        c=$(timeout 5 cat /sys/class/net/"$1"/carrier 2>/dev/null || echo 0)
         [[ "$c" == "1" ]] && exit 0
       fi
-      if [[ -f /sys/class/net/"$1"/operstate ]]; then
-        s=$(cat /sys/class/net/"$1"/operstate 2>/dev/null || true)
+      if timeout 5 test -f /sys/class/net/"$1"/operstate; then
+        s=$(timeout 5 cat /sys/class/net/"$1"/operstate 2>/dev/null || true)
         [[ "$s" == "up" ]] && exit 0
       fi
       exit 1
@@ -228,7 +310,7 @@ start_ns_server() {
   local log_file="/tmp/iperf3_server_${port}.log"
 
   local existing_line
-  existing_line="$(as_root ip netns exec "$ns" ss -lntpH "sport = :$port" 2>/dev/null | head -n1 || true)"
+  existing_line="$(as_root_limit 5 ip netns exec "$ns" ss -lntpH "sport = :$port" 2>/dev/null | head -n1 || true)"
   if [[ -n "$existing_line" ]]; then
     local existing_pid
     existing_pid="$(echo "$existing_line" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | head -n1)"
@@ -237,7 +319,7 @@ start_ns_server() {
   fi
 
   local server_pid
-  server_pid="$(as_root ip netns exec "$ns" bash -lc 'nohup iperf3 -s -B "$1" -p "$2" >"$3" 2>&1 & echo $!' _ "$server_ip" "$port" "$log_file")"
+  server_pid="$(as_root_limit 10 ip netns exec "$ns" bash -lc 'nohup iperf3 -s -B "$1" -p "$2" >"$3" 2>&1 & echo $!' _ "$server_ip" "$port" "$log_file")"
   [[ "$server_pid" =~ ^[0-9]+$ ]] || return 1
   echo "SERVER_PID=$server_pid LOG=$log_file EXISTING=0"
 }
@@ -252,7 +334,7 @@ stop_pid() {
 ns_listen_check() {
   local ns="$1"
   local port="$2"
-  as_root ip netns exec "$ns" ss -lntH "sport = :$port" | grep -q ":$port"
+  as_root_limit 5 ip netns exec "$ns" ss -lntH "sport = :$port" | grep -q ":$port"
 }
 
 wait_ns_listen() {
@@ -339,16 +421,16 @@ main() {
   }
   trap cleanup EXIT
 
-  if ip link show dev "$local_ifname_root" >/dev/null 2>&1; then
+  if limit 5 ip link show dev "$local_ifname_root" >/dev/null 2>&1; then
     move_if_to_ns "$local_ifname_root" "$ns1"
   else
-    as_root ip netns exec "$ns1" ip link show dev "$local_ifname_root" >/dev/null 2>&1 || die "网口不在 root 或 $ns1: $local_ifname_root"
+    as_root_limit 5 ip netns exec "$ns1" ip link show dev "$local_ifname_root" >/dev/null 2>&1 || die "网口不在 root 或 $ns1: $local_ifname_root"
   fi
 
-  if ip link show dev "$peer_ifname_root" >/dev/null 2>&1; then
+  if limit 5 ip link show dev "$peer_ifname_root" >/dev/null 2>&1; then
     move_if_to_ns "$peer_ifname_root" "$ns2"
   else
-    as_root ip netns exec "$ns2" ip link show dev "$peer_ifname_root" >/dev/null 2>&1 || die "网口不在 root 或 $ns2: $peer_ifname_root"
+    as_root_limit 5 ip netns exec "$ns2" ip link show dev "$peer_ifname_root" >/dev/null 2>&1 || die "网口不在 root 或 $ns2: $peer_ifname_root"
   fi
 
   local local_ip="${base_ip}.1"
@@ -363,11 +445,11 @@ main() {
   sleep 5
 
   if ! ns_wait_carrier_up "$ns1" "$local_ifname_root" 10; then
-    as_root ip netns exec "$ns1" ip -d link show dev "$local_ifname_root" >/dev/null 2>&1 || true
+    as_root_limit 5 ip netns exec "$ns1" ip -d link show dev "$local_ifname_root" >/dev/null 2>&1 || true
     die "网口 link 状态未就绪(等待10s超时): ns=$ns1 if=$local_ifname_root"
   fi
   if ! ns_wait_carrier_up "$ns2" "$peer_ifname_root" 10; then
-    as_root ip netns exec "$ns2" ip -d link show dev "$peer_ifname_root" >/dev/null 2>&1 || true
+    as_root_limit 5 ip netns exec "$ns2" ip -d link show dev "$peer_ifname_root" >/dev/null 2>&1 || true
     die "网口 link 状态未就绪(等待10s超时): ns=$ns2 if=$peer_ifname_root"
   fi
 
@@ -376,8 +458,8 @@ main() {
   server_pid="$(echo "$peer_info" | sed -n 's/.*SERVER_PID=\([0-9]\+\).*/\1/p' | head -n1)"
   server_existing="$(echo "$peer_info" | sed -n 's/.*EXISTING=\([01]\).*/\1/p' | head -n1)"
   if ! wait_ns_listen "$ns2" "$port" 30; then
-    as_root ip netns exec "$ns2" ss -lntp || true
-    as_root ip netns exec "$ns2" bash -lc "tail -n 80 /tmp/iperf3_server_${port}.log 2>/dev/null || true" >&2 || true
+    as_root_limit 5 ip netns exec "$ns2" ss -lntp || true
+    as_root_limit 5 ip netns exec "$ns2" bash -lc "tail -n 80 /tmp/iperf3_server_${port}.log 2>/dev/null || true" >&2 || true
     die "iperf3 server 未监听端口: ns=$ns2 ip=$peer_ip port=$port"
   fi
 
@@ -392,7 +474,9 @@ main() {
     if [[ "$reverse" == "1" ]]; then
       args+=( -R )
     fi
-    if as_root ip netns exec "$ns1" iperf3 "${args[@]}"; then
+    # iperf3 -t 到期后仍可能卡在驱动里，外层再留一段收尾时间。
+    local iperf_limit=$((time_s + 20))
+    if as_root_limit "$iperf_limit" ip netns exec "$ns1" iperf3 "${args[@]}"; then
       :
     else
       rc=$?

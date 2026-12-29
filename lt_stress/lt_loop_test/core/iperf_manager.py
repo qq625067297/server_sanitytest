@@ -64,11 +64,24 @@ class IperfManager:
             self._logger.error("%s", self._failed_reason)
             self._stop_event.set()
 
+    def _drop_proc_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        for stream in (proc.stdout, proc.stderr):
+            if stream is None:
+                continue
+            try:
+                stream.close()
+            except Exception:
+                pass
+
     def _stop_locked(self) -> None:
         if self._proc is None:
             return
         if self._proc.poll() is not None:
-            self._proc = None
+            self._drop_proc_locked()
             return
         self._stopping = True
         try:
@@ -85,7 +98,11 @@ class IperfManager:
                 os.killpg(self._proc.pid, signal.SIGKILL)
             except Exception:
                 pass
-        self._proc = None
+            try:
+                self._proc.wait(timeout=2)
+            except Exception:
+                pass
+        self._drop_proc_locked()
         self._stopping = False
 
     def _monitor_loop(self) -> None:
@@ -104,13 +121,21 @@ class IperfManager:
                         self._logger.info("IPERF %s", s)
         except Exception as e:
             self._logger.error("iperf 输出读取失败: %s", e)
-        rc = proc.wait()
+        # stdout 关掉不等于进程已退出。继续等到退出，避免漏掉后面的打流失败。
+        rc = None
+        while rc is None:
+            if self._stopping or self._stop_event.is_set():
+                return
+            rc = proc.poll()
+            if rc is None:
+                time.sleep(0.2)
         with self._lock:
             if self._stopping:
                 return
             if self._stop_event.is_set():
                 return
-            if rc != 0 and self._failed_reason is None and self._refcount > 0:
+            # 脚本正常只会被外部停掉。还在打流时自己退出，包括 rc=0，都算失败。
+            if self._failed_reason is None and self._refcount > 0:
                 self._failed_reason = f"iperf 打流异常退出: rc={rc}"
                 self._logger.error("%s", self._failed_reason)
                 self._stop_event.set()

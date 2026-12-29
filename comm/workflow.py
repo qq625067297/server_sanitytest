@@ -364,6 +364,15 @@ def _step_status(step_dir, rc):
                     data = _json.load(fh)
                 status = str((data or {}).get("status") or "").strip().upper()
                 if status in ("PASS", "FAIL", "ERROR", "SKIP"):
+                    # SKIP stays SKIP only when the step itself returned 0.
+                    # A later nonzero exit must not keep a PASS/SKIP result.
+                    try:
+                        code = int(rc)
+                    except (TypeError, ValueError):
+                        code = 1
+                    if code != 0 and status in ("PASS", "SKIP"):
+                        from comm.result_contract import normalize_status
+                        return normalize_status(exit_code=code)
                     return status
             except (OSError, ValueError, TypeError):
                 pass

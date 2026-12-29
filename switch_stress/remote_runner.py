@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Shared sshpass/scp plumbing (comm/remote_run.py).
 from comm.remote_run import (
     control_command, pull_tar, stream_command, scp as _scp, ssh_base as _ssh_base,
+    stop_remote_suite, wrap_remote_pidfile,
 )
 
 UPLOAD_NAMES = (
@@ -34,6 +35,7 @@ _COMM_UPLOAD = (
     ("comm/tool_resolve.py", "comm/tool_resolve.py"),
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
     ("comm/probe.py", "comm/probe.py"),
+    ("comm/proc_timeout.py", "comm/proc_timeout.py"),
 )
 
 
@@ -158,6 +160,8 @@ def load_result(result_path):
                         fails.append("FAIL  %s  %s" % (parts[0], parts[3] if len(parts) > 3 else ""))
         except OSError:
             pass
+    if fails:
+        passed = False
     return passed, fails or lines[1:8]
 
 
@@ -264,6 +268,9 @@ def run_remote(
         shlex.quote(remote_dir),
         " ".join(shlex.quote(a) for a in argv),
     )
+    pid_root = (remote_log_dir or remote_dir).rstrip("/")
+    pidfile = "%s/suite.pid" % pid_root
+    remote_cmd = wrap_remote_pidfile(remote_cmd, pidfile)
     if logger:
         logger.info("switch_stress remote: %s", remote_cmd)
     pending = [""]
@@ -284,8 +291,18 @@ def run_remote(
         if pending[0] and logger:
             logger.info("%s", pending[0])
     except subprocess.TimeoutExpired:
+        stopped = stop_remote_suite(ssh, pidfile, logger, label="停止超时 switch 负载")
         if logger:
-            logger.error("switch_stress remote timeout after %ss", run_timeout)
+            if stopped:
+                logger.error(
+                    "switch_stress remote timeout after %ss; stopped this-run DUT load",
+                    run_timeout,
+                )
+            else:
+                logger.error(
+                    "switch_stress remote timeout after %ss; DUT load state unconfirmed",
+                    run_timeout,
+                )
         rc = 124
 
     pulled = None

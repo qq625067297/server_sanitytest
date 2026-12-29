@@ -7,10 +7,60 @@ import re
 import sys
 import os
 import argparse
+def _install_pyserial():
+    """DUT 单文件运行时也能装 pyserial：先探外网，再用清华源，失败则 apt。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (here, os.path.dirname(here)):
+        if path and path not in sys.path:
+            sys.path.insert(0, path)
+    try:
+        from comm.ensure_deps import install_python_package
+    except ImportError:
+        try:
+            from ensure_deps import install_python_package
+        except ImportError:
+            install_python_package = None
+    if install_python_package is not None:
+        install_python_package("pyserial", timeout=120)
+        return
+    try:
+        import subprocess
+        ping = subprocess.run(
+            ["ping", "-c", "1", "-W", "2", "www.baidu.com"],
+            timeout=5, check=False,
+        )
+        if int(ping.returncode or 0) != 0:
+            return
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install",
+                "-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "pyserial",
+            ],
+            timeout=120,
+            check=False,
+        )
+    except Exception:
+        pass
+    try:
+        import serial as _serial  # noqa: F401
+        return
+    except ImportError:
+        pass
+    try:
+        import subprocess
+        subprocess.run(
+            ["apt-get", "install", "-y", "python3-serial"],
+            timeout=120, check=False,
+        )
+    except Exception:
+        pass
+
+
 try:
     import serial
 except ImportError:
-    os.system("pip install pyserial")
+    # pip 卡住时不能一直等。装不上就在下面 import 失败。
+    _install_pyserial()
     import serial
 
 

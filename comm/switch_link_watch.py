@@ -75,14 +75,24 @@ def load_baseline_links(std_path: str) -> List[Dict[str, Any]]:
     return out
 
 
+def sample_timeout_s(bdf_count: int) -> int:
+    """SSH budget for one sample. Each BDF may spend 5s on presence, width, and speed."""
+    count = max(1, int(bdf_count or 1))
+    return max(30, 10 + 15 * count)
+
+
 def sample_command(bdfs: List[str]) -> str:
     listed = " ".join(bdfs)
     return (
         "for bdf in %s; do "
         "base=/sys/bus/pci/devices/$bdf; "
-        "if [ ! -d \"$base\" ]; then echo \"$bdf MISSING -\"; continue; fi; "
-        "w=$(cat \"$base/current_link_width\" 2>/dev/null || echo -); "
-        "s=$(cat \"$base/current_link_speed\" 2>/dev/null || echo -); "
+        "timeout 5 test -d \"$base\"; td=$?; "
+        "if [ \"$td\" -eq 124 ]; then exit 124; fi; "
+        "if [ \"$td\" -ne 0 ]; then echo \"$bdf MISSING -\"; continue; fi; "
+        "w=$(timeout 5 cat \"$base/current_link_width\" 2>/dev/null) || { "
+        "[ $? -eq 124 ] && exit 124; w=-; }; "
+        "s=$(timeout 5 cat \"$base/current_link_speed\" 2>/dev/null) || { "
+        "[ $? -eq 124 ] && exit 124; s=-; }; "
         "echo \"$bdf $w $s\"; "
         "done"
     ) % listed
@@ -227,6 +237,8 @@ class LinkWatch:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._seen = set()
+        self.samples_ok = 0
+        self.sample_errors = 0
 
     def start(self):
         if not self.baseline:
@@ -237,14 +249,26 @@ class LinkWatch:
     def stop(self) -> List[Dict[str, Any]]:
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=self.interval_s + 20)
-        return list(self.faults)
+            self._thread.join(timeout=sample_timeout_s(len(self.baseline)) + 5)
+        faults = list(self.faults)
+        # 采样一直失败时不能当成链路一直正常。短步骤还没来得及采到样则不算。
+        if self.baseline and self.samples_ok == 0 and self.sample_errors:
+            faults.append({
+                "bdf": "",
+                "type": "",
+                "switchid": None,
+                "parent": "",
+                "issue": "sample",
+                "detail": "link watch produced no successful sample",
+            })
+        return faults
 
     def _loop(self):
         while not self._stop.is_set():
             try:
                 self._sample_once()
             except Exception as exc:
+                self.sample_errors += 1
                 if self.logger:
                     self.logger.warning("[switch-watch] sample failed: %s", exc)
             self._stop.wait(self.interval_s)
@@ -255,12 +279,14 @@ class LinkWatch:
         bdfs = [rec["bdf"] for rec in self.baseline]
         rc, out, err = remote_capture_output(
             self.logger, self.host, self.username, self.password,
-            sample_command(bdfs), timeout=30,
+            sample_command(bdfs), timeout=sample_timeout_s(len(bdfs)),
         )
         if rc != 0:
+            self.sample_errors += 1
             if self.logger:
                 self.logger.warning("[switch-watch] sample rc=%s err=%s", rc, err)
             return
+        self.samples_ok += 1
         faults = compare_links(
             self.baseline, parse_sample(out), self.speed_ignore_bdfs,
         )

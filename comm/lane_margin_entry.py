@@ -11,6 +11,28 @@ from comm.entry_support import (
 from comm.logger import get_log_dir, resolve_run_log_dirs, run_stamp, setup_logger
 
 
+def apply_lane_margin_summary(rc, summary):
+    """Fail a zero exit when this-run evidence is missing or not a pass.
+
+    ``SKIP`` stays a pass only when the DUT itself returned 0: no UP port was
+    eligible. A missing summary, or any port that is not ``PASS``, fails.
+    """
+    summary = summary or {}
+    overview = (
+        (summary.get("overview") or {}).get("result")
+        or summary.get("result")
+        or ""
+    )
+    if int(rc or 0) == 0 and str(overview or "").upper() not in ("PASS", "SKIP"):
+        rc = 1
+    for port in summary.get("ports") or []:
+        if isinstance(port, dict) and str(port.get("result") or "").upper() != "PASS":
+            if int(rc or 0) == 0:
+                rc = 1
+            break
+    return int(rc or 0), overview
+
+
 def register(cli):
     @cli.command("lane_margin_main")
     @lane_margin_cli()
@@ -208,13 +230,7 @@ def register(cli):
             _swinfo_done = True
             if _post and rc == 0:
                 rc = _post
-            if str(overview or "").upper() == "FAIL" and rc == 0:
-                rc = 1
-            for port in summary.get("ports") or []:
-                if isinstance(port, dict) and str(port.get("result") or "").upper() not in ("", "PASS"):
-                    if rc == 0:
-                        rc = 1
-                    break
+            rc, overview = apply_lane_margin_summary(rc, summary)
             passed = rc == 0
             fail_lines = []
             for port in summary.get("ports") or []:

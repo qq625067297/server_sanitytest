@@ -10,11 +10,21 @@ from comm.switch_link_watch import (
     gpu_speed_ignore_bdfs,
     load_baseline_links,
     parse_sample,
+    sample_command,
+    sample_timeout_s,
 )
 from comm.workflow import extract_workflow, merge_step_flat, normalize_workflow_steps
 
 
 class SwitchLinkWatchTest(unittest.TestCase):
+    def test_sample_timeout_is_not_reported_as_missing_width(self):
+        cmd = sample_command(["0000:82:00.0"])
+        self.assertIn("timeout 5 cat", cmd)
+        self.assertIn("exit 124", cmd)
+        self.assertGreaterEqual(sample_timeout_s(4), 10 + 15 * 4)
+        parsed = parse_sample("0000:82:00.0 - -\n")
+        self.assertIsNone(parsed["0000:82:00.0"]["width"])
+
     def test_width_drop_and_lost_are_faults(self):
         baseline = [
             {
@@ -118,6 +128,19 @@ class SwitchLinkWatchTest(unittest.TestCase):
         self.assertIn("sw-2", lines[0])
         self.assertIn("port 4", lines[0])
         self.assertIn("0000:82:00.0", lines[0])
+
+    def test_failed_samples_are_not_a_clean_watch(self):
+        from comm.switch_link_watch import LinkWatch
+
+        watch = LinkWatch(
+            None, "192.0.2.10", "root", "x",
+            [{"bdf": "0000:81:00.0", "type": "USP", "width": 16, "speed": 32.0}],
+        )
+        watch.sample_errors = 2
+        faults = watch.stop()
+        self.assertTrue(any(item.get("issue") == "sample" for item in faults))
+        watch.samples_ok = 1
+        self.assertFalse(any(item.get("issue") == "sample" for item in watch.stop()))
 
     def test_baseline_skips_root_port(self):
         path = os.path.join(os.path.dirname(__file__), "_std_watch.json")

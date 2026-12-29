@@ -7,7 +7,17 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from comm.cpu_governor import boost, restore
-from comm.ensure_deps import ensure_packages, ensure_controller_deps, ensure_bins
+from unittest import mock
+
+from comm.ensure_deps import (
+    PIP_INDEX_URL,
+    ensure_packages,
+    ensure_controller_deps,
+    ensure_bins,
+    install_python_package,
+    pip_install_argv,
+    reset_outbound_cache,
+)
 from comm.remote_deploy import rewrite_crosslink_argv
 
 
@@ -51,6 +61,38 @@ class EnsureDepsTest(unittest.TestCase):
 
     def test_ensure_bins_ping_ok(self):
         self.assertEqual(ensure_bins(required=["ping"], optional=(), log=None), [])
+
+    def test_pip_uses_tuna_index(self):
+        argv = pip_install_argv("paramiko")
+        self.assertIn("-i", argv)
+        self.assertIn(PIP_INDEX_URL, argv)
+        self.assertEqual(PIP_INDEX_URL, "https://pypi.tuna.tsinghua.edu.cn/simple")
+
+    def test_offline_skips_pip_and_apt(self):
+        reset_outbound_cache()
+        with mock.patch("comm.ensure_deps.outbound_network_ok", return_value=False):
+            with mock.patch("comm.ensure_deps._run_install") as run_install:
+                with mock.patch("comm.ensure_deps._apt_install") as apt_install:
+                    ok, err = install_python_package("paramiko")
+        self.assertFalse(ok)
+        self.assertIn("www.baidu.com", err)
+        run_install.assert_not_called()
+        apt_install.assert_not_called()
+
+    def test_pip_failure_falls_back_to_apt(self):
+        reset_outbound_cache()
+        with mock.patch("comm.ensure_deps.outbound_network_ok", return_value=True):
+            with mock.patch(
+                "comm.ensure_deps._run_install",
+                return_value=(False, "error: externally-managed-environment"),
+            ):
+                with mock.patch(
+                    "comm.ensure_deps._apt_install", return_value=(True, ""),
+                ) as apt_install:
+                    ok, err = install_python_package("paramiko")
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+        apt_install.assert_called_once()
 
 
 class CpuGovernorTest(unittest.TestCase):

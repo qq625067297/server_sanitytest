@@ -189,7 +189,10 @@ def _ensure_pyserial():
         _pyserial = _s
         return _pyserial
     except ImportError as e:
-        raise RuntimeError("未安装 pyserial（pip install pyserial）") from e
+        raise RuntimeError(
+            "未安装 pyserial（pip install -i https://pypi.tuna.tsinghua.edu.cn/simple pyserial"
+            " 或 apt-get install -y python3-serial）"
+        ) from e
 
 
 def list_uart_candidates(extra: Optional[List[str]] = None) -> List[str]:

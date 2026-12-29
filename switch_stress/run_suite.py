@@ -249,6 +249,19 @@ def live_line(text, quiet, show_sample=True, hop="", emit=None):
     say("NCCL %s  %.2f GB/s" % (human_bytes(size), busbw))
 
 
+def _kill_timed_out(proc):
+    """Kill the timed-out command and any tool it started."""
+    try:
+        from comm.proc_timeout import kill_process_tree
+        kill_process_tree(proc.pid)
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
 def execute(ctx, cmd, timeout, env=None, quiet=False):
     ctx.write("$ " + " ".join(cmd))
     show_sample = "--mode" not in cmd or "matrix" not in cmd
@@ -313,7 +326,7 @@ def execute(ctx, cmd, timeout, env=None, quiet=False):
             live_line(line, False, show_sample, hop, emit)
     text = "".join(chunks)
     if timed_out:
-        proc.kill()
+        _kill_timed_out(proc)
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -331,7 +344,7 @@ def execute(ctx, cmd, timeout, env=None, quiet=False):
     try:
         code = proc.wait(timeout=remain)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_timed_out(proc)
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -480,7 +493,7 @@ def load_and_sample_links(ctx, mode, gpus, seconds):
     try:
         proc.wait(timeout=seconds + 90)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_timed_out(proc)
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -1103,7 +1116,7 @@ def case_pp(ctx):
         try:
             proc.wait(timeout=240)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            _kill_timed_out(proc)
             try:
                 proc.wait(timeout=5)
             except Exception:
@@ -1121,7 +1134,7 @@ def case_pp(ctx):
         bus.append(rec["busbw"])
     for proc, _item in zip(procs, logs):
         if proc.poll() is None:
-            proc.kill()
+            _kill_timed_out(proc)
     if failed or not bus:
         return fail(failed or "没有 Send/Recv 结果")
     gap = min(bus) / max(bus) if max(bus) > 0 else 0
@@ -1157,7 +1170,7 @@ def case_mix(ctx):
     try:
         proc.wait(timeout=sec + 30)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_timed_out(proc)
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -2029,6 +2042,9 @@ def main(argv):
         fh.write(ctx.logdir + "\n")
     setup_run_logger(ctx.logdir)
     selected = select_cases(args)
+    if not selected:
+        sys.stderr.write("没有选中任何用例，不能判定通过。\n")
+        return 2
     root = logging.getLogger(LOG_NAME)
     root.info(START_BANNER)
     root.info("switch stress test start")

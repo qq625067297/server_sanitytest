@@ -400,6 +400,8 @@ def run_job_for_duration(
             rc = proc.poll()
             if rc is None:
                 rc = -1
+                result.ok = False
+                result.error = "process still alive after kill"
             result.last_rc = int(rc)
             lf.write(f"--- launch#{result.launches} exit rc={rc}\n")
             lf.flush()
@@ -472,6 +474,35 @@ def run_jobs_parallel(
         t = threading.Thread(target=_worker, args=(i, job), daemon=True, name=f"job-{job.name}")
         threads.append(t)
         t.start()
+    # 单个 job 自己有窗口。线程若卡在收尾，不能让整轮一直等下去。
+    budget = 90.0
+    for job in jobs:
+        try:
+            dur = float(job.duration_s)
+        except (TypeError, ValueError):
+            dur = 0.0
+        if remaining_total_s is not None:
+            try:
+                dur = min(dur, float(remaining_total_s))
+            except (TypeError, ValueError):
+                pass
+        budget = max(budget, dur + 90.0)
+    deadline = time.time() + budget
+    stuck = []
     for t in threads:
-        t.join()
+        t.join(timeout=max(0.1, deadline - time.time()))
+        if t.is_alive():
+            stuck.append(t.name)
+            logger.error("JOB thread %s still running after %.0fs", t.name, budget)
+    if stuck:
+        stop_event.set()
+        for idx, job in enumerate(jobs):
+            if results[idx] is None:
+                results[idx] = JobResult(
+                    name=job.name,
+                    cmd=job.cmd,
+                    duration_s=float(job.duration_s or 0),
+                    ok=False,
+                    error="job thread did not finish",
+                )
     return [r for r in results if r is not None]

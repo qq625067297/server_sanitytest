@@ -71,22 +71,29 @@ def register(cli):
                     logger, host, username, password, remote_dir, argv, pull_to,
                     run_timeout=run_timeout, switchinfo=std,
                 )
-            summary_path = os.path.join(pull_to, "summary.json")
-            if not os.path.isfile(summary_path):
-                # remote pull keeps the archive layout; search this run only
-                for root, _dirs, files in os.walk(pull_to):
-                    if "summary.json" in files:
-                        summary_path = os.path.join(root, "summary.json")
-                        break
+            from comm.remote_run import find_this_run_summary
+
+            # 只认当次目录，禁止按 walk 碰到的第一份 summary 判定。
+            summary_path = find_this_run_summary([pull_to]) or os.path.join(pull_to, "summary.json")
             summary = {}
             if os.path.isfile(summary_path):
                 with open(summary_path, "r", encoding="utf-8") as fh:
                     summary = json.load(fh)
-            skipped = bool(summary.get("skipped"))
+            # 无盘跳过必须同时带 pass=true；只有 skipped 不能当成跳过成功。
+            skipped = bool(summary.get("skipped")) and summary.get("pass") is True
+            if summary.get("skipped") and not skipped and rc == 0:
+                rc = 1
             if not summary and rc == 0:
                 rc = 1
             if summary and not skipped and summary.get("pass") is not True and rc == 0:
                 rc = 1
+            if summary and not skipped and any(
+                str(case.get("status") or "").upper() in ("FAIL", "FAILED", "ERROR")
+                for case in (summary.get("cases") or [])
+                if isinstance(case, dict)
+            ):
+                if rc == 0:
+                    rc = 1
             cases = []
             for case in summary.get("cases") or []:
                 cases.append({

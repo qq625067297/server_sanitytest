@@ -217,6 +217,17 @@ class RebootCrosslinkPathTest(unittest.TestCase):
         self.assertEqual(got, "0 20 0 1 4 0")
         put.assert_not_called()
 
+    def test_zero_count_is_not_a_pass(self):
+        from stress.reboottest.runner import run_iterations
+
+        called = []
+        summary = run_iterations(
+            _Log(), "192.168.10.220", "root", "1", 0, "continue", "warm",
+            lambda i: called.append(i),
+        )
+        self.assertEqual(called, [])
+        self.assertGreaterEqual(int(summary.get("failures") or 0), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

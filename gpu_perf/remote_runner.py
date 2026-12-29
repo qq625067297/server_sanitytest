@@ -22,6 +22,8 @@ from comm.remote_run import (
     run_stamp as _run_stamp,
     scp as _scp,
     ssh_base as _ssh_base,
+    stop_remote_suite,
+    wrap_remote_pidfile,
 )
 
 UPLOAD_NAMES = (
@@ -45,6 +47,7 @@ _COMM_UPLOAD = (
     ("comm/cpu_governor.py", "comm/cpu_governor.py"),
     ("comm/probe.py", "comm/probe.py"),
     ("comm/tool_resolve.py", "comm/tool_resolve.py"),
+    ("comm/proc_timeout.py", "comm/proc_timeout.py"),
 )
 
 
@@ -123,7 +126,11 @@ def load_fail_lines(summary_path, limit=30):
         extra = len(fails) - int(limit)
         fails = fails[: int(limit)] + ["… and %s more FAIL items" % extra]
     passed = data.get("pass")
-    if passed is None:
+    if fails:
+        passed = False
+    elif passed is None:
+        if "pass" not in data and not checks:
+            return None, []
         passed = not bool(fails)
     return bool(passed), fails
 
@@ -236,6 +243,8 @@ def run_remote(
         shlex.quote(remote_dir),
         " ".join(shlex.quote(a) for a in argv),
     )
+    pidfile = "%s/suite.pid" % remote_log_root
+    remote_cmd = wrap_remote_pidfile(remote_cmd, pidfile)
     if logger:
         logger.info("gpu_perf remote_log_root=%s", remote_log_root)
         logger.info("gpu_perf remote: %s", remote_cmd)
@@ -246,8 +255,12 @@ def run_remote(
         )
         rc = int(p.returncode)
     except subprocess.TimeoutExpired:
+        stopped = stop_remote_suite(ssh, pidfile, logger, label="停止超时 GPU 负载")
         if logger:
-            logger.error("gpu_perf remote timed out")
+            if stopped:
+                logger.error("gpu_perf remote timed out; stopped this-run DUT load")
+            else:
+                logger.error("gpu_perf remote timed out; DUT load state unconfirmed")
         rc = 124
 
     pulled = None

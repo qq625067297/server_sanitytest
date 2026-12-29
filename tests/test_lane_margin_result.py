@@ -63,6 +63,38 @@ class LaneMarginResultTest(unittest.TestCase):
         self.assertEqual(saved["cases"], [])
         self.assertEqual(saved["metrics"], {})
 
+    def test_controller_timeout_keeps_completed_skip(self):
+        source = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "comm", "lane_margin_test.py",
+        )
+        with open(source, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('if result in ("PASS", "SKIP"):', text)
+
+    def test_missing_summary_or_non_pass_port_fails_zero_rc(self):
+        from comm.lane_margin_entry import apply_lane_margin_summary
+
+        rc, overview = apply_lane_margin_summary(0, {})
+        self.assertEqual(rc, 1)
+        self.assertEqual(overview, "")
+        rc, overview = apply_lane_margin_summary(0, {
+            "overview": {"result": "PASS"},
+            "ports": [{"result": "PASS"}, {"result": ""}],
+        })
+        self.assertEqual(rc, 1)
+        rc, overview = apply_lane_margin_summary(0, {
+            "overview": {"result": "SKIP"},
+            "ports": [],
+        })
+        self.assertEqual(rc, 0)
+        self.assertEqual(overview, "SKIP")
+        rc, _overview = apply_lane_margin_summary(0, {
+            "overview": {"result": "PASS"},
+            "ports": [{"result": "PASS"}],
+        })
+        self.assertEqual(rc, 0)
+
     def test_raw_only_run_rebuilds_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = os.path.join(tmp, "raw")

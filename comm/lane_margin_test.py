@@ -666,7 +666,27 @@ def unlock_uarts(logger: logging.Logger, password: str = "sudo@2025") -> None:
     try:
         import serial  # type: ignore
     except ImportError:
-        run_shell("pip install pyserial >/dev/null 2>&1", timeout=60)
+        try:
+            from comm.ensure_deps import install_python_package
+        except ImportError:
+            try:
+                from ensure_deps import install_python_package
+            except ImportError:
+                install_python_package = None
+        if install_python_package is not None:
+            install_python_package("pyserial", timeout=60)
+        else:
+            # 断网时不要去 pip。有外网才用清华源，失败再 apt。
+            ping_rc, _out, _err = run_shell("ping -c 1 -W 2 www.baidu.com >/dev/null 2>&1", timeout=5)
+            if ping_rc == 0:
+                run_shell(
+                    "pip install -i https://pypi.tuna.tsinghua.edu.cn/simple pyserial >/dev/null 2>&1",
+                    timeout=60,
+                )
+                try:
+                    import serial as _serial  # type: ignore  # noqa: F401
+                except ImportError:
+                    run_shell("apt-get install -y python3-serial >/dev/null 2>&1", timeout=60)
         import serial  # type: ignore
 
     import glob as _glob
@@ -1726,6 +1746,7 @@ def _pull_remote_dir(
         "scp", "-O", "-r",
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
+        *_SSH_ALIVE,
         "%s@%s:%s" % (args.user, args.host, remote_dir),
         staging_parent + "/",
     ]
@@ -1782,7 +1803,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         timeout=60,
     )
     for name in (
-        "serial_check.py", "resolve_uart_map.py", "serial_open.py", "uart_map_snapshot.py",
+        "serial_check.py", "resolve_uart_map.py", "ensure_deps.py", "serial_open.py", "uart_map_snapshot.py",
         "port_bdf_snapshot.py",
         "lane_margin_test.py",
         "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",
@@ -1887,7 +1908,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         result = str(
             (summary.get("overview") or {}).get("result") or summary.get("result") or ""
         )
-        if result == "PASS":
+        if result in ("PASS", "SKIP"):
             rc = 0
         elif result == "FAIL":
             rc = 1
@@ -1896,6 +1917,9 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
                 "controller wait ended before DUT summary; verdict taken from summary.json: %s",
                 result,
             )
+    if rc == 0 and not os.path.isfile(summary_path):
+        logger.error("lane margin finished without this-run summary.json")
+        rc = 1
     logger.info("done  rc=%s  dir=%s", rc, run_dir)
     return rc
 

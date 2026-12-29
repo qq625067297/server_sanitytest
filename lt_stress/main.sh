@@ -115,7 +115,7 @@ run_step() {
 
     local use_setsid_w=0
     if command -v setsid >/dev/null 2>&1; then
-        if setsid --help 2>&1 2>/dev/null | grep -q -- "-w" 2>/dev/null; then
+        if timeout 5 setsid --help 2>&1 2>/dev/null | grep -q -- "-w" 2>/dev/null; then
             use_setsid_w=1
         fi
     fi

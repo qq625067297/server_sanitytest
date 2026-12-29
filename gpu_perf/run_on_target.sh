@@ -13,11 +13,11 @@ shift
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PASS="${TARGET_PASS:-1}"
-SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=15)
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 REMOTE="/home/gpu_perf"
 
-sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" "mkdir -p ${REMOTE}" || exit 1
-sshpass -p "$PASS" scp "${SSH_OPTS[@]}" \
+timeout 60 sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" "mkdir -p ${REMOTE}" || exit 1
+timeout "${GPU_PERF_UPLOAD_TIMEOUT_SEC:-600}" sshpass -p "$PASS" scp "${SSH_OPTS[@]}" \
   "$ROOT/run_gpu_perf.py" \
   "$ROOT/perf_parse.py" \
   "$ROOT/tool_discovery.py" \
@@ -34,5 +34,15 @@ if [[ $# -gt 0 ]]; then
   quoted=$(printf '%q ' "$@")
 fi
 
-sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" \
-  "cd ${REMOTE} && chmod +x run_gpu_perf.sh && GPU_PERF_LOG_DIR=${REMOTE}/logs python3 -u run_gpu_perf.py ${quoted}"
+PIDFILE="${REMOTE}/logs/suite.pid"
+set +e
+timeout "${GPU_PERF_TIMEOUT_SEC:-14400}" sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" \
+  "mkdir -p ${REMOTE}/logs && rm -f ${PIDFILE} && setsid bash -lc 'cd ${REMOTE} && chmod +x run_gpu_perf.sh && GPU_PERF_LOG_DIR=${REMOTE}/logs python3 -u run_gpu_perf.py ${quoted}' & echo \$! > ${PIDFILE}; wait \$!"
+rc=$?
+set -e
+if [[ "$rc" -eq 124 ]]; then
+  timeout 30 sshpass -p "$PASS" ssh "${SSH_OPTS[@]}" "root@${TARGET}" \
+    "pid=\$(cat ${PIDFILE} 2>/dev/null || true); if [ -n \"\$pid\" ]; then kill -TERM -\"\$pid\" 2>/dev/null || kill -TERM \"\$pid\" 2>/dev/null || true; sleep 2; kill -KILL -\"\$pid\" 2>/dev/null || kill -KILL \"\$pid\" 2>/dev/null || true; fi" \
+    >/dev/null 2>&1 || true
+fi
+exit "$rc"

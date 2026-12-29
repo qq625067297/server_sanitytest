@@ -515,6 +515,25 @@ def main() -> int:
             if cfg.duration_s > 0 and (time.time() - start) >= cfg.duration_s:
                 root_logger.info("达到 duration=%ss，准备退出", cfg.duration_s)
                 break
+            # scenario 会把全局 duration 改成 0，结束靠压测线程自己 set stop。
+            # 线程若异常退出且没 set，监控循环不能一直转下去。
+            if (
+                stress_thread is not None
+                and not stress_thread.is_alive()
+                and not stop_event.is_set()
+            ):
+                root_logger.error("压测线程已退出但未发出停止信号")
+                exit_code = 1
+                break
+            # script 模式没有压测线程。脚本提前退出时不能继续跑到 duration 再判 PASS。
+            if (
+                press_proc is not None
+                and press_proc.poll() is not None
+                and not stop_event.is_set()
+            ):
+                root_logger.error("压测脚本已退出: rc=%s", press_proc.returncode)
+                exit_code = 1
+                break
 
             _nvidia_smi_sample(monitor_logger)
             current = _nvidia_smi_gpus(monitor_logger)

@@ -85,7 +85,7 @@ def _carrier_up(bdf, host, username, password, local):
 
     cmd = (
         "for n in /sys/bus/pci/devices/%s/net/*; do "
-        "cat \"$n/carrier\" 2>/dev/null; done"
+        "timeout 5 cat \"$n/carrier\" 2>/dev/null; done"
     ) % shlex.quote(bdf)
     proc = subprocess.run(
         ssh_base(host, username, password) + [cmd],

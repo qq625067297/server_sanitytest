@@ -37,6 +37,8 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     text = kwargs.pop("text", None)
     if text:
         kwargs.setdefault("universal_newlines", True)
+    # 未显式给超时时也要返回，避免探测命令死等。
+    kwargs.setdefault("timeout", 30)
     return subprocess.run(cmd, **kwargs)
 
 

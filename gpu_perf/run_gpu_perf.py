@@ -127,7 +127,16 @@ def run_cmd(cmd, timeout, env=None, cwd=None, log=None, logger=None):
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        # stdbuf 是直接子进程；只杀它会留下真正的压测/带宽工具。
+        try:
+            from comm.proc_timeout import kill_process_tree
+            kill_process_tree(proc.pid)
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -468,6 +477,8 @@ class Runner(object):
         if code != 0:
             raise SystemExit("nvidia-smi -L 失败")
         self.gpus = parse_gpus(out)
+        if not self.gpus:
+            raise SystemExit("nvidia-smi 没有列出 GPU")
         code, topo = self.sh(["nvidia-smi", "topo", "-m"], 30)
         groups = parse_topo(topo) if code == 0 else None
         groups = apply_group_override(groups or [])
@@ -1471,6 +1482,9 @@ class Runner(object):
                     self.check(gap <= self.args.repeat_pct, "%s %s 三次偏差 %.2f%%（门限 %.0f%%）" % (title, name, gap, self.args.repeat_pct))
         self.compare_fabric()
         self.compare_baseline()
+        # 场景因 GPU 不足全部跳过时，不能在没有任何判定项的情况下写成通过。
+        if not self.checks:
+            self.check(False, "没有可判定的 GPU 测试项")
 
     def judge_pcie_path(self, key, title):
         if self.vendor == "enflame" or getattr(self.args, "skip_pcie_path", False):

@@ -7,7 +7,10 @@ import shlex
 import subprocess
 
 from comm.logger import run_stamp
-from comm.remote_run import pull_tar, scp as _scp, ssh_base as _ssh_base
+from comm.remote_run import (
+    pull_tar, scp as _scp, ssh_base as _ssh_base,
+    stop_remote_suite, wrap_remote_pidfile,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -40,6 +43,8 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
             shlex.quote(remote_dir), remote_argv, shlex.quote(remote_log),
         )
     )
+    pidfile = "%s/suite.pid" % remote_log
+    cmd = wrap_remote_pidfile(cmd, pidfile)
     if logger:
         logger.info("nvme_perf remote: %s", cmd)
     try:
@@ -48,8 +53,12 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
         )
         rc = int(proc.returncode or 0)
     except subprocess.TimeoutExpired:
+        stopped = stop_remote_suite(ssh, pidfile, logger, label="停止超时 NVMe 负载")
         if logger:
-            logger.error("nvme_perf remote timed out")
+            if stopped:
+                logger.error("nvme_perf remote timed out; stopped this-run DUT load")
+            else:
+                logger.error("nvme_perf remote timed out; DUT load state unconfirmed")
         rc = 124
     pulled = None
     if pull_to:

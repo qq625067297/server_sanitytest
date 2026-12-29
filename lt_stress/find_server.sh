@@ -83,24 +83,31 @@ die() { echo "[ERROR] $*" >&2; exit 1; }
 log() { echo "[$(date '+%F %T')] $*"; }
 have_cmd() { command -v "$1" >/dev/null 2>&1; }
 
+SSH_CMD_TIMEOUT_SEC="${SSH_CMD_TIMEOUT_SEC:-120}"
+
 ssh_run() {
   local ip="$1"; shift
-  sshpass -p "${ROOT_PASS}" ssh "${SSH_OPTS[@]}" "${ROOT_USER}@${ip}" -- bash -lc "$*"
+  timeout "${SSH_CMD_TIMEOUT_SEC}" sshpass -p "${ROOT_PASS}" ssh "${SSH_OPTS[@]}" "${ROOT_USER}@${ip}" -- bash -lc "$*"
+}
+
+ssh_run_xfer() {
+  local ip="$1"; shift
+  timeout "${TRANSFER_TIMEOUT_SEC:-3600}" sshpass -p "${ROOT_PASS}" ssh "${SSH_OPTS[@]}" "${ROOT_USER}@${ip}" -- bash -lc "$*"
 }
 
 ssh_probe() {
   local ip="$1"
-  sshpass -p "${ROOT_PASS}" ssh "${SSH_OPTS[@]}" "${ROOT_USER}@${ip}" -- true >/dev/null 2>&1
+  timeout "${CONNECT_TIMEOUT_SEC:-8}" sshpass -p "${ROOT_PASS}" ssh "${SSH_OPTS[@]}" "${ROOT_USER}@${ip}" -- true >/dev/null 2>&1
 }
 
 scp_to() {
   local ip="$1" src="$2" dst="$3"
-  sshpass -p "${ROOT_PASS}" scp "${SSH_OPTS[@]}" -p -q -- "${src}" "${ROOT_USER}@${ip}:${dst}"
+  timeout "${TRANSFER_TIMEOUT_SEC:-600}" sshpass -p "${ROOT_PASS}" scp "${SSH_OPTS[@]}" -p -q -- "${src}" "${ROOT_USER}@${ip}:${dst}"
 }
 
 scp_from() {
   local ip="$1" src="$2" dst="$3"
-  sshpass -p "${ROOT_PASS}" scp "${SSH_OPTS[@]}" -p -q -- "${ROOT_USER}@${ip}:${src}" "${dst}"
+  timeout "${TRANSFER_TIMEOUT_SEC:-600}" sshpass -p "${ROOT_PASS}" scp "${SSH_OPTS[@]}" -p -q -- "${ROOT_USER}@${ip}:${src}" "${dst}"
 }
 
 _retry_sleep() {
@@ -171,7 +178,7 @@ _download_result_fallback() {
   local ip="$1" remote_tar="$2" local_dst="$3"
   log "  [${ip}] 兜底：ssh cat 拉取..."
   set +e
-  ssh_run "${ip}" "cat '${remote_tar}'" > "${local_dst}.piped" 2>/dev/null
+  ssh_run_xfer "${ip}" "cat '${remote_tar}'" > "${local_dst}.piped" 2>/dev/null
   local rc=$?
   set -e
   if (( rc == 0 )) && _verify_tar_sane "${local_dst}.piped"; then
@@ -238,7 +245,7 @@ _pack_and_fetch() {
   local ip="$1" remote_dir="$2" remote_tar="$3" remote_exitcode="$4" remote_log="$5" host_dir="$6" tag="${7:-result}"
 
   set +e
-  ssh_run "${ip}" "cd '${remote_dir}' && tar --ignore-failed-read -czf '${remote_tar}' main.sh main.exitcode run.log lt_loop_test/logs lt_loop_test/pcie_lt_logs mixed_stress/logs 2>/dev/null || tar -czf '${remote_tar}' main.exitcode run.log 2>/dev/null || tar -czf '${remote_tar}' main.exitcode 2>/dev/null || true" \
+  ssh_run_xfer "${ip}" "cd '${remote_dir}' && tar --ignore-failed-read -czf '${remote_tar}' main.sh main.exitcode run.log lt_loop_test/logs lt_loop_test/pcie_lt_logs mixed_stress/logs 2>/dev/null || tar -czf '${remote_tar}' main.exitcode run.log 2>/dev/null || tar -czf '${remote_tar}' main.exitcode 2>/dev/null || true" \
     > "${host_dir}/.remote_pack_info.txt" 2>&1
   set -e
 
@@ -340,7 +347,23 @@ remote_prepare_and_run() {
     set -e
     if [[ "${still}" == "DONE" ]]; then
       log "[${ip}] 远端进程退出，打包并拉取结果..."
-      _pack_and_fetch "${ip}" "${remote_dir}" "${remote_tar}" "${remote_exitcode}" "${remote_log}" "${host_dir}" "result"
+      # 远端退出不等于测试通过。拉取失败或 main.exitcode 非 0 都不能回报成功。
+      if ! _pack_and_fetch "${ip}" "${remote_dir}" "${remote_tar}" "${remote_exitcode}" "${remote_log}" "${host_dir}" "result"; then
+        log "[${ip}] 结果拉取失败"
+        return 1
+      fi
+      local host_rc=""
+      if [[ -f "${host_dir}/main.exitcode" ]]; then
+        host_rc="$(tr -d '\r\n ' < "${host_dir}/main.exitcode" || true)"
+      fi
+      if [[ ! "${host_rc}" =~ ^[0-9]+$ ]]; then
+        _host_fail "${host_dir}" 1 "缺少有效 main.exitcode"
+        return 1
+      fi
+      if (( host_rc != 0 )); then
+        log "[${ip}] 远端测试失败 rc=${host_rc}"
+        return "${host_rc}"
+      fi
       log "[${ip}] 完成"
       return 0
     fi
@@ -351,7 +374,26 @@ remote_prepare_and_run() {
     fi
   done
 
-  log "[${ip}] 等待远端结束超时 (${wait_max}s)，强制打包日志"
+  log "[${ip}] 等待远端结束超时 (${wait_max}s)，停止当次远端负载后打包日志"
+  # 本地等待结束不能把 DUT 上的 main.sh 留着继续跑。
+  set +e
+  ssh_run "${ip}" "
+    pid=\$(cat '${remote_dir}/.pid' 2>/dev/null || true)
+    kill_tree() {
+      local p=\"\$1\" sig=\"\$2\" c
+      [ -n \"\$p\" ] || return 0
+      for c in \$(pgrep -P \"\$p\" 2>/dev/null || true); do
+        kill_tree \"\$c\" \"\$sig\"
+      done
+      kill -\"\$sig\" \"\$p\" 2>/dev/null || true
+    }
+    if [ -n \"\$pid\" ]; then
+      kill_tree \"\$pid\" TERM
+      sleep 2
+      kill_tree \"\$pid\" KILL
+    fi
+  " >/dev/null 2>&1
+  set -e
   _pack_and_fetch "${ip}" "${remote_dir}" "${remote_tar}" "${remote_exitcode}" "${remote_log}" "${host_dir}" "result_timeout" || true
   echo "124" > "${host_dir}/main.exitcode"
   printf '远端测试超时\n' > "${host_dir}/.fail_reason"
@@ -524,6 +566,22 @@ main() {
   log "等待 ${launched} 台机器任务结束..."
   wait || true
   write_summary "${out_root}"
+  local fail=0 host_name host_path host_rc
+  while IFS= read -r host_name; do
+    [[ -n "${host_name}" ]] || continue
+    host_path="${out_root}/${host_name}"
+    host_rc=""
+    if [[ -f "${host_path}/main.exitcode" ]]; then
+      host_rc="$(tr -d '\r\n ' < "${host_path}/main.exitcode" || true)"
+    fi
+    if [[ ! "${host_rc}" =~ ^[0-9]+$ ]] || (( host_rc != 0 )); then
+      fail=1
+    fi
+  done < <(find "${out_root}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+  if (( fail != 0 )); then
+    log "有机器测试失败，结果目录：${out_root}"
+    return 1
+  fi
   log "完成。已启动 ${launched} 台，结果目录：${out_root}"
 }
 

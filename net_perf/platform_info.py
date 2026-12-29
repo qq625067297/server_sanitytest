@@ -109,19 +109,68 @@ def pci_link(bdf):
     return speed, width
 
 
+def _sysfs_child(script, path):
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout or ""
+
+
+def _sysfs_realpath(path):
+    return _sysfs_child(
+        "import os,sys; sys.stdout.write(os.path.realpath(sys.argv[1]))",
+        path,
+    )
+
+
+def _sysfs_exists(path):
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", "import os,sys; sys.exit(0 if os.path.exists(sys.argv[1]) else 1)", str(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _sysfs_names(path):
+    text = _sysfs_child(
+        "import os,sys\n"
+        "for name in os.listdir(sys.argv[1]):\n"
+        "    sys.stdout.write(name + '\\n')\n",
+        path,
+    )
+    return [line for line in text.splitlines() if line]
+
+
 def pci_driver(bdf):
     path = "/sys/bus/pci/devices/" + bdf + "/driver"
-    if not os.path.islink(path):
+    real = _sysfs_realpath(path)
+    if not real or real == path:
         return ""
-    return os.path.basename(os.path.realpath(path))
+    return os.path.basename(real)
 
 
 def netdev_of(bdf):
-    target = os.path.realpath("/sys/bus/pci/devices/" + bdf)
-    for entry in glob.glob("/sys/class/net/*"):
-        device = os.path.join(entry, "device")
-        if os.path.islink(device) and os.path.realpath(device) == target:
-            return os.path.basename(entry)
+    target = _sysfs_realpath("/sys/bus/pci/devices/" + bdf)
+    if not target:
+        return ""
+    for name in _sysfs_names("/sys/class/net"):
+        device = os.path.join("/sys/class/net", name, "device")
+        if _sysfs_realpath(device) == target:
+            return name
     return ""
 
 
@@ -201,7 +250,7 @@ def collect_nics():
         if not matched:
             continue
         bdf = norm_bdf(matched.group(1))
-        if os.path.exists("/sys/bus/pci/devices/" + bdf + "/physfn"):
+        if _sysfs_exists("/sys/bus/pci/devices/" + bdf + "/physfn"):
             continue
         iface = netdev_of(bdf)
         info = ethtool_info(iface)

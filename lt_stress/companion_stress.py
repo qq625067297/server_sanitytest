@@ -186,16 +186,63 @@ def suite_duration(suite, argv) -> int:
     return int(_DEFAULT_DURATION.get(suite, 0))
 
 
+def _sysfs_exists_timed(path, timeout_s=5.0):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import os,sys; sys.exit(0 if os.path.exists(sys.argv[1]) else 1)", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        proc.communicate(timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+        raise TimeoutError("sysfs exists probe timeout: %s" % path)
+    return proc.returncode == 0
+
+
+def _sysfs_isdir_timed(path, timeout_s=5.0):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import os,sys; sys.exit(0 if os.path.isdir(sys.argv[1]) else 1)", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        proc.communicate(timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+        raise TimeoutError("sysfs dir probe timeout: %s" % path)
+    return proc.returncode == 0
+
+
 def _carrier_up(bdf: str) -> bool:
     base = "/sys/bus/pci/devices/%s/net" % bdf
-    if not os.path.isdir(base):
-        return False
-    for name in os.listdir(base):
+    try:
+        if not _sysfs_isdir_timed(base):
+            return False
+        names = _sysfs_names_timed(base)
+    except TimeoutError:
+        raise
+    for name in names:
         path = os.path.join(base, name, "carrier")
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                if fh.read().strip() == "1":
-                    return True
+            if _sysfs_text_timed(path, max_bytes=8).strip() == "1":
+                return True
+        except TimeoutError:
+            raise
         except OSError:
             continue
     return False
@@ -220,8 +267,14 @@ def _eligible_nics(live):
     def eligible(bdf):
         net_dir = Path("/sys/bus/pci/devices") / bdf / "net"
         interfaces = [net_dir / name for name in _sysfs_names_timed(str(net_dir))]
-        return all(n.name not in protected and not (n / "master").exists()
-                   and not list(n.glob("upper_*")) for n in interfaces)
+        for iface in interfaces:
+            if iface.name in protected:
+                return False
+            if _sysfs_exists_timed(str(iface / "master")):
+                return False
+            if any(name.startswith("upper_") for name in _sysfs_names_timed(str(iface))):
+                return False
+        return True
 
     return [bdf for bdf in live if eligible(bdf)]
 
@@ -469,15 +522,15 @@ def _device_loss(plan: dict) -> str:
             if path and not os.path.exists(path):
                 return "掉盘: %s" % name
             bdf = disk.get("bdf") or ""
-            if bdf and not os.path.isdir("/sys/bus/pci/devices/%s" % bdf):
+            if bdf and not _sysfs_isdir_timed("/sys/bus/pci/devices/%s" % bdf):
                 return "掉盘: %s" % (bdf or name)
     if plan.get("run_net"):
         for bdf in plan.get("nics_up") or []:
-            if not os.path.isdir("/sys/bus/pci/devices/%s" % bdf):
+            if not _sysfs_isdir_timed("/sys/bus/pci/devices/%s" % bdf):
                 return "网卡掉线: %s" % bdf
     for gpu in (plan.get("path") or {}).get("gpus") or []:
         bdf = gpu.get("bdf") or ""
-        if bdf and not os.path.isdir("/sys/bus/pci/devices/%s" % bdf):
+        if bdf and not _sysfs_isdir_timed("/sys/bus/pci/devices/%s" % bdf):
             return "GPU 掉卡: %s" % bdf
     return ""
 
@@ -523,7 +576,7 @@ def live_path_error(plan: dict, switchinfo: str = "") -> str:
     if not planned:
         return "前置条件不满足: 没有可核对的现场设备"
     for bdf in planned:
-        if not os.path.isdir("/sys/bus/pci/devices/%s" % bdf):
+        if not _sysfs_isdir_timed("/sys/bus/pci/devices/%s" % bdf):
             return "前置条件不满足: 现场缺少设备 %s" % bdf
         usp = switch_usp_bdf(bdf)
         if not usp:
@@ -533,7 +586,7 @@ def live_path_error(plan: dict, switchinfo: str = "") -> str:
 
     live_on_target = []
     for bdf in scan_live_gpus():
-        if not os.path.isdir("/sys/bus/pci/devices/%s" % bdf):
+        if not _sysfs_isdir_timed("/sys/bus/pci/devices/%s" % bdf):
             continue
         usp = switch_usp_bdf(bdf)
         if expected_usp and usp == expected_usp:

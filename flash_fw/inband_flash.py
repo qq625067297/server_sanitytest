@@ -879,6 +879,11 @@ def flashfw_inband_main(
             _round(new_fw, new_ver_s, "new", by_index=new_by_index)
         else:
             # Start with older version (刷回低版本), then alternate; always finish on new.
+            if new_by_index:
+                logger.info(
+                    "[inband] cycle old rounds use the shared old image; "
+                    "new rounds keep per-switch --fw-image-pathN"
+                )
             for i in range(cycles):
                 if i % 2 == 0:
                     _round(old_fw, old_ver_s, "cycle%s-old" % (i + 1))

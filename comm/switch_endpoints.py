@@ -342,7 +342,12 @@ def root_block_names() -> set:
                 raise ValueError("无法确认系统盘，禁止自动选盘")
             continue
         src = src.split("[", 1)[0]
-        if mount == "/" and not os.path.exists("/sys/class/block/" + os.path.basename(os.path.realpath(src))):
+        block = "/sys/class/block/" + os.path.basename(os.path.realpath(src))
+        try:
+            present = sysfs_isdir(block)
+        except TimeoutError as exc:
+            raise ValueError("根文件系统块设备探测超时，禁止自动选盘") from exc
+        if mount == "/" and not present:
             raise ValueError("根文件系统无法映射为本机块设备，禁止自动选盘")
         names.update(_names_for_source(src))
     return names
@@ -359,9 +364,12 @@ def _names_for_source(src: str) -> set:
         names.add(m.group(1))
     # mapper / dm: resolve slaves
     slaves = "/sys/class/block/%s/slaves" % base
-    if os.path.isdir(slaves):
-        for slave in os.listdir(slaves):
-            names.update(_names_for_source("/dev/" + slave))
+    try:
+        if sysfs_isdir(slaves):
+            for slave in sysfs_listdir(slaves):
+                names.update(_names_for_source("/dev/" + slave))
+    except TimeoutError as exc:
+        raise ValueError("块设备从属关系探测超时，禁止自动选盘") from exc
     return names
 
 

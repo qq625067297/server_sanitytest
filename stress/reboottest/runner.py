@@ -150,6 +150,17 @@ def run_iterations(logger, host, username, password, count, fail_policy, tag, it
     successes = 0
     events = []
     forced_stop = False
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = 0
+    # count<=0 时循环一次都不跑，不能据此写成全部通过。
+    if count < 1:
+        logger.error("reboot count must be >= 1, got %s", count)
+        run_summary = build_run_summary(host, tag, count, 0, 1, [], {}, {})
+        run_summary["forced_stop"] = False
+        write_run_report(report_file, run_summary)
+        return run_summary
     for i in range(1, count + 1):
         result = result_success()
         dmesg_summary = None
@@ -828,6 +839,7 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
     helper_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
         ("comm/resolve_uart_map.py", "/home/resolve_uart_map.py"),
+        ("comm/ensure_deps.py", "/home/ensure_deps.py"),
         ("comm/serial_open.py", "/home/serial_open.py"),
         *switch_scripts,
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),

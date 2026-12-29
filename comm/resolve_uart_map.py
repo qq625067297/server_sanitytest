@@ -32,10 +32,63 @@ import subprocess
 import sys
 import time
 
+def _install_pyserial() -> None:
+    """DUT 单文件运行时也能装 pyserial：先探外网，再用清华源，失败则 apt。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (here, os.path.dirname(here)):
+        if path and path not in sys.path:
+            sys.path.insert(0, path)
+    try:
+        from comm.ensure_deps import install_python_package
+    except ImportError:
+        try:
+            from ensure_deps import install_python_package
+        except ImportError:
+            install_python_package = None
+    if install_python_package is not None:
+        install_python_package("pyserial", timeout=120)
+        return
+    # 旧部署可能只拷了本文件。逻辑与 ensure_deps 保持一致。
+    try:
+        ping = subprocess.run(
+            ["ping", "-c", "1", "-W", "2", "www.baidu.com"],
+            timeout=5, check=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if int(ping.returncode or 0) != 0:
+            return
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install",
+                "-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "pyserial",
+            ],
+            timeout=120,
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+    try:
+        import serial as _serial  # noqa: F401
+        return
+    except ImportError:
+        pass
+    try:
+        subprocess.run(
+            ["apt-get", "install", "-y", "python3-serial"],
+            timeout=120, check=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
 try:
     import serial
 except ImportError:
-    os.system("pip install pyserial >/dev/null 2>&1")
+    # pip 卡住时不能一直等。装不上就在下面 import 失败。
+    _install_pyserial()
     import serial
 
 BAUDRATE = 230400
@@ -642,7 +695,7 @@ def main():
     slots = expand_uart_slots(payload, max_slots=4)
     for i, port in enumerate(slots):
         payload["uart_sw%d" % i] = port
-    # 板名：sid 唯一 → sw-{sid}；冲突 → sw-{sid}-b{bus} / sw-i{Index}
+    # 板名：sid 唯一 → sw-{sid}；冲突 → sw-{index}-b{bus} / sw-i{Index}
     payload["active_boards"] = [
         {"uart": u, "board": b} for u, b in active_uart_boards(payload, inventory)
     ]

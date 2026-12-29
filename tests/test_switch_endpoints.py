@@ -133,6 +133,13 @@ class SwitchEndpointTest(unittest.TestCase):
             with open(os.path.join(tmp, "result.json"), "w", encoding="utf-8") as fh:
                 json.dump({"status": "SKIP"}, fh)
             self.assertEqual(_step_status(tmp, 0), "SKIP")
+            self.assertEqual(_step_status(tmp, 1), "FAIL")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "result.json"), "w", encoding="utf-8") as fh:
+                json.dump({"status": "PASS"}, fh)
+            self.assertEqual(_step_status(tmp, 0), "PASS")
+            self.assertEqual(_step_status(tmp, 1), "FAIL")
 
         with tempfile.TemporaryDirectory() as tmp:
             step_dir = os.path.join(tmp, "steps", "nvme_perf")

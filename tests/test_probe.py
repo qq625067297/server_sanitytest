@@ -62,6 +62,8 @@ class ProbeUploadTest(unittest.TestCase):
 
         self.assertIn(("comm/probe.py", "comm/probe.py"), gpu_remote._COMM_UPLOAD)
         self.assertIn(("comm/probe.py", "comm/probe.py"), switch_remote._COMM_UPLOAD)
+        self.assertIn(("comm/proc_timeout.py", "comm/proc_timeout.py"), gpu_remote._COMM_UPLOAD)
+        self.assertIn(("comm/proc_timeout.py", "comm/proc_timeout.py"), switch_remote._COMM_UPLOAD)
         self.assertIn(("comm/tool_resolve.py", "comm/tool_resolve.py"), gpu_remote._COMM_UPLOAD)
 
 

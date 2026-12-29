@@ -381,6 +381,7 @@ def _shared_upload_members():
         "comm/proc_timeout.py",  # local/companion suite hard timeout
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
+        "comm/ensure_deps.py",  # DUT 缺 pyserial 时按外网探测安装
         "comm/switch_endpoints.py",
         "comm/sysfs_timed.py",
         "comm/serial_open.py",
@@ -564,6 +565,33 @@ def _remote_env_prefix(remote_dir, diag_home):
             shlex.quote(diag_bin),
         )
     return env_prefix, home
+
+
+def suite_result_failed(session_dir):
+    """True when this-run RESULT.txt is missing or its first line is a failure.
+
+    SKIP stays a completed run. The caller only uses this on the pulled
+    this-run directory, never on a historical logs tree.
+    """
+    if not session_dir or not os.path.isdir(session_dir):
+        return True
+    found = []
+    for root, _dirs, files in os.walk(session_dir):
+        if "RESULT.txt" in files:
+            found.append(os.path.join(root, "RESULT.txt"))
+    if not found:
+        return True
+    for path in found:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                first = (fh.readline() or "").strip().upper()
+        except OSError:
+            return True
+        if first in ("FAIL", "FAILED", "ERROR"):
+            return True
+        if first not in ("PASS", "SKIP"):
+            return True
+    return False
 
 
 def _pull_suite_session_logs(
@@ -754,6 +782,30 @@ def json_argv(argv) -> str:
     return json.dumps(list(argv or []), ensure_ascii=False)
 
 
+def _local_suite_log_root(argv, suite, log_dir):
+    """Point a local suite at this-run directory under the entry log dir.
+
+    An explicit ``--log-dir`` is kept. Otherwise the suite would write
+    ``./logs`` and the entry would judge only the exit code.
+    """
+    if not log_dir:
+        return None, list(argv or [])
+    argv = list(argv or [])
+    for i, token in enumerate(argv):
+        text = str(token)
+        if text == "--log-dir" and i + 1 < len(argv):
+            return str(argv[i + 1]), argv
+        if text.startswith("--log-dir="):
+            return text.split("=", 1)[1], argv
+    import shutil
+    root = os.path.join(log_dir, "%s_%s" % (suite, _run_stamp()))
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+    os.makedirs(root, exist_ok=True)
+    argv.extend(["--log-dir", root])
+    return root, argv
+
+
 def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None,
               companion_mode="auto", host="", inventory="", uart_map_json=None,
               run_timeout=86400) -> int:
@@ -770,6 +822,7 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
         argv.extend(list(extra_argv))
     argv = _append_port_bdf(argv, suite, port_bdf_json)
     argv = _append_uart_map(argv, suite, uart_map_json or (env or {}).get("UART_MAP_JSON"))
+    result_root, argv = _local_suite_log_root(argv, suite, log_dir)
     cmd.extend(argv)
     if logger:
         logger.info("lt_stress local %s: %s", suite, " ".join(cmd))
@@ -786,16 +839,22 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
     if suite in GPU_SUITES:
         from lt_stress.companion_stress import companion_dir_for
         companion_dir = companion_dir_for(log_dir or cwd, suite)
-        return run_gpu_with_companions(
+        rc = run_gpu_with_companions(
             cmd, suite=suite, suite_argv=argv, log_dir=companion_dir,
             repo_root=REBOOT_ROOT, switchinfo=workflow_switchinfo_path(),
             cwd=cwd, env=run_env, logger=logger,
             mode=companion_mode, host=host, inventory=inventory,
         )
-    from comm.proc_timeout import run_bounded
-    rc = run_bounded(cmd, max(600, int(run_timeout or 86400)), cwd=cwd, env=run_env, check=False)
-    if rc == 124 and logger:
-        logger.error("lt_stress local %s timed out after %ss", suite, run_timeout or 86400)
+    else:
+        from comm.proc_timeout import run_bounded
+        rc = run_bounded(cmd, max(600, int(run_timeout or 86400)), cwd=cwd, env=run_env, check=False)
+        if rc == 124 and logger:
+            logger.error("lt_stress local %s timed out after %ss", suite, run_timeout or 86400)
+    if result_root and suite_result_failed(result_root):
+        if logger:
+            logger.error("suite %s this-run RESULT.txt missing or failed", suite)
+        if int(rc or 0) == 0:
+            rc = 1
     return rc
 
 
@@ -966,6 +1025,15 @@ def run_remote_many(
                 if logger:
                     logger.error(
                         "suite %s this-run log pull failed; not PASS",
+                        name,
+                    )
+                if int(rc or 0) == 0:
+                    rc = 1
+                results[-1] = (name, rc)
+            elif suite_result_failed(pulled):
+                if logger:
+                    logger.error(
+                        "suite %s this-run RESULT.txt missing or failed",
                         name,
                     )
                 if int(rc or 0) == 0:

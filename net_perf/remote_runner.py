@@ -23,6 +23,8 @@ from comm.remote_run import (
     run_stamp as _run_stamp,
     scp as _scp,
     ssh_base as _ssh_base,
+    stop_remote_suite,
+    wrap_remote_pidfile,
 )
 
 UPLOAD_NAMES = (
@@ -168,10 +170,10 @@ def load_summary_pass(summary_path):
                 "p50", "t_typical", "loss_pct", "errors", "threshold", "unit", "detail",
             ) if key in row and row[key] not in ("", None)]
             fails.append("FAIL  %s%s" % (text, ("  " + ", ".join(evidence)) if evidence else ""))
-    if passed is None and fails:
+    if fails or verdict in ("FAIL", "FAILED", "ERROR"):
         passed = False
-    elif passed is None and verdict in ("PASS", "FAIL"):
-        passed = verdict == "PASS"
+    elif passed is None and verdict in ("PASS",):
+        passed = True
     elif passed is None:
         # fall back: any FAIL string in file
         raw = json.dumps(data, ensure_ascii=False)
@@ -376,7 +378,10 @@ def run_remote(
     run_id = "%s_%s" % (mode, stamp)
     expected_remote = "%s/logs/%s" % (remote_dir, run_id)
     # 清掉同名残留（理论上 stamp 唯一），再跑
-    rc = prepare("rm -rf %s" % shlex.quote(expected_remote), "清理当次日志目录")
+    rc = prepare(
+        "rm -rf %s && mkdir -p %s" % (shlex.quote(expected_remote), shlex.quote(expected_remote)),
+        "清理当次日志目录",
+    )
     if rc:
         return rc, None
 
@@ -388,6 +393,8 @@ def run_remote(
         shlex.quote(run_id),
         " ".join(shlex.quote(a) for a in argv),
     )
+    pidfile = "%s/suite.pid" % expected_remote
+    remote_cmd = wrap_remote_pidfile(remote_cmd, pidfile)
     if logger:
         logger.info("net_perf RUN_ID=%s remote=%s", run_id, expected_remote)
         logger.info("net_perf remote: %s", remote_cmd)
@@ -401,6 +408,17 @@ def run_remote(
     except Exception as e:
         note("execute", "controller_error", str(e))
         return 1, None
+    if rc == 124:
+        stopped = stop_remote_suite(ssh, pidfile, logger, label="停止超时网络负载")
+        if stopped:
+            for issue in issues:
+                if issue.get("code") == "execution_timeout":
+                    issue["detail"] = "控制端等待执行超时，已停止当次 DUT 负载"
+        if logger:
+            if stopped:
+                logger.error("net_perf remote timed out; stopped this-run DUT load")
+            else:
+                logger.error("net_perf remote timed out; DUT load state unconfirmed")
     if rc and not any(issue["stage"] == "execute" for issue in issues):
         prereq = prerequisite_from_dut_lines(dut_lines)
         if prereq:

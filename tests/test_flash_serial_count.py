@@ -127,7 +127,10 @@ class FlashSerialCountTest(unittest.TestCase):
         ports = [p[0] for p in pairs]
         self.assertEqual(sorted(ports), ["/dev/ttyUSB0", "/dev/ttyUSB1"])
         from flash_fw.flashfw_main import _pair_diag_index
-        self.assertEqual(sorted(_pair_diag_index(pair, -1) for pair in pairs), [0, 1])
+        by_port = {pair[0]: pair for pair in pairs}
+        self.assertEqual(_pair_diag_index(by_port["/dev/ttyUSB0"], -1), 0)
+        # Inventory never listed the leftover UART switch. Do not invent Index 1.
+        self.assertEqual(_pair_diag_index(by_port["/dev/ttyUSB1"], -1), -1)
 
     def test_workflow_refuses_when_inband_sees_fewer_than_uart(self):
         rows = [

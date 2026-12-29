@@ -582,6 +582,17 @@ def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_t
         remote_paths.append(remote_path)
     return sorted(remote_paths)
 
+def _parallel_queue_rc(q):
+    """A crashed flash worker may exit without putting a return code.
+
+    ``Queue.get()`` would then wait forever. Missing code is a failure.
+    """
+    try:
+        return int(q.get(timeout=10))
+    except Exception:
+        return 1
+
+
 def run_parallel(q, processes, join_timeout, total_timeout):
     for p in processes:
         p.start()
@@ -603,9 +614,9 @@ def run_parallel(q, processes, join_timeout, total_timeout):
                 if p.is_alive():
                     next_pending.append(p)
                 else:
-                    return_sum += q.get()
+                    return_sum += _parallel_queue_rc(q)
             else:
-                return_sum += q.get()
+                return_sum += _parallel_queue_rc(q)
         pending = next_pending
         if pending:
             time.sleep(join_timeout)
@@ -645,14 +656,38 @@ def _pair_diag_index(pair, fallback=0):
         return 0
 
 
-def _uart_pair(port, image, sid, diag_index=None):
-    """UART pair. ``diag_index`` is diagnostics --list Index when known."""
+def _uart_pair(port, image, sid, diag_index=None, board=None):
+    """UART pair. ``diag_index`` is diagnostics --list Index when known.
+
+    ``board`` is the log name. Dual-die boards can share one Switch ID, so the
+    flash command must not rebuild the name from that ID alone.
+    """
+    board = str(board).strip() if board else ""
     if diag_index is None:
+        if board:
+            return (port, image, sid, None, board)
         return (port, image, sid)
     try:
-        return (port, image, sid, int(diag_index))
+        idx = int(diag_index)
     except (TypeError, ValueError):
+        if board:
+            return (port, image, sid, None, board)
         return (port, image, sid)
+    if board:
+        return (port, image, sid, idx, board)
+    return (port, image, sid, idx)
+
+
+def _flash_board_name(pair, fallback_index, sid_counts):
+    """Board name used for the DUT flash log. Prefer the name chosen at pairing."""
+    if pair and len(pair) >= 5 and str(pair[4] or "").strip():
+        return str(pair[4]).strip()
+    _uart, _image, sid = _pair_uart_image(pair)
+    return _board_tag(
+        sid,
+        fallback_index=_pair_diag_index(pair, fallback_index),
+        sid_counts=sid_counts,
+    )
 
 
 def _board_tag(switch_id, fallback_index=0, sid_counts=None, mep_bdf=""):
@@ -829,7 +864,90 @@ def _probe_sort_key(probe):
     return (sid, str(probe.get("port") or ""))
 
 
-def _append_standalone_uart_pairs(logger, pairs, images, map_detail, sid_counts):
+def _unused_inventory_rows(rows, used_indexes):
+    unused = []
+    for row in rows or []:
+        try:
+            idx = int(row.get("index"))
+        except (TypeError, ValueError):
+            continue
+        if idx not in used_indexes:
+            unused.append(row)
+    return unused
+
+
+def _match_unused_inventory_row(probe, unused_rows):
+    """Bind a leftover UART probe to one unused --list row.
+
+    Order stays SID unique → usable SN → MEP. FW is not used here: leftover
+    switches that inventory never listed have no Index, and a shared FW would
+    bind the wrong die.
+    """
+    from comm.resolve_uart_map import _norm_bdf, _norm_sn, _sn_usable, inventory_row_as_sw
+
+    probe = probe or {}
+    unused = list(unused_rows or [])
+    if not unused:
+        return None
+
+    def _unique(hits):
+        return hits[0] if len(hits) == 1 else None
+
+    sid = probe.get("switch_id")
+    if sid is not None and str(sid).strip() != "":
+        sid_hits = []
+        for row in unused:
+            try:
+                if int(row.get("switch_id")) == int(sid):
+                    sid_hits.append(row)
+            except (TypeError, ValueError):
+                continue
+        hit = _unique(sid_hits)
+        if hit is not None:
+            return hit
+
+    want_sn = _norm_sn(probe.get("sn"))
+    if _sn_usable(want_sn):
+        sn_hits = [
+            row for row in unused
+            if _norm_sn(inventory_row_as_sw(row).get("sn")) == want_sn
+        ]
+        hit = _unique(sn_hits)
+        if hit is not None:
+            return hit
+
+    want_mep = _norm_bdf(probe.get("mep_bdf") or probe.get("pci_addr") or "")
+    if want_mep:
+        mep_hits = [
+            row for row in unused
+            if _norm_bdf(inventory_row_as_sw(row).get("mep_bdf")) == want_mep
+        ]
+        hit = _unique(mep_hits)
+        if hit is not None:
+            return hit
+    return None
+
+
+def _explicit_diag_index(slot, rows):
+    """diagnostics Index for explicit uart slot 0.. 
+
+    No inventory: slot order is the fallback Index. Inventory present but this
+    slot is missing: do not invent an Index. A guessed ``-i`` can PASS on
+    another die that already has the target firmware.
+    """
+    rows = list(rows or [])
+    if not rows:
+        return int(slot)
+    for row in rows:
+        try:
+            if int(row.get("index")) == int(slot):
+                return int(row.get("index"))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _append_standalone_uart_pairs(logger, pairs, images, map_detail, sid_counts, inventory_rows=None):
     """Standalone only: flash UART switches that in-band inventory did not list."""
     used_ports = set()
     for pair in pairs or []:
@@ -866,14 +984,28 @@ def _append_standalone_uart_pairs(logger, pairs, images, map_detail, sid_counts)
             idx = _pair_diag_index(pair, -1)
             if idx >= 0:
                 used_indexes.add(idx)
-        next_idx = 0
-        while next_idx in used_indexes:
-            next_idx += 1
-        out.append(_uart_pair(port, img, sid, next_idx))
+        row = _match_unused_inventory_row(
+            probe, _unused_inventory_rows(inventory_rows, used_indexes),
+        )
+        diag_index = None
+        if row is not None:
+            try:
+                diag_index = int(row.get("index"))
+            except (TypeError, ValueError):
+                diag_index = None
+        # Inventory never listed this UART switch: do not invent an Index.
+        # A guessed -i can PASS on another die that already has the target FW.
+        board = _board_tag(
+            sid,
+            fallback_index=diag_index if diag_index is not None else len(out),
+            sid_counts=sid_counts,
+            mep_bdf=probe.get("mep_bdf") or "",
+        )
+        out.append(_uart_pair(port, img, sid, diag_index, board=board))
         logger.info(
-            "[flash] standalone pair board=%s uart=%s <-> image=%s (inband missed this switch)",
-            _board_tag(sid, fallback_index=next_idx, sid_counts=sid_counts, mep_bdf=probe.get("mep_bdf") or ""),
-            port, img,
+            "[flash] standalone pair board=%s uart=%s <-> image=%s idx=%s (inband missed this switch)",
+            board,
+            port, img, diag_index if diag_index is not None else "uart",
         )
     return out
 
@@ -955,6 +1087,8 @@ def _build_auto_uart_pairs(
                         return r
                 except (TypeError, ValueError):
                     pass
+            # 文件名已经指定 swN，对不上就不要改绑到别的片。
+            return None
         for r in rows:
             try:
                 if int(r.get("index")) not in used_indexes:
@@ -988,7 +1122,7 @@ def _build_auto_uart_pairs(
                 pass
             sid = sw.get("switch_id")
             board = board_label_for_switch(sw, sid_counts)
-            pairs.append(_uart_pair(port, img, sid, row.get("index")))
+            pairs.append(_uart_pair(port, img, sid, row.get("index"), board=board))
             logger.info(
                 "[flash] pair board=%s uart=%s <-> image=%s (%s, idx=%s bdf=%s)",
                 board, port, img, how, row.get("index"), sw.get("mep_bdf") or "-",
@@ -997,6 +1131,7 @@ def _build_auto_uart_pairs(
             if (not workflow) and uart_ok_count > len(pairs):
                 pairs = _append_standalone_uart_pairs(
                     logger, pairs, images, map_detail, sid_counts,
+                    inventory_rows=rows,
                 )
             return pairs
 
@@ -1036,11 +1171,11 @@ def _build_auto_uart_pairs(
             raise RuntimeError("no free UART left for image: %s" % img)
         used_ports.add(port)
         # No inventory: filename swN is Switch ID, not diagnostics Index.
-        pairs.append(_uart_pair(port, img, sid, len(pairs)))
+        board = _board_tag(sid, fallback_index=len(pairs), sid_counts=sid_counts)
+        pairs.append(_uart_pair(port, img, sid, len(pairs), board=board))
         logger.info(
             "[flash] pair board=%s uart=%s <-> image=%s",
-            _board_tag(sid, fallback_index=len(pairs) - 1, sid_counts=sid_counts),
-            port, img,
+            board, port, img,
         )
 
     unique_imgs = list(dict.fromkeys(images))
@@ -1053,11 +1188,14 @@ def _build_auto_uart_pairs(
                 continue
             sid = p.get("switch_id")
             used_ports.add(p["port"])
-            pairs.append(_uart_pair(p["port"], shared, sid, len(pairs)))
+            board = _board_tag(
+                sid, fallback_index=len(pairs), sid_counts=sid_counts,
+                mep_bdf=p.get("mep_bdf") or "",
+            )
+            pairs.append(_uart_pair(p["port"], shared, sid, len(pairs), board=board))
             logger.info(
                 "[flash] pair board=%s uart=%s <-> shared image=%s",
-                _board_tag(sid, fallback_index=len(pairs) - 1, sid_counts=sid_counts),
-                p["port"], shared,
+                board, p["port"], shared,
             )
     return pairs
 
@@ -1285,19 +1423,34 @@ def flash_all_image(
                 return False, []
             want_sid = _image_switch_index(img)
             sid = want_sid if want_sid is not None else i
-            # Explicit uart1.. correspond to slot 0.., which is diagnostics Index
-            # when the operator follows the CLI order. Switch ID is not that index.
-            diag_index = i
+            # Explicit uart1.. are slots 0... Switch ID is not diagnostics Index.
+            diag_index = _explicit_diag_index(i, rows)
             for row in rows or []:
                 try:
                     if int(row.get("index")) == int(i):
-                        diag_index = int(row.get("index"))
                         if want_sid is None and row.get("switch_id") is not None:
                             sid = row.get("switch_id")
                         break
                 except (TypeError, ValueError):
                     continue
-            uart_pairs.append(_uart_pair(ordered_uarts[i], img, sid, diag_index))
+            mep = ""
+            for row in rows or []:
+                try:
+                    if int(row.get("index")) == int(diag_index if diag_index is not None else i):
+                        mep = row.get("pci_addr") or row.get("mep_bdf") or ""
+                        break
+                except (TypeError, ValueError):
+                    continue
+            from collections import Counter
+            sid_counts = Counter(
+                str(row.get("switch_id")) for row in (rows or [])
+                if row.get("switch_id") is not None
+            )
+            board = _board_tag(
+                sid, fallback_index=diag_index if diag_index is not None else i,
+                sid_counts=sid_counts, mep_bdf=mep,
+            )
+            uart_pairs.append(_uart_pair(ordered_uarts[i], img, sid, diag_index, board=board))
         logger.info("[flash] using explicit uart override: %s", uart_pairs)
     else:
         # Auto map via reboottest: collect_switch_inventory + resolve_uart_map
@@ -1320,9 +1473,15 @@ def flash_all_image(
         return False, []
 
     cmd_list = []
+    from collections import Counter
+    sid_counts = Counter(
+        str(sid) for sid in (
+            _pair_uart_image(pair)[2] for pair in uart_pairs
+        ) if sid is not None
+    )
     for idx, pair in enumerate(uart_pairs):
         uart, fw_image, sid = _pair_uart_image(pair)
-        board = _board_tag(sid, fallback_index=idx)
+        board = _flash_board_name(pair, idx, sid_counts)
         remote_cmd = (
             "cd /home && python3 flash_fw.py "
             "--tool %s --uart %s --board %s --fw-image-path %s --flash-timeout %s"
@@ -1488,6 +1647,7 @@ def _uart_devinfo_version(logger, ip, username, password, uart, diag_bin):
 
 def _check_fw_version_via_uart(
     logger, ip, username, password, image, uart, sid, release, diag_bin,
+    board=None,
 ):
     """Standalone fallback when in-band cannot see the flashed switch."""
     from stress.reboottest.remote_checks import resolve_uart_map
@@ -1498,17 +1658,23 @@ def _check_fw_version_via_uart(
     )
     probes = _live_serial_probes(detail)
     port = None
-    if sid is not None:
+    # Keep the flashed UART when it still answers as the same Switch ID.
+    # Dual-die boards can share a SID, so a unique-SID remap would check the other die.
+    for probe in probes:
+        if probe.get("port") != uart:
+            continue
+        if sid is None or str(probe.get("switch_id")) == str(sid):
+            port = uart
+        break
+    if not port and sid is not None:
         hits = [p for p in probes if str(p.get("switch_id")) == str(sid)]
         if len(hits) == 1:
             port = hits[0].get("port")
     if not port:
-        for cand in (uart, uart_sw0, uart_sw1, uart_sw2, uart_sw3):
-            if cand and any(p.get("port") == cand for p in probes):
-                port = cand
-                break
-    if not port:
-        logger.error("[flash] standalone uart version check: no port for sid=%s", sid)
+        logger.error(
+            "[flash] standalone uart version check: no unique port for uart=%s sid=%s",
+            uart, sid,
+        )
         return False
     fw, got_sid, _sn = _uart_devinfo_version(
         logger, ip, username, password, port, diag_bin,
@@ -1520,7 +1686,8 @@ def _check_fw_version_via_uart(
         src = "filename:%s" % basename
     logger.info(
         "[flash] standalone uart version board=%s uart=%s sid=%s fw=%s expected=%s (%s)",
-        _board_tag(sid if sid is not None else got_sid), port, got_sid, fw, expected, src,
+        board or _board_tag(sid if sid is not None else got_sid),
+        port, got_sid, fw, expected, src,
     )
     if fw and _fw_version_matches(fw, expected, release):
         logger.info("Firmware version is same as target device.")
@@ -1543,10 +1710,28 @@ def _verify_flashed_versions(
         uart, image, sid = _pair_uart_image(pair)
         # diagnostics -i follows --list Index. Switch ID is not that index
         # when two dies share a SID, or when SID and Index differ.
+        has_index = (
+            pair and len(pair) >= 4 and pair[3] is not None and str(pair[3]).strip() != ""
+        )
+        if not has_index:
+            if workflow:
+                logger.error("[flash] workflow pair has no diagnostics Index: %s", pair)
+                return False
+            logger.warning(
+                "[flash] no diagnostics Index for uart=%s; standalone check uses UART",
+                uart,
+            )
+            ok = _check_fw_version_via_uart(
+                logger, ip, username, password, image, uart, sid, release, diag_bin,
+                board=_flash_board_name(pair, index, sid_counts),
+            )
+            if not ok:
+                return False
+            continue
         dev_index = _pair_diag_index(pair, index)
         logger.info(
             "[flash] verify board=%s image=%s diag_index=%s",
-            _board_tag(sid, fallback_index=dev_index, sid_counts=sid_counts),
+            _flash_board_name(pair, index, sid_counts),
             image, dev_index,
         )
         try:
@@ -1565,6 +1750,7 @@ def _verify_flashed_versions(
         if not ok and not workflow:
             ok = _check_fw_version_via_uart(
                 logger, ip, username, password, image, uart, sid, release, diag_bin,
+                board=_flash_board_name(pair, index, sid_counts),
             )
         if not ok:
             return False
@@ -1920,6 +2106,25 @@ def main():
         bmc_user=args.bmc_user,
         bmc_pass=args.bmc_pass,
     )
+    skipped = ok == "skip"
+    passed = ok is True
+    try:
+        from comm.entry_support import _emit_final_verdict
+        _emit_final_verdict(
+            logger,
+            "flashfw_main",
+            passed or skipped,
+            skipped=skipped,
+            lines=[
+                "host: %s" % args.host,
+                "flash: %s" % ("SKIPPED" if skipped else ("PASSED" if passed else "FAILED")),
+                "log: %s" % (get_log_dir(logger) or ""),
+            ],
+            exit_code=0 if (passed or skipped) else 1,
+            host=args.host,
+        )
+    except Exception as exc:
+        logger.warning("[flashfw_main] result.json not written: %s", exc)
     sys.exit(0 if ok in (True, "skip") else 1)
 
 

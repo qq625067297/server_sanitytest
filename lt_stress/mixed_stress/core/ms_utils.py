@@ -31,6 +31,8 @@ def _run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     if text:
         kwargs.setdefault("universal_newlines", True)
 
+    # 未显式给超时时也要返回，避免探测命令死等。
+    kwargs.setdefault("timeout", 30)
     return subprocess.run(cmd, **kwargs)
 
 
@@ -191,6 +193,7 @@ def _read_stream_lines(
                             on_kill(s)
                         except Exception:
                             pass
+                    setattr(proc, "_kill_requested", True)
                     _terminate_process(proc, logger)
                     break
                 if tee_fp is not None:
@@ -212,6 +215,7 @@ def _read_stream_lines(
                                 on_kill(s)
                             except Exception:
                                 pass
+                        setattr(proc, "_kill_requested", True)
                         _terminate_process(proc, logger)
                         break
                     if tee_fp is not None:
@@ -519,6 +523,14 @@ def _terminate_process(proc: subprocess.Popen, logger: logging.Logger) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     except Exception as e:
         logger.warning("kill failed: %s", e)
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
 
 
 def _start_logged_process(
@@ -552,11 +564,16 @@ def _start_logged_process(
 
 def _wait_process(proc: subprocess.Popen, logger: logging.Logger, stop_event: threading.Event) -> int:
     while proc.poll() is None:
-        if stop_event.is_set():
+        # burn 初始化异常会由读输出线程杀掉进程。杀掉后仍活着不能一直等，
+        # 也不能把还没退出的进程当成 rc=0。
+        if stop_event.is_set() or getattr(proc, "_kill_requested", False):
             _terminate_process(proc, logger)
             break
         time.sleep(0.2)
-    return proc.poll() or 0
+    rc = proc.poll()
+    if rc is None:
+        return 124
+    return int(rc)
 
 
 def _write_dmesg_marker(marker: str, logger: logging.Logger) -> bool:

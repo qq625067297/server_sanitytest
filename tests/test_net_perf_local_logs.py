@@ -23,21 +23,17 @@ class NetPerfLocalLogsTest(unittest.TestCase):
                 json.dump({"pass": True, "stale": True}, fh)
             os.makedirs(pull_to)
 
-            def fake_run(cmd, cwd=None, env=None, check=False, timeout=None):
+            def fake_bounded(cmd, timeout_s, cwd=None, env=None, check=False):
                 run_id = (env or {}).get("RUN_ID")
                 rundir = os.path.join(pkg, "logs", run_id)
                 os.makedirs(rundir, exist_ok=True)
                 with open(os.path.join(rundir, "summary.json"), "w", encoding="utf-8") as fh:
                     json.dump({"pass": True, "this_run": True}, fh)
-
-                class Proc:
-                    returncode = 0
-
-                return Proc()
+                return 0
 
             with patch.object(net, "HERE", pkg), \
                  patch.object(net, "_run_stamp", return_value="20261226180000"), \
-                 patch("comm.proc_timeout.subprocess.run", side_effect=fake_run):
+                 patch("comm.proc_timeout.run_bounded", side_effect=fake_bounded):
                 rc = net.run_local(["net", "--duration", "1"], pull_to=pull_to)
 
             self.assertEqual(rc, 0)

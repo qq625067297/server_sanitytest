@@ -16,8 +16,105 @@ setpci() {
     if command -v timeout >/dev/null 2>&1; then
         command timeout 5 setpci "$@"
     else
-        command setpci "$@"
+        cmd_limit 5 command setpci "$@"
     fi
+}
+
+# sysfs / IB 探测卡住时按时返回，避免整段测试死等。
+# GNU timeout 不在时，后台跑并按时杀掉，避免 sysfs 读死等。
+sysfs_limit() {
+    local sec=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout "$sec" "$@"
+        return
+    fi
+    "$@" &
+    local pid=$! i rc=0
+    for ((i = 0; i < sec; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || rc=$?
+            return "$rc"
+        fi
+        sleep 1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    return 124
+}
+
+sysfs_cat() {
+    sysfs_limit 5 cat "$1"
+}
+
+sysfs_exists() {
+    sysfs_limit 5 test -e "$1"
+}
+
+sysfs_isdir() {
+    sysfs_limit 5 test -d "$1"
+}
+
+lspci() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 20 lspci "$@"
+    else
+        cmd_limit 20 command lspci "$@"
+    fi
+}
+
+ibstat() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 15 ibstat "$@"
+    else
+        cmd_limit 15 command ibstat "$@"
+    fi
+}
+
+mlxlink() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 15 mlxlink "$@"
+    else
+        cmd_limit 15 command mlxlink "$@"
+    fi
+}
+
+mlxconfig() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 20 mlxconfig "$@"
+    else
+        cmd_limit 20 command mlxconfig "$@"
+    fi
+}
+
+# ip / ss 探测卡住时按时返回。打流进程本身不走这里。
+cmd_limit() {
+    local sec=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout "$sec" "$@"
+        return
+    fi
+    "$@" &
+    local pid=$! rc=0 end
+    end=$(( $(date +%s) + sec ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$(date +%s)" -ge "$end" ]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            local reap_end
+            reap_end=$(( $(date +%s) + 2 ))
+            while kill -0 "$pid" 2>/dev/null; do
+                if [ "$(date +%s)" -ge "$reap_end" ]; then
+                    return 124
+                fi
+                sleep 1
+            done
+            wait "$pid" 2>/dev/null || true
+            return 124
+        fi
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null || rc=$?
+    return "$rc"
 }
 
 ORIG_ARGS=("$@")
@@ -63,6 +160,10 @@ if [ "$MPS_MODE" != "512" ] && [ "$MPS_MODE" != "keep" ]; then
     echo "--mps 只能是 512 或 keep"
     exit 2
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "没有 python3，无法生成 summary.json"
+    exit 1
+fi
 if ! [[ "$STRESS_SEC" =~ ^[0-9]+$ ]]; then
     echo "--stress 必须是大于等于 0 的整数秒"
     exit 2
@@ -94,7 +195,7 @@ CASE_FILE=$(mktemp)
 
 note_case() {
     command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$@" >> "$CASE_FILE" <<'PY'
+    cmd_limit 15 python3 - "$@" >> "$CASE_FILE" <<'PY'
 import json, sys
 num = {"gbps","min_gbps","avg_gbps","max_gbps","tool_gbps","threshold","loss_pct","t_min","t_typical","t_avg","t_max","samples","errors","duration_s","iterations","msg_rate","p50"}
 obj = {}
@@ -125,13 +226,15 @@ write_json() {
     if [ "${#RESULTS[@]}" -gt 0 ]; then
         printf '%s\n' "${RESULTS[@]}" > "$sumf"
         grep -q FAIL "$sumf" && verdict=FAIL
+    else
+        verdict=FAIL
     fi
     if ! command -v python3 >/dev/null 2>&1; then
         echo "没有 python3，未生成 summary.json 和 report.html"
         rm -f "$sumf"
-        return 0
+        return 1
     fi
-    python3 - "$CASE_FILE" "$sumf" "$out" "$page" ib "$LOG" "$verdict" "$(hostname 2>/dev/null || echo unknown)" "${ORIG_ARGS[*]:-}" "$(cd "$(dirname "$0")" && pwd)/platform_info.py" "$(dirname "$LOG")/platform.json" <<'PY'
+    if ! cmd_limit 60 python3 - "$CASE_FILE" "$sumf" "$out" "$page" ib "$LOG" "$verdict" "$(hostname 2>/dev/null || echo unknown)" "${ORIG_ARGS[*]:-}" "$(cd "$(dirname "$0")" && pwd)/platform_info.py" "$(dirname "$LOG")/platform.json" <<'PY'
 import datetime, html, importlib.util, json, os, sys
 case_path, sum_path, out, page, mode, log, verdict, host, args, plat_py, plat_json = sys.argv[1:12]
 cases = []
@@ -284,6 +387,16 @@ table.cfg td:first-child { width: 140px; background: #e7f6ea; white-space: nowra
 with open(page, "w", encoding="utf-8") as f:
     f.write(page_html)
 PY
+    then
+        echo "summary.json 生成失败"
+        rm -f "$sumf" "$CASE_FILE"
+        return 1
+    fi
+    if [ ! -f "$out" ]; then
+        echo "summary.json 未写出"
+        rm -f "$sumf" "$CASE_FILE"
+        return 1
+    fi
     echo "数据: $out"
     echo "报告: $page"
     rm -f "$sumf" "$CASE_FILE"
@@ -308,7 +421,7 @@ collect_platform() {
     if [ ! -f "$py" ] || ! command -v python3 >/dev/null 2>&1; then
         return 0
     fi
-    python3 "$py" "$(dirname "$LOG")/platform.json" || true
+    cmd_limit 30 python3 "$py" "$(dirname "$LOG")/platform.json" || true
 }
 
 echo "日志: $LOG"
@@ -331,7 +444,22 @@ RESTORE_IF=()
 CREATED_NS=()
 
 run_cmd() {
-    "$@"
+    cmd_limit 15 "$@"
+}
+
+# 子进程被杀掉后仍可能卡在驱动里。等到时限就返回，避免收尾死等。
+wait_pid() {
+    local pid=$1 sec=${2:-20} i rc=0
+    [ -n "$pid" ] || return 0
+    for ((i = 0; i < sec; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || rc=$?
+            return "$rc"
+        fi
+        sleep 1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    return 124
 }
 
 grab_field() {
@@ -358,18 +486,18 @@ kill_server() {
         done
         for sp in "${STRESS_PIDS[@]}"; do
             [ -n "$sp" ] || continue
-            wait "$sp" 2>/dev/null || true
+            wait_pid "$sp" 20 || true
         done
         STRESS_PIDS=()
     fi
     if [ -n "${CLI_PID:-}" ] && kill -0 "$CLI_PID" 2>/dev/null; then
         kill "$CLI_PID" 2>/dev/null || true
-        wait "$CLI_PID" 2>/dev/null || true
+        wait_pid "$CLI_PID" 20 || true
     fi
     CLI_PID=""
     if [ -n "${SRV_PID}" ] && kill -0 "$SRV_PID" 2>/dev/null; then
         kill "$SRV_PID" 2>/dev/null || true
-        wait "$SRV_PID" 2>/dev/null || true
+        wait_pid "$SRV_PID" 20 || true
     fi
     SRV_PID=""
 }
@@ -377,9 +505,9 @@ kill_server() {
 ns_has_if() {
     local ns=$1 ifn=$2
     if [ "$ns" = "1" ]; then
-        ip link show "$ifn" >/dev/null 2>&1
+        cmd_limit 10 ip link show "$ifn" >/dev/null 2>&1
     else
-        ip netns exec "$ns" ip link show "$ifn" >/dev/null 2>&1
+        cmd_limit 15 ip netns exec "$ns" ip link show "$ifn" >/dev/null 2>&1
     fi
 }
 
@@ -387,9 +515,9 @@ wait_lower_up() {
     local ns=$1 ifn=$2 i
     for i in $(seq 1 10); do
         if [ "$ns" = "1" ]; then
-            ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
+            cmd_limit 10 ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
         else
-            ip netns exec "$ns" ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
+            cmd_limit 15 ip netns exec "$ns" ip link show "$ifn" 2>/dev/null | grep -q 'LOWER_UP' && return 0
         fi
         sleep 0.3
     done
@@ -420,7 +548,7 @@ restore_moved() {
             src=1
         else
             local ns
-            for ns in $(ip netns list | awk '{print $1}'); do
+            for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
                 if ns_has_if "$ns" "$ifn"; then
                     src=$ns
                     break
@@ -464,7 +592,7 @@ rollback_pair_setup() {
             if ns_has_if 1 "$ifn"; then
                 src=1
             else
-                for ns in $(ip netns list | awk '{print $1}'); do
+                for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
                     if ns_has_if "$ns" "$ifn"; then
                         src=$ns
                         break
@@ -472,9 +600,9 @@ rollback_pair_setup() {
                 done
             fi
             if [ -n "$src" ] && [ "$src" != "1" ]; then
-                ip netns exec "$src" ip addr flush dev "$ifn" >/dev/null 2>&1 || true
+                cmd_limit 15 ip netns exec "$src" ip addr flush dev "$ifn" >/dev/null 2>&1 || true
                 move_if "$ifn" "$src" 1 || true
-                ip link set "$ifn" up >/dev/null 2>&1 || true
+                cmd_limit 10 ip link set "$ifn" up >/dev/null 2>&1 || true
             fi
         done
         if [ "$MARK_IF" -eq 0 ]; then
@@ -485,7 +613,7 @@ rollback_pair_setup() {
     fi
     if [ "${#CREATED_NS[@]}" -gt "$MARK_NS" ]; then
         for ((i=MARK_NS; i<${#CREATED_NS[@]}; i++)); do
-            ip netns delete "${CREATED_NS[$i]}" >/dev/null 2>&1 || true
+            cmd_limit 15 ip netns delete "${CREATED_NS[$i]}" >/dev/null 2>&1 || true
         done
         if [ "$MARK_NS" -eq 0 ]; then
             CREATED_NS=()
@@ -525,7 +653,7 @@ norm_bdf() {
     if [[ ! "$b" =~ ^[0-9a-f]{4}: ]]; then
         b="0000:${b}"
     fi
-    if [ ! -e "/sys/bus/pci/devices/$b" ]; then
+    if ! sysfs_exists "/sys/bus/pci/devices/$b"; then
         echo "找不到 PCI 设备 $b" >&2
         return 1
     fi
@@ -534,8 +662,8 @@ norm_bdf() {
 
 ibdev_of() {
     local bdf=$1 d
-    d=$(echo /sys/bus/pci/devices/"$bdf"/infiniband/*)
-    if [ ! -d "$d" ]; then
+    d=$(timeout 5 bash -c 'echo /sys/bus/pci/devices/"$1"/infiniband/*' _ "$bdf")
+    if ! sysfs_exists "$d"; then
         echo "$bdf 不是 InfiniBand 设备" >&2
         return 1
     fi
@@ -546,14 +674,14 @@ ipoib_lines() {
     local ns=$1
     local runner='
 for p in /sys/class/net/*; do
-    [ -e "$p/device" ] || continue
-    [ "$(cat "$p/type" 2>/dev/null || true)" = "32" ] || continue
-    echo "$(basename "$p") $(basename "$(readlink -f "$p/device")")"
+    timeout 5 test -e "$p/device" || continue
+    [ "$(timeout 5 cat "$p/type" 2>/dev/null || true)" = "32" ] || continue
+    echo "$(basename "$p") $(basename "$(timeout 5 readlink -f "$p/device")")"
 done'
     if [ "$ns" = "1" ]; then
         bash -c "$runner"
     else
-        ip netns exec "$ns" bash -c "$runner"
+        cmd_limit 60 ip netns exec "$ns" bash -c "$runner"
     fi
 }
 
@@ -564,7 +692,7 @@ lookup_if() {
         echo "1 $line"
         return 0
     fi
-    for ns in $(ip netns list | awk '{print $1}'); do
+    for ns in $(cmd_limit 15 ip netns list | awk '{print $1}'); do
         line=$(ipoib_lines "$ns" | awk -v w="$want" '$2==w {print $1; exit}')
         if [ -n "$line" ]; then
             echo "$ns $line"
@@ -575,10 +703,15 @@ lookup_if() {
 }
 
 get_pcie_cap() {
-    local bdf=$1 cap_ptr ptr cap_id next_ptr
+    local bdf=$1 cap_ptr ptr cap_id next_ptr hops=0
     cap_ptr=$(setpci -s "$bdf" 0x34.B 2>/dev/null) || { echo ""; return; }
     ptr=$((16#$cap_ptr))
     while [ "$ptr" -ne 0 ]; do
+        hops=$((hops + 1))
+        if [ "$hops" -gt 48 ]; then
+            echo ""
+            return
+        fi
         cap_id=$(setpci -s "$bdf" "$(printf '0x%x' "$ptr").B" 2>/dev/null) || { echo ""; return; }
         if [ "$cap_id" = "10" ]; then
             echo "$ptr"
@@ -623,8 +756,8 @@ set_mps_enc() {
 apply_mps_bdf() {
     local bdf=$1 path i
     local chain=()
-    path=$(readlink -f "/sys/bus/pci/devices/$bdf")
-    while [ -e "$path/vendor" ]; do
+    path=$(timeout 5 readlink -f "/sys/bus/pci/devices/$bdf")
+    while sysfs_exists "$path/vendor"; do
         chain+=("$(basename "$path")")
         path=$(dirname "$path")
     done
@@ -686,8 +819,8 @@ lesser_link() {
 check_pcie_path() {
     local bdf=$1 path i dev role cap sta n partner es ew status bad=0
     local chain=() roles=() cap_s=() cap_w=() sta_s=() sta_w=()
-    path=$(readlink -f "/sys/bus/pci/devices/$bdf")
-    while [ -e "$path/vendor" ]; do
+    path=$(timeout 5 readlink -f "/sys/bus/pci/devices/$bdf")
+    while sysfs_exists "$path/vendor"; do
         dev=$(basename "$path")
         chain+=("$dev")
         roles+=("$(pcie_role "$dev")")
@@ -731,7 +864,7 @@ check_pcie_path() {
 }
 
 numa_of() {
-    cat "/sys/bus/pci/devices/$1/numa_node"
+    sysfs_cat "/sys/bus/pci/devices/$1/numa_node"
 }
 
 # 在网卡自己的 NUMA 上选一个核。同一节点上的对端传入 skip，避开同一个核。
@@ -798,7 +931,7 @@ init_ib() {
     for i in $(seq 1 20); do
         all=1
         for dev in /sys/class/infiniband/*; do
-            [ -d "$dev" ] || continue
+            sysfs_isdir "$dev" || continue
             state=$(ibstat "$(basename "$dev")" | awk '/^[[:space:]]*State:/ {print $2; exit}')
             if [ "$state" != "Active" ]; then
                 all=0
@@ -809,7 +942,7 @@ init_ib() {
         sleep 1
     done
     for dev in /sys/class/infiniband/*; do
-        [ -d "$dev" ] || continue
+        sysfs_isdir "$dev" || continue
         dev=$(basename "$dev")
         state=$(ibstat "$dev" | awk '/^[[:space:]]*State:/ {print $2; exit}')
         echo "${dev}  ${state}"
@@ -823,11 +956,11 @@ init_ib() {
 # mlxconfig 的 LINK_TYPE 是下次启动的配置，改完要重启。
 is_ib_now() {
     local bdf=$1 class d ll
-    class=$(cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
+    class=$(sysfs_cat "/sys/bus/pci/devices/$bdf/class" 2>/dev/null || true)
     [ "$class" = "0x020700" ] && return 0
     for d in /sys/bus/pci/devices/"$bdf"/infiniband/*; do
-        [ -e "$d/ports/1/link_layer" ] || continue
-        ll=$(cat "$d/ports/1/link_layer" 2>/dev/null || true)
+        sysfs_exists "$d/ports/1/link_layer" || continue
+        ll=$(sysfs_cat "$d/ports/1/link_layer" 2>/dev/null || true)
         [ "$ll" = "InfiniBand" ] && return 0
     done
     return 1
@@ -836,11 +969,11 @@ is_ib_now() {
 cx_ports_of_slot() {
     local slot=$1 p bdf
     for p in /sys/bus/pci/devices/"${slot}".*; do
-        [ -e "$p" ] || continue
+        sysfs_exists "$p" || continue
         bdf=$(basename "$p")
-        [ -e "$p/physfn" ] && continue
-        [ "$(cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
-        case "$(cat "$p/class" 2>/dev/null || true)" in
+        sysfs_exists "$p/physfn" && continue
+        [ "$(sysfs_cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
+        case "$(sysfs_cat "$p/class" 2>/dev/null || true)" in
             0x020000|0x020700) printf '%s\n' "$bdf" ;;
         esac
     done
@@ -896,7 +1029,7 @@ require_ib_mode() {
         port=$((16#$fn + 1))
         slot=${bdf%.*}
         cfg="${slot}.0"
-        [ -e "/sys/bus/pci/devices/$cfg" ] || cfg=$bdf
+        sysfs_exists "/sys/bus/pci/devices/$cfg" || cfg=$bdf
         key="LINK_TYPE_P${port}"
         val=""
         cfg_out=""
@@ -940,7 +1073,7 @@ require_ib_mode
 ib_phys_up() {
     local dev=$1 s
     dev=$(ibdev_of "$1" 2>/dev/null) || return 1
-    s=$(cat "/sys/class/infiniband/$dev/ports/1/phys_state" 2>/dev/null || echo 0)
+    s=$(sysfs_cat "/sys/class/infiniband/$dev/ports/1/phys_state" 2>/dev/null || echo 0)
     s=${s%%:*}
     [ "$s" = "5" ]
 }
@@ -954,8 +1087,8 @@ all_ib_bdfs() {
     for p in /sys/bus/pci/devices/*; do
         bdf=$(basename "$p")
         is_ib_now "$bdf" || continue
-        [ "$(cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
-        [ -e "$p/physfn" ] && continue
+        [ "$(sysfs_cat "$p/vendor" 2>/dev/null || true)" = "0x15b3" ] || continue
+        sysfs_exists "$p/physfn" && continue
         printf '%s\n' "$bdf"
     done
 }
@@ -978,14 +1111,14 @@ pair_by_slot() {
     declare -A SEEN_SLOT=()
     echo "按同一张卡的两个 function 配对"
     for d in /sys/class/infiniband/*; do
-        [ -d "$d" ] || continue
-        bdf=$(basename "$(readlink -f "$d/device")")
+        sysfs_isdir "$d" || continue
+        bdf=$(basename "$(timeout 5 readlink -f "$d/device")")
         slot=${bdf%.*}
         [ -n "${SEEN_SLOT[$slot]+x}" ] && continue
         SEEN_SLOT[$slot]=1
         funcs=()
         for p in /sys/bus/pci/devices/"${slot}".*/infiniband; do
-            [ -d "$p" ] || continue
+            sysfs_isdir "$p" || continue
             ob=$(basename "$(dirname "$p")")
             is_ib_now "$ob" || continue
             funcs+=("$ob")
@@ -1134,7 +1267,7 @@ elif [ "$use_slot" -eq 1 ]; then
             slot=${one%.*}
             other=""
             for p in /sys/bus/pci/devices/"${slot}".*/infiniband; do
-                [ -d "$p" ] || continue
+                sysfs_isdir "$p" || continue
                 ob=$(basename "$(dirname "$p")")
                 [ "$ob" = "$one" ] && continue
                 is_ib_now "$ob" || continue
@@ -1205,7 +1338,7 @@ setup_side() {
     ons=${loc%% *}
     ifn=${loc##* }
     RESTORE_IF+=("$ifn")
-    if ! ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+    if ! cmd_limit 15 ip netns list | awk '{print $1}' | grep -qx "$ns"; then
         run_cmd ip netns add "$ns"
         CREATED_NS+=("$ns")
     fi
@@ -1221,8 +1354,8 @@ setup_side() {
 
 ib_ctr() {
     local f="/sys/class/infiniband/$1/ports/1/counters/$2" v
-    if [ -r "$f" ]; then
-        read -r v < "$f"
+    v=$(sysfs_cat "$f" 2>/dev/null || true)
+    if [ -n "$v" ]; then
         printf '%s\n' "$v"
     fi
 }
@@ -1311,20 +1444,28 @@ run_one() {
         rm -f "$srv_out" "$cli_out"
         return
     fi
-    local rc=0 sample_file="" err_before=0 bi=0 line prev_ns prev_c prev_s
+    local rc=0 sample_file="" err_before=0 bi=0 line prev_ns prev_c prev_s deadline
     if [ "$mode" = "bi" ]; then
         bi=1
     fi
     if [ "${STRESS_NOW:-0}" = "1" ]; then
         err_before=$(( $(ib_err_total "$sdev") + $(ib_err_total "$cdev") ))
         sample_file=$(mktemp)
-        "${cli_cmd[@]}" >"$cli_out" 2>&1 &
+        cmd_limit $((dur + 30)) "${cli_cmd[@]}" >"$cli_out" 2>&1 &
         CLI_PID=$!
         sleep 1
         prev_ns=$(date +%s%N)
         prev_c=$(ib_ctr "$cdev" port_xmit_data)
         prev_s=$(ib_ctr "$sdev" port_xmit_data)
+        deadline=$(( $(date +%s) + dur + 40 ))
         while kill -0 "$CLI_PID" 2>/dev/null; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "压测客户端超过 $((dur + 40))s 仍未退出，停止采样"
+                kill "$CLI_PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$CLI_PID" 2>/dev/null || true
+                break
+            fi
             sleep "$STRESS_INTERVAL"
             if ! kill -0 "$CLI_PID" 2>/dev/null; then
                 break
@@ -1334,14 +1475,14 @@ run_one() {
                 read -r prev_ns prev_c prev_s _gbps <<< "$line"
             fi
         done
-        wait "$CLI_PID" 2>/dev/null
+        wait_pid "$CLI_PID" $((dur + 40))
         rc=$?
         CLI_PID=""
     else
-        "${cli_cmd[@]}" >"$cli_out" 2>&1
+        cmd_limit $((dur + 30)) "${cli_cmd[@]}" >"$cli_out" 2>&1
         rc=$?
     fi
-    wait "$SRV_PID" 2>/dev/null || true
+    wait_pid "$SRV_PID" 20 || true
     SRV_PID=""
     local bw iters rate qp txd rxd mtu
     bw=$(awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+/ {print $4; exit}' "$cli_out")
@@ -1440,9 +1581,9 @@ run_lat() {
         rm -f "$srv_out" "$cli_out"
         return
     fi
-    "${cli_cmd[@]}" >"$cli_out" 2>&1
+    cmd_limit 600 "${cli_cmd[@]}" >"$cli_out" 2>&1
     local rc=$?
-    wait "$SRV_PID" 2>/dev/null || true
+    wait_pid "$SRV_PID" 20 || true
     SRV_PID=""
     local col lat tmin tmax tavg qp txd mtu
     col=$(awk '/t_typical/ { for (i = 1; i <= NF; i++) if ($i ~ /t_typical/) { print i; exit } }' "$cli_out")
@@ -1569,7 +1710,7 @@ flow_ib_all() {
         cat "${srv_outs[$i]}"
         RESULTS+=("$(printf '%-16s  服务端启动失败' "p${idx}-${label}")")
         kill_tree "${srv_pids[$i]}" TERM
-        wait "${srv_pids[$i]}" 2>/dev/null || true
+        wait_pid "${srv_pids[$i]}" 20 || true
         ready[$i]=0
         rm -f "${srv_outs[$i]}" "${cli_outs[$i]}"
     done
@@ -1584,14 +1725,14 @@ flow_ib_all() {
         show_cli+=("${ex[@]+"${ex[@]}"}" "$sip")
         echo
         echo "[p${idx}-${label}]"
-        stdbuf -oL -eL "${show_cli[@]}" >"${cli_outs[$i]}" 2>&1 &
+        cmd_limit $((DURATION + 30)) stdbuf -oL -eL "${show_cli[@]}" >"${cli_outs[$i]}" 2>&1 &
         cli_pids[$i]=$!
         STRESS_PIDS+=("${cli_pids[$i]}")
     done
     for i in "${!srv_pids[@]}"; do
         [ "${ready[$i]}" = "1" ] || continue
         [ -n "${cli_pids[$i]}" ] || continue
-        wait "${cli_pids[$i]}" 2>/dev/null
+        wait_pid "${cli_pids[$i]}" $((DURATION + 40))
         rc=$?
         IFS='|' read -r idx sns sdev scpu sip cns cdev ccpu uni wbi sbi <<< "${STRESS_READY[$i]}"
         case "$which" in
@@ -1639,7 +1780,7 @@ stress_ib_all() {
     local -a rec_ns=() rec_c=() rec_s=()
     local -a show_srv=() show_cli=() ex=()
     local rec idx sns sdev scpu sip cns cdev ccpu uni wbi sbi
-    local port i pid rc min bi line any t srv_out cli_out bw gbps snap ticks save nsc cse sse
+    local port i pid rc min bi line any t srv_out cli_out bw gbps snap ticks save nsc cse sse deadline
     STRESS_PIDS=()
     bi=0
     [ "$mode" = "bi" ] && bi=1
@@ -1699,7 +1840,7 @@ stress_ib_all() {
         cat "${srv_outs[$i]}"
         RESULTS+=("$(printf '%-18s  FAIL 服务端启动失败' "p${idx}-${label}-stress")")
         kill_tree "${srv_pids[$i]}" TERM
-        wait "${srv_pids[$i]}" 2>/dev/null || true
+        wait_pid "${srv_pids[$i]}" 20 || true
         ready[$i]=0
     done
     for i in "${!srv_pids[@]}"; do
@@ -1719,7 +1860,7 @@ stress_ib_all() {
         show_cli=(ip netns exec "$cns" taskset -c "$ccpu" "$tool" -d "$cdev" -F --report_gbits -s "$SIZE" -D "$STRESS_SEC" -p "${ports[$i]}")
         show_cli+=("${ex[@]+"${ex[@]}"}" "$sip")
         echo "[p${idx}-${label}-stress] dev=${sdev}/${cdev} cpu=${scpu}/${ccpu} size=${SIZE} duration=${STRESS_SEC}s port=${ports[$i]} ${extra}"
-        stdbuf -oL -eL "${show_cli[@]}" >"${cli_outs[$i]}" 2>&1 &
+        cmd_limit $((STRESS_SEC + 30)) stdbuf -oL -eL "${show_cli[@]}" >"${cli_outs[$i]}" 2>&1 &
         cli_pids[$i]=$!
         STRESS_PIDS+=("${cli_pids[$i]}")
     done
@@ -1741,6 +1882,7 @@ stress_ib_all() {
         rec_s[$i]=${prev_s[$i]}
     done
     ticks=0
+    deadline=$(( $(date +%s) + STRESS_SEC + 40 ))
     while true; do
         any=0
         for i in "${!srv_pids[@]}"; do
@@ -1750,6 +1892,19 @@ stress_ib_all() {
             fi
         done
         [ "$any" -eq 1 ] || break
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            say "压测客户端超过 $((STRESS_SEC + 40))s 仍未退出，停止采样"
+            for i in "${!srv_pids[@]}"; do
+                [ -n "${cli_pids[$i]}" ] || continue
+                kill "${cli_pids[$i]}" 2>/dev/null || true
+            done
+            sleep 1
+            for i in "${!srv_pids[@]}"; do
+                [ -n "${cli_pids[$i]}" ] || continue
+                kill -KILL "${cli_pids[$i]}" 2>/dev/null || true
+            done
+            break
+        fi
         sleep 1
         ticks=$((ticks + 1))
         save=0
@@ -1789,7 +1944,7 @@ stress_ib_all() {
     for i in "${!srv_pids[@]}"; do
         [ "${ready[$i]}" = "1" ] || continue
         [ -n "${cli_pids[$i]}" ] || continue
-        wait "${cli_pids[$i]}" 2>/dev/null
+        wait_pid "${cli_pids[$i]}" $((STRESS_SEC + 40))
         rc=$?
         IFS='|' read -r idx sns sdev scpu sip cns cdev ccpu uni wbi sbi <<< "${STRESS_READY[$i]}"
         case "$which" in
@@ -1861,7 +2016,7 @@ for spec in "${PAIR_LIST[@]}"; do
     cdev=$SIDE_DEV
     ping_ok=0
     for _try in $(seq 1 10); do
-        if ip netns exec "$cns" ping -c 1 -W 1 "$sip" >/dev/null; then
+        if cmd_limit 15 ip netns exec "$cns" ping -c 1 -W 1 "$sip" >/dev/null; then
             ping_ok=1
             break
         fi
@@ -1914,7 +2069,11 @@ else
     printf '%s\n' "${RESULTS[@]}"
 fi
 echo "日志: $LOG"
-write_json
+write_json || exit 1
+if [ "${#RESULTS[@]}" -eq 0 ]; then
+    echo "没有测试结果"
+    exit 1
+fi
 if printf '%s\n' "${RESULTS[@]+"${RESULTS[@]}"}" | grep -q FAIL; then
     exit 1
 fi
