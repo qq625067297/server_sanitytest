@@ -1083,8 +1083,9 @@ def _extract_fw_archive(logger, archive_path, platform='yunxi', cfg='cfg1', run_
         )
     if not ret:
         raise RuntimeError("extract firmware archive failed: %s (%s)" % (archive_path, msg))
+    kind = release_for_local_archive(archive_path, release, logger)
     verify_fw_md5(
-        logger, extract_dir, required=md5_required_for_release(release),
+        logger, extract_dir, required=md5_required_for_release(kind),
     )
     filtered = _select_fw_images(logger, get_all_image(dirpath=extract_dir), cfg=cfg)
     if not filtered:
@@ -1606,6 +1607,9 @@ def flashfw_main(
     all_images = []
     if user_inputs:
         try:
+            # 本地包未指定 --release 时按文件名判定；版本检查与 MD5 用同一结果。
+            release = resolve_user_flash_release(release, user_inputs)
+            logger.info("[flash] user package release=%s", release)
             all_images = _prepare_flash_images(
                 logger, ip, username, password, user_inputs,
                 platform=platform, cfg=cfg, release=release,
@@ -1614,6 +1618,8 @@ def flashfw_main(
             logger.error("Prepare/upload user firmware failed: %s", e)
             return False
     else:
+        if not normalize_release(release):
+            release = "release"
         if git_or_svn == 'git':
             compiled_tar = get_fw_image_from_compile(
                 projectname, platform, logger, release_type=release, branch=fw_branch or "master",
@@ -1718,7 +1724,10 @@ def main():
         "--cfg", default="cfg1",
         help="多配置时选 cfgN（默认 cfg1，可 cfg0/cfg1/cfg2/…）；包内仅一种配置则忽略",
     )
-    parser.add_argument("--release", default='release', help="版本目录：release 或 debug")
+    parser.add_argument(
+        "--release", default=None,
+        help="release 或 debug。svn/git 省略时仍按 release；本地压缩包省略时按文件名判定",
+    )
     parser.add_argument(
         "--fw-branch", default="master",
         help="git 编译前切换分支短名（默认 master → remotes/origin/master；不存在则编译前报错）",

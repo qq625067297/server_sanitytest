@@ -22,8 +22,18 @@ __all__ = [
     "parse_md5_manifest",
     "_find_md5_manifests",
     "md5_required_for_release",
+    "infer_release_from_filename",
+    "normalize_release",
+    "release_for_local_archive",
+    "resolve_user_flash_release",
     "verify_fw_md5",
 ]
+
+
+_RELEASE_TOKEN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(debug|release)(?:[^a-z0-9]|$)",
+    re.I,
+)
 
 
 def _is_fw_archive(path):
@@ -81,6 +91,63 @@ def _find_md5_manifests(root):
 def md5_required_for_release(release):
     """Release packages must carry md5.txt. Debug packages may omit it."""
     return str(release or "").strip().lower() != "debug"
+
+
+def normalize_release(release):
+    """Return ``debug`` / ``release``, or None when the caller did not choose."""
+    text = str(release or "").strip().lower()
+    if text in ("debug", "release"):
+        return text
+    return None
+
+
+def infer_release_from_filename(path):
+    """Infer debug/release from an archive name. None when the name has neither token."""
+    name = os.path.basename(str(path or ""))
+    hits = [m.group(1).lower() for m in _RELEASE_TOKEN_RE.finditer(name)]
+    if not hits:
+        return None
+    return hits[-1]
+
+
+def release_for_local_archive(path, release, logger=None):
+    """MD5 rule for a user-supplied archive.
+
+    An explicit ``--release`` wins. Otherwise use the filename token, and if the
+    name has neither token keep the previous default ``release``.
+    """
+    explicit = normalize_release(release)
+    if explicit:
+        return explicit
+    inferred = infer_release_from_filename(path)
+    chosen = inferred or "release"
+    if logger:
+        logger.info(
+            "[fw-md5] %s -> %s (%s)",
+            os.path.basename(str(path or "")),
+            chosen,
+            "filename" if inferred else "default release",
+        )
+    return chosen
+
+
+def resolve_user_flash_release(release, paths):
+    """Version-check release for user-supplied firmware files.
+
+    Explicit choice wins. With no choice, debug only when every named archive
+    says debug; otherwise keep release.
+    """
+    explicit = normalize_release(release)
+    if explicit:
+        return explicit
+    named = []
+    for path in paths or []:
+        kind = infer_release_from_filename(path)
+        if kind:
+            named.append(kind)
+    if named and all(kind == "debug" for kind in named):
+        return "debug"
+    return "release"
 
 
 def verify_fw_md5(logger, extract_dir, required=True):

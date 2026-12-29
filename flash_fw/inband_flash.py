@@ -137,7 +137,9 @@ def find_fw_image_bin(extract_dir: str) -> str:
 
 
 def _extract_archive_to(logger, archive_path: str, extract_dir: str, release: str = "release") -> str:
-    from flash_fw.flashfw_main import _is_fw_archive, md5_required_for_release, verify_fw_md5
+    from flash_fw.flashfw_main import (
+        _is_fw_archive, md5_required_for_release, release_for_local_archive, verify_fw_md5,
+    )
 
     archive_path = os.path.abspath(str(archive_path))
     if not os.path.isfile(archive_path) or not _is_fw_archive(archive_path):
@@ -161,8 +163,9 @@ def _extract_archive_to(logger, archive_path: str, extract_dir: str, release: st
         )
     if not ret:
         raise RuntimeError("extract failed: %s (%s)" % (archive_path, msg))
+    kind = release_for_local_archive(archive_path, release, logger)
     verify_fw_md5(
-        logger, extract_dir, required=md5_required_for_release(release),
+        logger, extract_dir, required=md5_required_for_release(kind),
     )
     return extract_dir
 
@@ -784,6 +787,13 @@ def flashfw_inband_main(
 
     path_args = (fw_image_path1, fw_image_path2, fw_image_path3, fw_image_path4)
     has_paths = any(str(p or "").strip() for p in path_args)
+    from flash_fw.flashfw_main import normalize_release, resolve_user_flash_release
+    local_inputs = [p for p in (fw_tar, old_fw_tar, *path_args) if str(p or "").strip()]
+    # 本地包未指定 --release 时保留 None，解压时按文件名判定 MD5。
+    # 从 SVN 拉包时省略 --release 仍走 release 目录。
+    svn_release = normalize_release(release)
+    if not svn_release:
+        svn_release = resolve_user_flash_release(None, local_inputs) if local_inputs else "release"
 
     new_fw = new_ver_s = new_ver = None
     new_by_index = {}
@@ -795,7 +805,7 @@ def flashfw_inband_main(
             git_or_svn=git_or_svn,
             platform=platform,
             projectname=projectname,
-            release=release,
+            release=svn_release,
             run_dir=run_dir,
         )
         new_fw, new_ver_s, new_ver = prepare_inband_package(
@@ -825,7 +835,7 @@ def flashfw_inband_main(
             old_fw_tar=old_fw_tar,
             platform=platform,
             projectname=projectname,
-            release=release,
+            release=svn_release,
             run_dir=run_dir,
         )
         old_fw, old_ver_s, old_ver = prepare_inband_package(

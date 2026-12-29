@@ -6,7 +6,14 @@ import os
 import tempfile
 import unittest
 
-from flash_fw.flashfw_main import md5_required_for_release, parse_md5_manifest, verify_fw_md5
+from flash_fw.flashfw_main import (
+    infer_release_from_filename,
+    md5_required_for_release,
+    parse_md5_manifest,
+    release_for_local_archive,
+    resolve_user_flash_release,
+    verify_fw_md5,
+)
 
 
 def _md5(data):
@@ -64,6 +71,28 @@ class FwMd5Test(unittest.TestCase):
             with self.assertLogs(self.logger, level="WARNING") as caught:
                 verify_fw_md5(self.logger, root, required=False)
             self.assertTrue(any("no md5.txt" in line for line in caught.output))
+
+    def test_filename_selects_debug_or_release(self):
+        self.assertEqual(
+            infer_release_from_filename("yunxi_yunduv104_debug_20261224.zip"),
+            "debug",
+        )
+        self.assertEqual(
+            infer_release_from_filename("/tmp/huazhi_yunduv_release_20261014.tar.gz"),
+            "release",
+        )
+        self.assertIsNone(infer_release_from_filename("output.tar.gz"))
+        self.assertEqual(release_for_local_archive("pkg_debug.zip", None), "debug")
+        self.assertEqual(release_for_local_archive("pkg_debug.zip", "release"), "release")
+        self.assertEqual(release_for_local_archive("output.tar.gz", None), "release")
+        self.assertEqual(
+            resolve_user_flash_release(None, ["a_debug.zip", "b_debug.tar.gz"]),
+            "debug",
+        )
+        self.assertEqual(
+            resolve_user_flash_release(None, ["a_debug.zip", "b_release.zip"]),
+            "release",
+        )
 
     def test_debug_release_does_not_require_manifest(self):
         self.assertFalse(md5_required_for_release("debug"))

@@ -134,8 +134,9 @@ def flash_options(git_or_svn_default=None):
             help="多配置机型选 cfgN（默认 cfg1）。包内仅一个 all_image（含新版 unified multi-cfg）或仅一种 cfg 时忽略",
         ),
         click.option(
-            "--release", default="release", show_default=True,
-            help="版本目录：release 或 debug（svn .../{release}）",
+            "--release", default=None,
+            help="release 或 debug。svn/git 省略时仍按 release；"
+                 "本地压缩包省略时按文件名里的 debug/release 判定",
         ),
         click.option(
             "--fw-branch", default="master", show_default=True,
