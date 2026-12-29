@@ -162,7 +162,17 @@ def _size_mb_for(disk, path, is_file, size_mb):
         return want
     want = max(want, RAW_STRESS_MB)
     try:
-        sectors = int((Path("/sys/class/block") / disk["name"] / "size").read_text().strip())
+        size_path = str(Path("/sys/class/block") / disk["name"] / "size")
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.stdout.write(open(sys.argv[1], encoding='utf-8').read())",
+             size_path],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, text=True,
+        )
+        if proc.returncode != 0:
+            raise OSError("nvme size read failed")
+        sectors = int((proc.stdout or "").strip())
         device_mb = max(1, sectors * 512 // (1024 * 1024))
         return min(want, device_mb)
     except (OSError, ValueError):

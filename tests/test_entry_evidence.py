@@ -97,6 +97,27 @@ class EntryEvidenceTest(unittest.TestCase):
                 )
             self.assertNotEqual(result.exit_code, 0)
 
+    def test_nvme_missing_pass_is_not_success(self):
+        from sanitytest import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_local(argv, logger=None, **_kwargs):
+                summary = os.path.join(tmp, "run", "summary.json")
+                os.makedirs(os.path.dirname(summary), exist_ok=True)
+                with open(summary, "w", encoding="utf-8") as fh:
+                    json.dump({"cases": []}, fh)
+                return 0
+
+            runner = CliRunner()
+            with patch("nvme_perf.cli_entry.resolve_run_log_dirs", return_value=(tmp, "run")), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.start"), \
+                 patch("comm.standalone_switchinfo.StandaloneSwitchinfo.finish", return_value=0), \
+                 patch("nvme_perf.remote_runner.run_local", side_effect=fake_local):
+                result = runner.invoke(
+                    cli, ["nvme_perf_main", "--local"], catch_exceptions=False,
+                )
+            self.assertNotEqual(result.exit_code, 0)
+
     def test_nvme_skip_plus_failed_finish_fails(self):
         from sanitytest import cli
 
@@ -189,6 +210,7 @@ class EntryEvidenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             runner = CliRunner()
             with patch("comm.lane_margin_entry.resolve_run_log_dirs", return_value=(tmp, "run")), \
+                 patch("comm.run_snapshots.clear_remote_leftover_snapshots"), \
                  patch(
                      "comm.standalone_switchinfo.StandaloneSwitchinfo.start",
                      side_effect=SystemExit(1),

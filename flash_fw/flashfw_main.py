@@ -87,7 +87,7 @@ def _fw_local_run_dir(run_id=None):
 
 
 def _set_fw_latest(run_id):
-    """Point artifacts/build/latest → runs/<run_id> for svn/git fallback."""
+    """Point artifacts/build/latest → runs/<run_id> for local retention."""
     latest = get_fw_latest_dir()
     target = get_fw_run_dir(run_id)
     try:
@@ -525,7 +525,9 @@ def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_t
     :param password: 目标设备密码
     """
     if not fw_tar:
-        fw_tar = _latest_output_tar() or _build_path("output.tar.gz")
+        raise RuntimeError(
+            "firmware archive is required; leftover artifacts/build/latest is not a flash source"
+        )
     fw_tar = os.path.abspath(str(fw_tar))
     if run_dir:
         extract_base = run_dir
@@ -537,14 +539,24 @@ def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_t
         else:
             _rid, extract_base = _fw_local_run_dir()
     extract_dir = os.path.join(extract_base, "output")
-    # 查找all_image文件
-    ret, msg = callcmd(
+    # 查找all_image文件。zip 不能走 tar xf；解压失败必须停，不能沿用旧目录。
+    callcmd(
         logger,
-        'rm -rf %s; mkdir -p %s; tar xf %s -C %s' % (
-            shlex.quote(extract_dir), shlex.quote(extract_dir),
-            shlex.quote(fw_tar), shlex.quote(extract_dir),
-        ),
+        "rm -rf %s; mkdir -p %s" % (shlex.quote(extract_dir), shlex.quote(extract_dir)),
     )
+    lower = fw_tar.lower()
+    if lower.endswith(".zip"):
+        ret, msg = callcmd(
+            logger,
+            "unzip -oq %s -d %s" % (shlex.quote(fw_tar), shlex.quote(extract_dir)),
+        )
+    else:
+        ret, msg = callcmd(
+            logger,
+            "tar xf %s -C %s" % (shlex.quote(fw_tar), shlex.quote(extract_dir)),
+        )
+    if not ret:
+        raise RuntimeError("extract firmware archive failed: %s (%s)" % (fw_tar, msg))
     # release 包必须有 md5.txt；debug 缺清单只警告。有清单时仍逐文件核对。
     verify_fw_md5(
         logger, extract_dir, required=md5_required_for_release(release),
@@ -614,6 +626,33 @@ def _pair_uart_image(pair):
     if len(pair) >= 3:
         return pair[0], pair[1], pair[2]
     return pair[0], pair[1], None
+
+
+def _pair_diag_index(pair, fallback=0):
+    """diagnostics ``-i`` is the inventory Index, not Switch ID.
+
+    Dual-die boards can share one Switch ID. Using that ID as ``-i`` checks
+    the same chip twice and can miss the other die.
+    """
+    if pair and len(pair) >= 4 and pair[3] is not None and str(pair[3]).strip() != "":
+        try:
+            return int(pair[3])
+        except (TypeError, ValueError):
+            pass
+    try:
+        return int(fallback)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _uart_pair(port, image, sid, diag_index=None):
+    """UART pair. ``diag_index`` is diagnostics --list Index when known."""
+    if diag_index is None:
+        return (port, image, sid)
+    try:
+        return (port, image, sid, int(diag_index))
+    except (TypeError, ValueError):
+        return (port, image, sid)
 
 
 def _board_tag(switch_id, fallback_index=0, sid_counts=None, mep_bdf=""):
@@ -822,10 +861,18 @@ def _append_standalone_uart_pairs(logger, pairs, images, map_detail, sid_counts)
             raise RuntimeError(
                 "standalone UART %s sid=%s has no firmware image" % (port, sid)
             )
-        out.append((port, img, sid))
+        used_indexes = set()
+        for pair in out:
+            idx = _pair_diag_index(pair, -1)
+            if idx >= 0:
+                used_indexes.add(idx)
+        next_idx = 0
+        while next_idx in used_indexes:
+            next_idx += 1
+        out.append(_uart_pair(port, img, sid, next_idx))
         logger.info(
             "[flash] standalone pair board=%s uart=%s <-> image=%s (inband missed this switch)",
-            _board_tag(sid, fallback_index=len(out) - 1, sid_counts=sid_counts, mep_bdf=probe.get("mep_bdf") or ""),
+            _board_tag(sid, fallback_index=next_idx, sid_counts=sid_counts, mep_bdf=probe.get("mep_bdf") or ""),
             port, img,
         )
     return out
@@ -941,7 +988,7 @@ def _build_auto_uart_pairs(
                 pass
             sid = sw.get("switch_id")
             board = board_label_for_switch(sw, sid_counts)
-            pairs.append((port, img, sid))
+            pairs.append(_uart_pair(port, img, sid, row.get("index")))
             logger.info(
                 "[flash] pair board=%s uart=%s <-> image=%s (%s, idx=%s bdf=%s)",
                 board, port, img, how, row.get("index"), sw.get("mep_bdf") or "-",
@@ -988,7 +1035,8 @@ def _build_auto_uart_pairs(
         if not port:
             raise RuntimeError("no free UART left for image: %s" % img)
         used_ports.add(port)
-        pairs.append((port, img, sid))
+        # No inventory: filename swN is Switch ID, not diagnostics Index.
+        pairs.append(_uart_pair(port, img, sid, len(pairs)))
         logger.info(
             "[flash] pair board=%s uart=%s <-> image=%s",
             _board_tag(sid, fallback_index=len(pairs) - 1, sid_counts=sid_counts),
@@ -1005,7 +1053,7 @@ def _build_auto_uart_pairs(
                 continue
             sid = p.get("switch_id")
             used_ports.add(p["port"])
-            pairs.append((p["port"], shared, sid))
+            pairs.append(_uart_pair(p["port"], shared, sid, len(pairs)))
             logger.info(
                 "[flash] pair board=%s uart=%s <-> shared image=%s",
                 _board_tag(sid, fallback_index=len(pairs) - 1, sid_counts=sid_counts),
@@ -1237,7 +1285,19 @@ def flash_all_image(
                 return False, []
             want_sid = _image_switch_index(img)
             sid = want_sid if want_sid is not None else i
-            uart_pairs.append((ordered_uarts[i], img, sid))
+            # Explicit uart1.. correspond to slot 0.., which is diagnostics Index
+            # when the operator follows the CLI order. Switch ID is not that index.
+            diag_index = i
+            for row in rows or []:
+                try:
+                    if int(row.get("index")) == int(i):
+                        diag_index = int(row.get("index"))
+                        if want_sid is None and row.get("switch_id") is not None:
+                            sid = row.get("switch_id")
+                        break
+                except (TypeError, ValueError):
+                    continue
+            uart_pairs.append(_uart_pair(ordered_uarts[i], img, sid, diag_index))
         logger.info("[flash] using explicit uart override: %s", uart_pairs)
     else:
         # Auto map via reboottest: collect_switch_inventory + resolve_uart_map
@@ -1473,13 +1533,21 @@ def _verify_flashed_versions(
     logger, ip, username, password, uart_pairs, release, diag_bin=None, workflow=False,
 ):
     """Verify FW version per flashed image; expected version from image@0x1000."""
+    from collections import Counter
+    sid_counts = Counter(
+        str(sid) for _uart, _image, sid in (
+            _pair_uart_image(pair) for pair in (uart_pairs or [])
+        ) if sid is not None
+    )
     for index, pair in enumerate(uart_pairs or []):
         uart, image, sid = _pair_uart_image(pair)
-        # Prefer Switch ID as diagnostics -i index when known.
-        dev_index = int(sid) if sid is not None else index
+        # diagnostics -i follows --list Index. Switch ID is not that index
+        # when two dies share a SID, or when SID and Index differ.
+        dev_index = _pair_diag_index(pair, index)
         logger.info(
             "[flash] verify board=%s image=%s diag_index=%s",
-            _board_tag(sid, fallback_index=index), image, dev_index,
+            _board_tag(sid, fallback_index=dev_index, sid_counts=sid_counts),
+            image, dev_index,
         )
         try:
             ok = check_fw_version(
@@ -1640,16 +1708,17 @@ def flashfw_main(
                     projectname=projectname, platform=platform, cfg=cfg, release=release,
                 )
             except Exception as e:
-                logger.warning(f"Get fw image from svn failed: {e}")
+                logger.error("Get fw image from svn failed: %s", e)
+                return False
             if not all_images:
-                fallback_tar = _latest_output_tar()
-                if not fallback_tar or not os.path.exists(fallback_tar):
-                    logger.error("No svn fw image available and no compiled output.tar.gz found.")
-                    return False
-                logger.info(f"Use existing compiled image tar: {fallback_tar}")
-                all_images = upload_fw(logger, ip, username, password, platform=platform, cfg=cfg, fw_tar=fallback_tar, release=release)
+                logger.error("No svn fw image available for %s/%s/%s.", platform, projectname, release)
+                return False
         else:
-            logger.error(f"Unsupported git_or_svn: {git_or_svn}")
+            logger.error(
+                "firmware source required: pass --fw-tar/--fw-image-path, "
+                "or --git-or-svn git|svn (got %r)",
+                git_or_svn,
+            )
             return False
 
     if not all_images:

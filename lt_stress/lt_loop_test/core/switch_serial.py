@@ -279,9 +279,44 @@ def _read_until_idle_or_prompt(
     return b"".join(chunks)
 
 
+def _open_serial_timed(factory, timeout_s=10.0):
+    box = {}
+    done = threading.Event()
+    abandoned = threading.Event()
+
+    def _open():
+        try:
+            port = factory()
+        except Exception as exc:
+            if not abandoned.is_set():
+                box["err"] = exc
+            done.set()
+            return
+        if abandoned.is_set():
+            try:
+                port.close()
+            except Exception:
+                pass
+            return
+        box["port"] = port
+        done.set()
+
+    worker = threading.Thread(target=_open, daemon=True)
+    worker.start()
+    if not done.wait(float(timeout_s)):
+        abandoned.set()
+        raise TimeoutError("serial open timed out after %ss" % timeout_s)
+    if "err" in box:
+        raise box["err"]
+    return box.get("port")
+
+
 def unlock_switch_cli(port: str, password: str = DEFAULT_PASSWORD, baud: int = BAUDRATE_DEFAULT, timeout: float = 5.0) -> str:
     pys = _ensure_pyserial()
-    ser = pys.Serial(port, int(baud), timeout=0.1, write_timeout=5)
+    ser = _open_serial_timed(
+        lambda: pys.Serial(port, int(baud), timeout=0.1, write_timeout=5),
+        timeout_s=10.0,
+    )
     try:
         try:
             ser.reset_input_buffer()
@@ -831,7 +866,10 @@ class SwitchSerial:
             if waited:
                 self._log(logging.DEBUG, "UART 已获取串行锁: %s waited=%.1fs", dev, time.time() - t0)
             # serial_check: timeout=10
-            ser = pys.Serial(dev, self.baud, timeout=10, write_timeout=5)
+            ser = _open_serial_timed(
+                lambda: pys.Serial(dev, self.baud, timeout=10, write_timeout=5),
+                timeout_s=10.0,
+            )
             try:
                 try:
                     ser.reset_input_buffer()

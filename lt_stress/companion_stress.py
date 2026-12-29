@@ -26,6 +26,64 @@ GPU_SUITES = frozenset({
 })
 
 
+def _sysfs_text_timed(path, timeout_s=5.0, max_bytes=256):
+    """Read a small sysfs node in a child process. Timeout raises."""
+    script = (
+        "import sys\n"
+        "with open(sys.argv[1], 'r', encoding='utf-8', errors='ignore') as fh:\n"
+        "    sys.stdout.write(fh.read(int(sys.argv[2])))\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, str(path), str(int(max_bytes))],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out, _err = proc.communicate(timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+        raise TimeoutError("sysfs read timeout: %s" % path)
+    if proc.returncode != 0:
+        raise OSError("sysfs read failed: %s" % path)
+    return (out or b"").decode("utf-8", "replace")
+
+
+def _sysfs_names_timed(path, timeout_s=5.0):
+    """List a sysfs directory in a child process. Timeout raises."""
+    script = (
+        "import os, sys\n"
+        "for name in os.listdir(sys.argv[1]):\n"
+        "    sys.stdout.write(name + '\\n')\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out, _err = proc.communicate(timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+        raise TimeoutError("sysfs list timeout: %s" % path)
+    if proc.returncode != 0:
+        return []
+    return [line for line in (out or b"").decode("utf-8", "replace").splitlines() if line]
+
+
 def companion_dir_for(log_dir: str, suite: str) -> str:
     """One companion evidence directory per suite and run."""
     return os.path.join(log_dir or ".", "companion", suite)
@@ -160,7 +218,8 @@ def _eligible_nics(live):
                      if any(a.get("scope") == "global" for a in row.get("addr_info", [])))
 
     def eligible(bdf):
-        interfaces = list((Path("/sys/bus/pci/devices") / bdf / "net").iterdir())
+        net_dir = Path("/sys/bus/pci/devices") / bdf / "net"
+        interfaces = [net_dir / name for name in _sysfs_names_timed(str(net_dir))]
         return all(n.name not in protected and not (n / "master").exists()
                    and not list(n.glob("upper_*")) for n in interfaces)
 
@@ -552,7 +611,10 @@ def _gpu_activity(bdfs):
 def _sample(plan, net_marker, include_gpu=True):
     values = []
     for disk in plan["disks"]:
-        stats = (Path("/sys/class/block") / disk["name"] / "stat").read_text().split()
+        stats = _sysfs_text_timed(
+            str(Path("/sys/class/block") / disk["name"] / "stat"),
+            max_bytes=256,
+        ).split()
         values.append(int(stats[2]) + int(stats[6]))
     if plan["run_net"]:
         values.append(net_marker.stat().st_mtime_ns if net_marker.exists() else 0)

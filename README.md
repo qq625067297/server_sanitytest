@@ -148,7 +148,7 @@ artifacts/logs/reboot/<tag>/anomaly_<tag>_<i>/
 | --- | --- |
 | `--fw-tar` | 执行机本地压缩包（`.tar.gz` / `.tgz` / `.tar` / `.zip`）：本机解压 → 找 `all_image*.bin` → 上传 DUT |
 | `--fw-image-path1` .. `--fw-image-path4` | 执行机本地 `.bin` 或压缩包（对应 sw-0..sw-3，最多 4 路）；也可是 DUT 上已有绝对路径 |
-| 未指定上述参数 | 走 `--git-or-svn`（git 编译 / svn 拉取），失败可回退 `artifacts/build/latest/output.tar.gz`（或旧路径 `artifacts/build/output.tar.gz`） |
+| 未指定上述参数 | 走 `--git-or-svn`（git 编译 / svn 拉取）。拉取或编译失败则本次烧录失败，不回退其它目录里的旧包 |
 | `--fw-branch` | **仅 git 编译**：短名即可（默认 `master`），自动对应 `remotes/origin/<name>`；clone 后强制 checkout 并举证 `HEAD == remotes/origin/<name>`，不存在或切不过则**编译前失败**。job YAML 写 `fw_branch` |
 
 > `./build-platform.sh <platform> ...` 的第一个参数是 `--platform`，**不是** git 分支；分支是否切成功看日志里的 `[fw-git] proven_branch=...` / `branch switch proven`。
@@ -191,7 +191,7 @@ bash scripts/run_flashfw.sh HOST USER PASS --fw-tar /tmp/xxx.tar.gz --tool /opt/
 
 1. 执行机本地 `--fw-tar` / `--fw-image-path*` → 解压/上传 DUT
 2. Flash：没有串口设备时带外烧录记为 skip。串口少于带内则按串口异常停止。只有单独烧录允许带内少于或等于串口；workflow 有串口时要求带内与串口数量一致
-3. 未指定本地固件时 SVN/git 可回退 `artifacts/build/latest/output.tar.gz`（兼容旧 `artifacts/build/output.tar.gz`）
+3. 未指定本地固件时 SVN/git 必须拿到本次对应包；失败则停止，不烧 `artifacts/build/latest` 里的旧包
 4. 并行烧录 SSH 超时覆盖整段 `--flash-timeout`；git clone/build/pack 使用 `compile_cmd_timeout`（默认 1800s）
 5. git：`--fw-branch`（默认 master）→ `remotes/origin/<branch>`；编译机命令一律 `bash -c "..."`（登录壳可能是 sh/csh）
 6. 烧录后：`reboot_and_wait_os(after_flash=True)`（有 BMC 优先 IPMI power cycle，并举证 boot_id）→ 版本检查
@@ -250,7 +250,7 @@ git：同一仓库 URL，但**每次编译用独立 `work_dir`**（`{repo}__{run
 - `--platform asic`：`./build-firmware.sh all <project> <platform> pack all <release|debug>`
 - pack：非 asic 打整个 `platform/output`；asic 打 `work_dir/output`
 
-本地产物落在 `artifacts/build/runs/<run_id>/`，`artifacts/build/latest` 指向最近一次成功结果（svn 无更新时可回退）。
+本地产物落在 `artifacts/build/runs/<run_id>/`，`artifacts/build/latest` 指向最近一次成功结果，只作本机留存，不作为 SVN 失败后的烧录来源。
 
 **编译机与账号**（`comm/config/lab_config.yaml`）：
 
@@ -486,7 +486,7 @@ python3 sanitytest.py run --job comm/config/workflow_sanitytest.yaml
   ```text
   artifacts/build/runs/<run_id>/     # 每次 git/svn/--fw-tar 独立目录
     output.tar.gz / output/ / fw_extract/ / svn/
-  artifacts/build/latest -> runs/<run_id>   # 最近成功，供回退
+  artifacts/build/latest -> runs/<run_id>   # 最近成功，仅本机留存
   ```
   编译机远端为 `{repo}__<run_id>/`（如 `yundu__20261123…`，结束后删除）；勿多人共用旧固定 `yundu/` / `output/`。
 - **日志横幅按入口区分**：`flashfw start` / `reboot stress test start` / `crosslink_fun start`

@@ -2,7 +2,12 @@
 """
 PCIe Link Training Loop Test - Unified Entry (Intel lt_loop Type0~7)
 """
-from concurrent.futures import CancelledError, wait as _futures_wait, FIRST_COMPLETED
+from concurrent.futures import (
+    CancelledError,
+    TimeoutError as FuturesTimeoutError,
+    wait as _futures_wait,
+    FIRST_COMPLETED,
+)
 from core.pcie_types import (
     PortType, TestMode, TestAborted, TestConfig, TestResult,
     get_logger, _sanitize_bdf_for_name, _normalize_pci_bdf, _strip_prefix, _strip_0x,
@@ -1057,13 +1062,19 @@ def main():
                     "强制串行" if serial else ("串行" if jobs <= 1 else "并行"),
                 )
 
-                def _consume_one(dev: str, fut, timeout_s: Optional[float] = None) -> Optional[Tuple[str, Exception]]:
-                    """等这个 device 的模式跑完。
+                def _mode_wait_s(cur_mode: TestMode) -> float:
+                    raw = getattr(args, "count", None)
+                    if raw is None:
+                        loops = 100 if cur_mode in (
+                            TestMode.SPEED_CHANGE_ALL, TestMode.SPEED_CHANGE_MINMAX,
+                        ) else 10
+                    else:
+                        loops = max(1, int(raw))
+                    # 每轮含复位和恢复。必须有上限，避免 worker 卡在内核时套件死等。
+                    return max(900.0, float(loops) * 180.0)
 
-                    timeout_s 为空表示一直等到结束或 stop。以前串行默认 15s，
-                    Type5 一轮超过 15s 会被当成空异常，并置 stop，本口再记成
-                    「其它设备失败」。
-                    """
+                def _consume_one(dev: str, fut, timeout_s: Optional[float] = None) -> Optional[Tuple[str, Exception]]:
+                    """等这个 device 的模式跑完。超时返回失败，不再一直等到 stop。"""
                     deadline = None if timeout_s is None else time.time() + float(timeout_s)
                     while True:
                         wait_s = 0.5
@@ -1080,7 +1091,10 @@ def main():
                             fut.result(timeout=wait_s)
                             logger.info("设备 %s 模式 %s 完成", dev, mode.value)
                             return None
-                        except TimeoutError:
+                        except (TimeoutError, FuturesTimeoutError):
+                            # Python 3.10: fut.result(timeout) raises
+                            # concurrent.futures.TimeoutError, which is not
+                            # builtins.TimeoutError. Treat both as a poll slice.
                             continue
                         except (TestAborted, CancelledError) as e:
                             logger.info("设备 %s 已停止: %s", dev, e)
@@ -1097,7 +1111,7 @@ def main():
                         if stop_event.is_set() or user_interrupt:
                             break
                         fut = executor.submit(run_one_mode_for_device, dev, testers[dev], mode)
-                        err = _consume_one(dev, fut)
+                        err = _consume_one(dev, fut, timeout_s=_mode_wait_s(mode))
                         if err is not None:
                             errors.append(err)
                             stop_event.set()
@@ -1108,18 +1122,31 @@ def main():
                         for dev in batch
                     }
                     pending = set(futures)
+                    batch_deadline = time.time() + _mode_wait_s(mode)
                     while pending:
                         if stop_event.is_set() or user_interrupt:
                             for fut in list(pending):
                                 fut.cancel()
+                        remain = batch_deadline - time.time()
+                        if remain <= 0:
+                            for fut in list(pending):
+                                dev = futures[fut]
+                                logger.error(
+                                    "设备 %s 模式 %s 等待结果超时 (>%.0fs)",
+                                    dev, mode.value, _mode_wait_s(mode),
+                                )
+                                errors.append((dev, TimeoutError("wait result timeout")))
+                                fut.cancel()
+                            stop_event.set()
+                            break
                         done, pending = _futures_wait(
-                            pending, timeout=0.5, return_when=FIRST_COMPLETED,
+                            pending, timeout=min(0.5, remain), return_when=FIRST_COMPLETED,
                         )
                         if not done:
                             continue
                         for fut in done:
                             dev = futures[fut]
-                            err = _consume_one(dev, fut)
+                            err = _consume_one(dev, fut, timeout_s=_mode_wait_s(mode))
                             if err is not None:
                                 errors.append(err)
                                 stop_event.set()

@@ -85,7 +85,7 @@ def register(cli):
             skipped = bool(summary.get("skipped"))
             if not summary and rc == 0:
                 rc = 1
-            if summary and not skipped and summary.get("pass") is False and rc == 0:
+            if summary and not skipped and summary.get("pass") is not True and rc == 0:
                 rc = 1
             cases = []
             for case in summary.get("cases") or []:

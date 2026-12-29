@@ -31,6 +31,8 @@ from .pcie_types import (
     sysfs_driver_name_timed,
     sysfs_exists_timed,
     sysfs_nvme_state_timed,
+    sysfs_listdir_timed,
+    sysfs_realpath_timed,
 )
 
 # Switch 端口发现 / device id 过滤（模块级函数已抽出；此处再导出，调用点不变）。
@@ -180,6 +182,8 @@ class PCIeDevice:
             for bdf in _sysfs_list_pci_bdfs():
                 if _pci_sysfs_id_hex(bdf, "vendor") == "10de":
                     return True
+        except TimeoutError:
+            raise
         except Exception as e:
             self.logger.warning("检查 NVIDIA GPU 失败(按无 GPU 处理): %s", e)
         return False
@@ -1362,7 +1366,7 @@ class PCIeDevice:
         if bdf is None:
             bdf = self.bdf
         try:
-            real = os.path.realpath(self._sysfs_path(bdf))
+            real = sysfs_realpath_timed(self._sysfs_path(bdf), timeout_s=5.0)
             cur = os.path.dirname(real)
             while cur and cur != "/":
                 name = os.path.basename(cur)
@@ -1412,6 +1416,7 @@ class PCIeDevice:
         my_gen = 0
         leader = False
         expected = 1
+        wait_deadline = time.time() + 180.0
         with _USP_SBR_WAVE_LOCK:
             my_gen = _USP_SBR_WAVE_GEN
             _USP_SBR_WAVE_ARRIVED += 1
@@ -1428,6 +1433,11 @@ class PCIeDevice:
                     and _USP_SBR_WAVE_ARRIVED < _USP_SBR_WAVE_EXPECTED
                 ):
                     self._check_stop()
+                    if time.time() >= wait_deadline:
+                        raise TimeoutError(
+                            "USP SBR 等待同波汇合超时 (>180s): bdf=%s arrived=%s expected=%s"
+                            % (bdf, _USP_SBR_WAVE_ARRIVED, _USP_SBR_WAVE_EXPECTED)
+                        )
                     _USP_SBR_WAVE_CV.wait(timeout=0.5)
             if _USP_SBR_WAVE_RESCAN_DONE_GEN >= my_gen:
                 self.logger.info(
@@ -1457,6 +1467,10 @@ class PCIeDevice:
         with _USP_SBR_WAVE_LOCK:
             while _USP_SBR_WAVE_RESCAN_DONE_GEN < my_gen:
                 self._check_stop()
+                if time.time() >= wait_deadline:
+                    raise TimeoutError(
+                        "USP SBR 等待共用 pci_rescan 超时 (>180s): bdf=%s" % bdf
+                    )
                 _USP_SBR_WAVE_CV.wait(timeout=0.5)
         self.logger.info(
             "USP SBR: bdf=%s 同波共用 pci_rescan 已完成，继续本口恢复",
@@ -1956,8 +1970,7 @@ class PCIeDevice:
         bus_hex = "%02x" % int(sec_bus)
         out: List[str] = []
         try:
-            for ent in os.scandir("/sys/bus/pci/devices"):
-                name = ent.name
+            for name in sysfs_listdir_timed("/sys/bus/pci/devices", timeout_s=5.0):
                 if not _is_full_bdf_name(name):
                     continue
                 s = name.lower()
@@ -1966,6 +1979,8 @@ class PCIeDevice:
                 if s[5:7] != bus_hex:
                     continue
                 out.append(s)
+        except TimeoutError:
+            raise
         except Exception:
             return []
         return sorted(out)
@@ -2119,13 +2134,14 @@ class PCIeDevice:
             bdf = self.bdf
         try:
             parent = _normalize_pci_bdf(bdf)
-            parent_real = Path(self._sysfs_path(parent)).resolve()
+            parent_real = sysfs_realpath_timed(self._sysfs_path(parent), timeout_s=5.0)
             children: List[str] = []
-            for ent in os.scandir(str(parent_real)):
-                name = ent.name
+            for name in sysfs_listdir_timed(parent_real, timeout_s=5.0):
                 if _is_full_bdf_name(name):
                     children.append(name.lower())
             return sorted(set(children))
+        except TimeoutError:
+            raise
         except Exception as e:
             self.logger.warning("获取子设备失败(忽略): bdf=%s err=%s", bdf, e)
             return []

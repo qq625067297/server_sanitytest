@@ -382,6 +382,8 @@ def _shared_upload_members():
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "comm/switch_endpoints.py",
+        "comm/sysfs_timed.py",
+        "comm/serial_open.py",
         "comm/dut_resources.py",
         "lt_stress/__init__.py",
         "lt_stress/diag_resolve.py",

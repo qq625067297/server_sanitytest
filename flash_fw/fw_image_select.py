@@ -91,11 +91,10 @@ def _select_fw_images(logger, images, cfg="cfg1"):
     want_n = int(want[3:])  # strip "cfg"
     filtered = [f for f in images if want_n in _cfg_ids_in_path(f)]
     if not filtered:
-        logger.warning(
-            "[flash] multi-cfg %s but no image for %s; keep all %s",
-            sorted(cfgs_seen), want, len(images),
+        raise RuntimeError(
+            "multi-cfg package has %s but no image for %s"
+            % (sorted(cfgs_seen), want)
         )
-        return images
     logger.info(
         "[flash] multi-cfg %s → select %s → %s image(s)",
         sorted(cfgs_seen), want, len(filtered),

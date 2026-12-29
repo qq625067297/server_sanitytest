@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .pcie_types import _normalize_pci_bdf
+from .pcie_types import _normalize_pci_bdf, sysfs_exists_timed, sysfs_read_text_timed
 from .switch_serial import SwitchSerial, normalize_uart_text
 
 # 宿主机 sysfs 计数器名（与 aer_dev_correctable 一致）
@@ -36,20 +36,22 @@ _UART_CE_LINE_RE = re.compile(
 def _read_sysfs_aer_correctable(bdf: str) -> Optional[Dict[str, int]]:
     nb = _normalize_pci_bdf(bdf)
     path = f"/sys/bus/pci/devices/{nb}/aer_dev_correctable"
-    if not os.path.isfile(path):
-        return None
-    out: Dict[str, int] = {}
     try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                parts = line.strip().split()
-                if len(parts) >= 2 and parts[0] in _HOST_CE_KEYS:
-                    try:
-                        out[parts[0]] = int(parts[1])
-                    except ValueError:
-                        continue
+        if not sysfs_exists_timed(path, timeout_s=5.0):
+            return None
+        text = sysfs_read_text_timed(path, timeout_s=5.0, max_bytes=4096)
+    except TimeoutError:
+        raise
     except Exception:
         return None
+    out: Dict[str, int] = {}
+    for line in str(text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[0] in _HOST_CE_KEYS:
+            try:
+                out[parts[0]] = int(parts[1])
+            except ValueError:
+                continue
     return out or None
 
 

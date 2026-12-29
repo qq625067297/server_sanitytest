@@ -184,6 +184,50 @@ def job_default_map(flat, drop_keys=("entry",)):
     return out
 
 
+_REBOOT_MODES = frozenset(("warm", "cold", "ac"))
+_INBAND_MODES = frozenset(("once", "cycle"))
+
+
+def isolate_entry_job_params(entry, flat, step_flat=None):
+    """Drop shared-job keys that belong to another entry.
+
+    ``reboot.mode`` / ``reboot.count`` flatten onto the same Click names as
+    ``flashfw_inband_main --mode`` and ``lane_margin_main --count``. A shared
+    workflow job must keep reboot defaults on ``reboot_main`` only. A step may
+    still set its own ``mode`` / ``count``.
+    """
+    out = dict(flat or {})
+    step_flat = step_flat or {}
+    name = str(entry or "").strip()
+    mode = str(out.get("mode") or "").strip().lower()
+    step_mode = str(step_flat.get("mode") or "").strip().lower()
+
+    if name == "reboot_main":
+        if step_mode in _REBOOT_MODES:
+            out["mode"] = step_mode
+        elif mode and mode not in _REBOOT_MODES:
+            out.pop("mode", None)
+    elif name == "flashfw_inband_main":
+        if step_mode in _INBAND_MODES:
+            out["mode"] = step_mode
+        elif mode not in _INBAND_MODES:
+            out.pop("mode", None)
+    elif mode in _REBOOT_MODES or mode in _INBAND_MODES:
+        out.pop("mode", None)
+
+    if name == "reboot_main":
+        if "count" in step_flat and step_flat.get("count") is not None:
+            out["count"] = step_flat["count"]
+    elif name == "lane_margin_main":
+        if "count" in step_flat and step_flat.get("count") is not None:
+            out["count"] = step_flat["count"]
+        else:
+            out.pop("count", None)
+    else:
+        out.pop("count", None)
+    return out
+
+
 # When CLI uses a short alias for lt_stress_main, inject --suite default.
 ENTRY_SUITE_HINTS = suite_hints()
 

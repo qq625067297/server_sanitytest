@@ -837,6 +837,10 @@ def run_workflow(
                 os.environ.pop("CASE_MAP_JSON", None)
             merged = merge_step_flat(base_flat, step.get("flat") or {})
             pin_step_crosslink_config(job_data, step.get("flat") or {}, merged, entry)
+            from comm.job_config import isolate_entry_job_params
+            merged = isolate_entry_job_params(
+                entry, merged, step_flat=step.get("flat") or {},
+            )
             msg = "==== workflow step [%s] entry=%s ====" % (label, entry)
             if logger:
                 logger.info("%s", msg)

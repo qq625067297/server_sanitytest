@@ -9,6 +9,7 @@ import unittest
 from lt_stress.lt_loop_test.core.pcie_device import PCIeDevice
 from lt_stress.lt_loop_test.core.pcie_types import (
     sysfs_exists_timed,
+    sysfs_listdir_timed,
     sysfs_nvme_state_timed,
     sysfs_read_bytes_timed,
     sysfs_read_text_timed,
@@ -68,6 +69,12 @@ class LtLoopSysfsTimeoutTest(unittest.TestCase):
         with open(state, "w", encoding="utf-8") as fh:
             fh.write("live\n")
         self.assertEqual(sysfs_nvme_state_timed(tmp, timeout_s=2.0), "live")
+
+    def test_sysfs_listdir_returns_names(self):
+        tmp = tempfile.mkdtemp()
+        with open(os.path.join(tmp, "0000:01:00.0"), "w", encoding="utf-8") as fh:
+            fh.write("")
+        self.assertIn("0000:01:00.0", sysfs_listdir_timed(tmp, timeout_s=2.0))
 
 
 if __name__ == "__main__":

@@ -57,7 +57,14 @@ class BaselineSwitchidAlignTest(unittest.TestCase):
                 return published
 
             logger = mock.Mock()
+
+            def _clear(*_a, **_k):
+                calls.append("clear")
+
             with mock.patch(
+                "comm.run_snapshots.clear_remote_leftover_snapshots",
+                side_effect=_clear,
+            ), mock.patch(
                 "stress.reboottest.host_inventory.collect_host_inventory",
             ), mock.patch(
                 "stress.reboottest.runner.prepare_host_support_files",
@@ -85,7 +92,7 @@ class BaselineSwitchidAlignTest(unittest.TestCase):
                 )
 
         self.assertEqual(
-            calls, ["collect", "inventory", "port_bdf", "align", "publish"],
+            calls, ["clear", "collect", "inventory", "port_bdf", "align", "publish"],
         )
         self.assertTrue(path.endswith("published_std.json"))
 

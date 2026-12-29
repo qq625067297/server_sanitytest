@@ -120,6 +120,11 @@ def collect_and_publish_baseline(
         prepare_host_support_files,
     )
     from comm.logger import get_log_dir
+    from comm.run_snapshots import clear_remote_leftover_snapshots
+
+    # switchinfo reads /home/port_bdf.json. A leftover from an earlier run
+    # would assign USP switch ids before this run rebuilds the map.
+    clear_remote_leftover_snapshots(logger, host, username, password)
 
     try:
         collect_host_inventory(

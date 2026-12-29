@@ -159,6 +159,40 @@ def sysfs_nvme_state_timed(root, timeout_s=5.0):
     return text or None
 
 
+def sysfs_listdir_timed(path, timeout_s=5.0):
+    """List a sysfs directory in a child process. Timeout raises."""
+    script = (
+        "import os, sys\n"
+        "for name in os.listdir(sys.argv[1]):\n"
+        "    sys.stdout.write(name + '\\n')\n"
+    )
+    raw = _sysfs_child(
+        [sys.executable, "-c", script, str(path)],
+        timeout_s=timeout_s,
+        what="列举",
+        path=path,
+        capture=True,
+    )
+    text = (raw or b"").decode("utf-8", "replace")
+    return [line for line in text.splitlines() if line]
+
+
+def sysfs_realpath_timed(path, timeout_s=5.0):
+    """Resolve a sysfs path in a child process. Timeout raises."""
+    script = (
+        "import os, sys\n"
+        "sys.stdout.write(os.path.realpath(sys.argv[1]))\n"
+    )
+    raw = _sysfs_child(
+        [sys.executable, "-c", script, str(path)],
+        timeout_s=timeout_s,
+        what="解析",
+        path=path,
+        capture=True,
+    )
+    return (raw or b"").decode("utf-8", "replace").strip()
+
+
 def sysfs_driver_name_timed(link, timeout_s=5.0):
     """Return the bound driver name, or '' when unbound. Timeout raises."""
     script = (
@@ -516,29 +550,35 @@ def _reload_pci_driver(
 ) -> bool:
     bdf = _normalize_pci_bdf(bdf)
     dev_path = Path("/sys/bus/pci/devices") / bdf
-    if not dev_path.exists():
+    if not sysfs_exists_timed(str(dev_path), timeout_s=5.0):
         logger.error("网卡设备不存在: %s", bdf)
         return False
 
     driver_link = dev_path / "driver"
     driver_name = ""
-    if driver_link.exists():
+    if sysfs_exists_timed(str(driver_link), timeout_s=5.0):
         try:
             driver_name = sysfs_driver_name_timed(str(driver_link), timeout_s=5.0)
+        except TimeoutError:
+            raise
         except Exception:
             driver_name = ""
 
     module_name = ""
     try:
         mod_link = driver_link / "module"
-        if mod_link.exists():
-            module_name = os.path.basename(os.readlink(mod_link))
+        if sysfs_exists_timed(str(mod_link), timeout_s=5.0):
+            module_name = os.path.basename(
+                sysfs_realpath_timed(str(mod_link), timeout_s=5.0)
+            )
+    except TimeoutError:
+        raise
     except Exception:
         module_name = ""
 
-    if driver_link.exists():
+    if sysfs_exists_timed(str(driver_link), timeout_s=5.0):
         unbind = driver_link / "unbind"
-        if unbind.exists():
+        if sysfs_exists_timed(str(unbind), timeout_s=5.0):
             try:
                 _sysfs_write(unbind, bdf)
                 logger.info("网卡已解绑: %s", bdf)
@@ -562,15 +602,17 @@ def _reload_pci_driver(
 
     if not driver_name:
         driver_link2 = dev_path / "driver"
-        if driver_link2.exists():
+        if sysfs_exists_timed(str(driver_link2), timeout_s=5.0):
             try:
                 driver_name = sysfs_driver_name_timed(str(driver_link2), timeout_s=5.0)
+            except TimeoutError:
+                raise
             except Exception:
                 driver_name = ""
 
     if driver_name:
         bind = Path("/sys/bus/pci/drivers") / driver_name / "bind"
-        if bind.exists():
+        if sysfs_exists_timed(str(bind), timeout_s=5.0):
             try:
                 _sysfs_write(bind, bdf)
                 logger.info("网卡已绑定到驱动: %s driver=%s", bdf, driver_name)
@@ -588,14 +630,16 @@ def _reload_pci_driver(
     while time.time() < deadline:
         if stop_event is not None and stop_event.is_set():
             return False
-        if not dev_path.exists():
+        if not sysfs_exists_timed(str(dev_path), timeout_s=5.0):
             break
-        if (dev_path / "driver").exists():
+        if sysfs_exists_timed(str(dev_path / "driver"), timeout_s=5.0):
             net_dir = dev_path / "net"
-            if net_dir.exists():
+            if sysfs_exists_timed(str(net_dir), timeout_s=5.0):
                 try:
-                    if any(net_dir.iterdir()):
+                    if sysfs_listdir_timed(str(net_dir), timeout_s=5.0):
                         return True
+                except TimeoutError:
+                    raise
                 except Exception:
                     pass
         time.sleep(0.2)
@@ -621,11 +665,13 @@ def _ip_netns_list() -> List[str]:
 def _bdf_locate_ifname_any_ns(bdf: str) -> Optional[Tuple[str, str]]:
     bdf_n = _normalize_pci_bdf(bdf)
     net_dir = Path("/sys/bus/pci/devices") / bdf_n / "net"
-    if net_dir.exists():
+    if sysfs_exists_timed(str(net_dir), timeout_s=5.0):
         try:
-            names = sorted([x.name for x in net_dir.iterdir() if x.name])
+            names = sorted([name for name in sysfs_listdir_timed(str(net_dir), timeout_s=5.0) if name])
             if names:
                 return ("root", names[0])
+        except TimeoutError:
+            raise
         except Exception:
             pass
 
@@ -735,8 +781,12 @@ def _pci_sysfs_id_hex(bdf: str, field: str) -> str:
     bdf_n = _normalize_pci_bdf(bdf)
     p = Path("/sys/bus/pci/devices") / bdf_n / field
     try:
-        v = p.read_text(encoding="utf-8", errors="ignore").strip()
+        if not sysfs_exists_timed(str(p), timeout_s=5.0):
+            return ""
+        v = sysfs_read_text_timed(str(p), timeout_s=5.0, max_bytes=64).strip()
         return _strip_0x(v)
+    except TimeoutError:
+        raise
     except Exception:
         return ""
 
@@ -760,10 +810,11 @@ def _is_full_bdf_name(name: str) -> bool:
 def _sysfs_list_pci_bdfs() -> List[str]:
     out: List[str] = []
     try:
-        for ent in os.scandir("/sys/bus/pci/devices"):
-            name = ent.name
+        for name in sysfs_listdir_timed("/sys/bus/pci/devices", timeout_s=5.0):
             if _is_full_bdf_name(name):
                 out.append(name.lower())
+    except TimeoutError:
+        raise
     except Exception:
         return []
     return sorted(out)

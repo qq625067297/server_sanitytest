@@ -44,7 +44,14 @@ def _open_serial(serialport, read_timeout=0.1):
     # Short inter-byte timeout: we poll and accumulate ourselves.
     # A long Serial(timeout=wait) + sleep + single read_all() overflows the
     # kernel TTY buffer (~4KB) when commands dump large tables (e.g. ec off).
-    return serial.Serial(serialport, BAUDRATE, timeout=read_timeout, write_timeout=5)
+    try:
+        from comm.serial_open import open_serial_timed
+    except ImportError:
+        from serial_open import open_serial_timed
+    return open_serial_timed(
+        lambda: serial.Serial(serialport, BAUDRATE, timeout=read_timeout, write_timeout=5),
+        timeout_s=10.0,
+    )
 
 
 def _drain_available(ser, max_chunk=65536):

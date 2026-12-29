@@ -673,7 +673,14 @@ def unlock_uarts(logger: logging.Logger, password: str = "sudo@2025") -> None:
 
     for port in sorted(_glob.glob("/dev/ttyUSB*") + _glob.glob("/dev/ttyACM*")):
         try:
-            ser = serial.Serial(port, 230400, timeout=0.1, write_timeout=5)
+            try:
+                from comm.serial_open import open_serial_timed
+            except ImportError:
+                from serial_open import open_serial_timed
+            ser = open_serial_timed(
+                lambda: serial.Serial(port, 230400, timeout=0.1, write_timeout=5),
+                timeout_s=10.0,
+            )
         except Exception as e:
             logger.warning("UART open %s failed: %s", port, e)
             continue
@@ -1775,7 +1782,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
         timeout=60,
     )
     for name in (
-        "serial_check.py", "resolve_uart_map.py", "uart_map_snapshot.py",
+        "serial_check.py", "resolve_uart_map.py", "serial_open.py", "uart_map_snapshot.py",
         "port_bdf_snapshot.py",
         "lane_margin_test.py",
         "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",

@@ -191,7 +191,7 @@ def remotecmd(cmd, logger, host, username, password, timeout=120, connect_timeou
         except Exception:
             pass
 
-def remote_cmd(logger, command, ip='192.168.10.67', username='root', password='1', port=22, real_time_output=True, save_path=None, save_mode="w", encoding="utf-8", retry_times=3, get_pty=False):
+def remote_cmd(logger, command, ip='192.168.10.67', username='root', password='1', port=22, real_time_output=True, save_path=None, save_mode="w", encoding="utf-8", retry_times=3, get_pty=False, timeout=120):
     for attempt in range(retry_times):
         client = None
         try:
@@ -207,11 +207,13 @@ def remote_cmd(logger, command, ip='192.168.10.67', username='root', password='1
                 file_handle = open(save_path, save_mode, encoding=encoding, errors="ignore")
 
             try:
+                deadline = (time.time() + float(timeout)) if timeout else None
                 result = read_exec_output(
                     stdout.channel,
                     logger,
                     encoding=encoding,
                     chunk_size=4096,
+                    deadline=deadline,
                     real_time=False,
                     stdio_echo=real_time_output,
                     swallow_recv_errors=False,
@@ -219,6 +221,13 @@ def remote_cmd(logger, command, ip='192.168.10.67', username='root', password='1
                     collect=True,
                     file_handle=file_handle,
                 )
+                if result.timed_out:
+                    try:
+                        stdout.channel.close()
+                    except Exception:
+                        pass
+                    logger.error("命令执行超时 (>%ss): %s", timeout, command)
+                    return False, "timeout"
                 exit_code = result.exit_code
                 stdout_data = result.stdout
                 stderr_data = result.stderr

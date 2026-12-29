@@ -42,6 +42,8 @@ def _remote_switch_nics(logger, host, username, password):
     subprocess.run(ssh + ["mkdir -p %s/comm" % remote_dir], check=False, timeout=30)
     scp(host, username, password, os.path.join(here, "comm", "switch_endpoints.py"),
         remote_dir + "/comm/switch_endpoints.py")
+    scp(host, username, password, os.path.join(here, "comm", "sysfs_timed.py"),
+        remote_dir + "/comm/sysfs_timed.py")
     init_py = os.path.join(here, "comm", "__init__.py")
     if os.path.isfile(init_py):
         scp(host, username, password, init_py, remote_dir + "/comm/__init__.py")
@@ -59,15 +61,21 @@ def _remote_switch_nics(logger, host, username, password):
 
 def _carrier_up(bdf, host, username, password, local):
     if local:
+        from comm.sysfs_timed import sysfs_isdir, sysfs_listdir, sysfs_read_text
         base = "/sys/bus/pci/devices/%s/net" % bdf
-        if not os.path.isdir(base):
+        try:
+            if not sysfs_isdir(base):
+                return False
+            names = sysfs_listdir(base)
+        except TimeoutError:
             return False
-        for name in os.listdir(base):
+        for name in names:
             path = os.path.join(base, name, "carrier")
             try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    if fh.read().strip() == "1":
-                        return True
+                if sysfs_read_text(path, max_bytes=8).strip() == "1":
+                    return True
+            except TimeoutError:
+                return False
             except OSError:
                 continue
         return False

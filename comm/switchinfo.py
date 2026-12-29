@@ -35,6 +35,40 @@ try:
 except ImportError:
     from switchinfo_records import *  # noqa: F401,F403
 
+def _sysfs_dir_exists_timed(path, timeout_s=5.0):
+    """Return True when the sysfs directory exists. Timeout raises."""
+    import subprocess
+    script = (
+        "import os, sys\n"
+        "sys.exit(0 if os.path.isdir(sys.argv[1]) else 1)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        try:
+            proc.communicate(timeout=float(timeout_s))
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.communicate(timeout=0.5)
+            except Exception:
+                pass
+            raise TimeoutError("sysfs dir probe timeout: %s" % path)
+        return proc.returncode == 0
+    finally:
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+
 def _read_config_bytes_timed(path, size, timeout_s=5.0):
     """Read PCI config in a child so a stuck config access cannot hang collect."""
     import subprocess
@@ -1089,7 +1123,12 @@ def local_liveness_probe(logger, std_path="/home/switchinfo_std.json"):
     sw = PCIEUtils(logger, mode="local")
     for bdf in from_links(rows):
         sys_dir = os.path.join(syspath, bdf)
-        if not os.path.isdir(sys_dir):
+        try:
+            present = _sysfs_dir_exists_timed(sys_dir)
+        except TimeoutError:
+            reasons.append("%s sysfs 探测超时" % bdf)
+            continue
+        if not present:
             reasons.append("%s 已不在设备树上" % bdf)
             continue
         cfg_vendor, cfg_device, header = sw.read_live_config(bdf)

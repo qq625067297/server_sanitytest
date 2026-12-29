@@ -6,6 +6,7 @@ import subprocess
 import re
 import serial
 import time
+import threading
 import argparse
 import pexpect
 
@@ -34,8 +35,40 @@ def set_logger(board):
     log.propagate = False
     return log
 
+def _open_serial(serialport, timeout=10):
+    box = {}
+    done = threading.Event()
+    abandoned = threading.Event()
+
+    def _open():
+        try:
+            port = serial.Serial(serialport, BAUDRATE, timeout=timeout, write_timeout=5)
+        except Exception as exc:
+            if not abandoned.is_set():
+                box["err"] = exc
+            done.set()
+            return
+        if abandoned.is_set():
+            try:
+                port.close()
+            except Exception:
+                pass
+            return
+        box["port"] = port
+        done.set()
+
+    worker = threading.Thread(target=_open, daemon=True)
+    worker.start()
+    if not done.wait(10):
+        abandoned.set()
+        raise Exception("Serial port open timed out: %s" % serialport)
+    if "err" in box:
+        raise box["err"]
+    return box.get("port")
+
+
 def sersend(cmd, serialport=SERIALPORT):
-    ser = serial.Serial(serialport, BAUDRATE, timeout=10, write_timeout=5)
+    ser = _open_serial(serialport, timeout=10)
     ser.write(b"\r")
     ser.write(f"{cmd}\r".encode("utf-8"))
     time.sleep(1)
@@ -51,7 +84,7 @@ def sersend(cmd, serialport=SERIALPORT):
 
 def checkserialport(serialport=SERIALPORT):
     try:
-        ser = serial.Serial(serialport, BAUDRATE, timeout=10, write_timeout=5)
+        ser = _open_serial(serialport, timeout=10)
         ser.write(b"\r")
         time.sleep(1)
         retdata = ser.read_all()
@@ -151,6 +184,7 @@ def reset_fw(serialport=SERIALPORT, read_timeout_sec=60):
     child.sendline('9')
     index = child.expect([ 'Begin execute 9:' ] + [pexpect.EOF, pexpect.TIMEOUT], timeout=5)
     child.close()
+    return 0
 
 def get_version(serialport=SERIALPORT):
     checkserialport(serialport)
@@ -222,7 +256,9 @@ def main():
     if flash_status != 0:
         logger.error("flash firmware failed")
         return 1
-    reset_fw(serialport=SERIALPORT)
+    if reset_fw(serialport=SERIALPORT):
+        logger.error("reset firmware failed")
+        return 1
     version = get_version(serialport=SERIALPORT)
     if version is None:
         logger.error("get firmware version failed")
@@ -232,4 +268,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

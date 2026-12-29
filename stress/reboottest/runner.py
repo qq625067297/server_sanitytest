@@ -828,6 +828,7 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
     helper_pairs = [
         ("comm/serial_check.py", "/home/serial_check.py"),
         ("comm/resolve_uart_map.py", "/home/resolve_uart_map.py"),
+        ("comm/serial_open.py", "/home/serial_open.py"),
         *switch_scripts,
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
     ]

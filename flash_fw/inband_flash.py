@@ -583,13 +583,14 @@ def _reboot_wait(
 def _check_versions(
     logger, host, username, password,
     *, indices: Sequence[int], expect_ver: str, diag_bin: str, local_fw: str,
+    release: str = "release",
 ) -> None:
     from flash_fw.flashfw_main import check_fw_version
 
     for idx in indices:
         ok = check_fw_version(
             logger, host, username, password, local_fw,
-            release="release", index=int(idx), diag_bin=diag_bin,
+            release=release or "release", index=int(idx), diag_bin=diag_bin,
         )
         if not ok:
             raise RuntimeError(
@@ -613,6 +614,7 @@ def flash_inband_round(
     bmc_ip=None, bmc_user=None, bmc_pass=None,
     ssh_timeout=120, cmd_timeout=40, wait_os_timeout=900, post_wait=90,
     local_fw_by_index: Optional[dict] = None,
+    release: str = "release",
 ) -> None:
     """dl+toggle → reboot → check → reboot again.
 
@@ -660,6 +662,7 @@ def flash_inband_round(
         _check_versions(
             logger, host, username, password,
             indices=[idx], expect_ver=expect_ver, diag_bin=diag_bin, local_fw=loc,
+            release=release,
         )
     _reboot_wait(
         logger, host, username, password,
@@ -677,6 +680,7 @@ def _switch_indices(logger, host, username, password, diag_bin: str, cmd_timeout
         logger, host, username, password, diag_bin,
         cmd_timeout=max(90, int(cmd_timeout or 40)),
         retries=20, retry_delay=8, require_rows=True,
+        prefer_snapshot=False,
     )
     indices = []
     for r in rows or []:
@@ -863,6 +867,7 @@ def flashfw_inband_main(
             ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
             wait_os_timeout=wait_os_timeout, post_wait=post_wait,
             local_fw_by_index=by_index or None,
+            release=svn_release,
         )
         logger.info(
             "inband round %s expect=%s --------------------------------------- [Pass]",

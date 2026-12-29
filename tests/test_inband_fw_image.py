@@ -158,6 +158,16 @@ class SelectFwImagesTest(unittest.TestCase):
         out = _select_fw_images(log, imgs, cfg="cfg1")
         self.assertEqual(out, [imgs[1]])
 
+    def test_multi_cfg_missing_requested_cfg_fails(self):
+        log = logging.getLogger("cfg-select")
+        imgs = [
+            "/pkg/cfg0_board/all_image.bin",
+            "/pkg/cfg1_board/all_image.bin",
+        ]
+        with self.assertRaises(RuntimeError) as ctx:
+            _select_fw_images(log, imgs, cfg="cfg2")
+        self.assertIn("no image for cfg2", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

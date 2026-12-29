@@ -12,6 +12,15 @@ import os
 import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
+try:
+    from comm.sysfs_timed import (
+        sysfs_isdir, sysfs_listdir, sysfs_read_bytes, sysfs_read_text, sysfs_realpath,
+    )
+except ImportError:
+    from sysfs_timed import (
+        sysfs_isdir, sysfs_listdir, sysfs_read_bytes, sysfs_read_text, sysfs_realpath,
+    )
+
 
 _BDF_RE = re.compile(
     r"^(?:[0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$"
@@ -111,18 +120,20 @@ def workflow_switchinfo_path() -> str:
 
 def _read_text(path: str) -> str:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return fh.read().strip()
-    except OSError:
+        return sysfs_read_text(path).strip()
+    except TimeoutError:
+        raise
+    except Exception:
         return ""
 
 
 def _pci_port_type_from_config(bdf: str) -> Optional[int]:
     path = "/sys/bus/pci/devices/%s/config" % norm_bdf(bdf)
     try:
-        with open(path, "rb") as fh:
-            cfg = fh.read(256)
-    except OSError:
+        cfg = sysfs_read_bytes(path, size=256)
+    except TimeoutError:
+        raise
+    except Exception:
         return None
     if len(cfg) < 0x40:
         return None
@@ -160,7 +171,7 @@ def _pci_port_type(bdf: str) -> Optional[int]:
 
 
 def _parent_bdf(bdf: str) -> str:
-    path = os.path.realpath("/sys/bus/pci/devices/%s" % bdf)
+    path = sysfs_realpath("/sys/bus/pci/devices/%s" % bdf)
     parent = os.path.basename(os.path.dirname(path))
     if _BDF_RE.match(parent or ""):
         return norm_bdf(parent)
@@ -222,10 +233,10 @@ def gpus_from_rows(rows: Sequence[dict]) -> List[str]:
 def scan_live_gpus() -> List[str]:
     """Display/3D controllers, including those not under a switch."""
     root = "/sys/bus/pci/devices"
-    if not os.path.isdir(root):
+    if not sysfs_isdir(root):
         return []
     out = []
-    for name in sorted(os.listdir(root)):
+    for name in sorted(sysfs_listdir(root)):
         class_code = _read_text(os.path.join(root, name, "class")).lower()
         if class_code.startswith("0x03"):
             out.append(norm_bdf(name))
@@ -266,10 +277,10 @@ def _is_switch_mgmt_nvme(bdf: str) -> bool:
 
 def scan_live(kind: str) -> List[str]:
     root = "/sys/bus/pci/devices"
-    if not os.path.isdir(root):
+    if not sysfs_isdir(root):
         return []
     out = []
-    for name in sorted(os.listdir(root)):
+    for name in sorted(sysfs_listdir(root)):
         bdf = norm_bdf(name)
         base = os.path.join(root, name)
         class_code = _read_text(os.path.join(base, "class")).lower()
@@ -299,14 +310,14 @@ def discover(kind: str, switchinfo_path: str = "") -> List[str]:
 def nvme_namespaces(bdf: str) -> List[str]:
     """Block namespaces for one NVMe controller, e.g. ``nvme2n1``."""
     base = "/sys/bus/pci/devices/%s/nvme" % norm_bdf(bdf)
-    if not os.path.isdir(base):
+    if not sysfs_isdir(base):
         return []
     names = []
-    for ctrl in sorted(os.listdir(base)):
+    for ctrl in sorted(sysfs_listdir(base)):
         ctrl_dir = os.path.join(base, ctrl)
-        if not os.path.isdir(ctrl_dir):
+        if not sysfs_isdir(ctrl_dir):
             continue
-        for item in sorted(os.listdir(ctrl_dir)):
+        for item in sorted(sysfs_listdir(ctrl_dir)):
             if re.fullmatch(r"nvme\d+n\d+", item):
                 names.append(item)
     return names

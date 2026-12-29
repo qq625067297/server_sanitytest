@@ -26,7 +26,8 @@ from comm.entry_registry import default_map_commands, entry_choice_names
 from comm.entry_support import LOGS_ROOT, _emit_final_verdict
 from comm.logger import run_stamp
 from comm.job_config import (
-    KNOWN_ENTRIES, job_default_map, load_job_config, resolve_entry,
+    KNOWN_ENTRIES, isolate_entry_job_params, job_default_map, load_job_config,
+    resolve_entry,
 )
 from comm.logger import get_log_dir
 
@@ -61,7 +62,9 @@ def cli(ctx, job):
         ctx.obj["job_data"] = loaded.get("data")
     ctx.obj["job_flat"] = flat
     dm = job_default_map(flat)
-    ctx.default_map = {name: dict(dm) for name in default_map_commands()}
+    ctx.default_map = {
+        name: isolate_entry_job_params(name, dm) for name in default_map_commands()
+    }
 
 
 @cli.command("run")
@@ -176,7 +179,8 @@ def run_cmd(ctx, job, entry, list_steps):
     if cmd is None:
         raise click.UsageError("unknown entry: %s" % name)
     param_names = {p.name for p in cmd.params if p.name}
-    kwargs = {k: v for k, v in flat.items() if k in param_names}
+    isolated = isolate_entry_job_params(name, flat)
+    kwargs = {k: v for k, v in isolated.items() if k in param_names}
     job_path = (ctx.obj or {}).get("job_path") or path
     if job_path:
         click.echo("job: %s → %s" % (job_path, name), err=True)

@@ -18,6 +18,7 @@ import sys
 import os
 import time
 import re
+import threading
 from typing import Optional, Tuple, Sequence
 
 
@@ -111,11 +112,28 @@ def connect_client(client, host, port, username, password, timeout):
 
 
 def open_sftp(client, timeout):
-    sftp = client.open_sftp()
+    """Open an SFTP channel without waiting past ``timeout``."""
+    limit = float(timeout) if timeout else 60.0
+    box = {}
+
+    def _open():
+        try:
+            box["sftp"] = client.open_sftp()
+        except Exception as exc:
+            box["err"] = exc
+
+    worker = threading.Thread(target=_open, daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        raise TimeoutError("open sftp timed out after %ss" % limit)
+    if "err" in box:
+        raise box["err"]
+    sftp = box.get("sftp")
     try:
         chan = sftp.get_channel()
         if chan is not None:
-            chan.settimeout(float(timeout))
+            chan.settimeout(limit)
     except Exception:
         pass
     return sftp
@@ -358,7 +376,7 @@ class SSHClient:
         save_path: Optional[str] = None,
         save_mode: str = "w",
         encoding: str = "utf-8",
-        timeout: Optional[float] = None,
+        timeout: Optional[float] = 120,
     ) -> Tuple[bool, str]:
         """
         执行远程命令

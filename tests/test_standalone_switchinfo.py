@@ -322,7 +322,7 @@ class LivenessProbeTest(unittest.TestCase):
                 })], fh)
             with patch("comm.switchinfo.wake_idle_gpu_links") as wake, \
                  patch("comm.switchinfo.PCIEUtils", FakeSW), \
-                 patch("comm.switchinfo.os.path.isdir", return_value=True):
+                 patch("comm.switchinfo._sysfs_dir_exists_timed", return_value=True):
                 self.assertEqual(local_liveness_probe(Log(), std), 0)
             wake.assert_called()
 
@@ -359,7 +359,7 @@ class LivenessProbeTest(unittest.TestCase):
                 })], fh)
             with patch("comm.switchinfo.wake_idle_gpu_links"), \
                  patch("comm.switchinfo.PCIEUtils", FakeSW), \
-                 patch("comm.switchinfo.os.path.isdir", return_value=True):
+                 patch("comm.switchinfo._sysfs_dir_exists_timed", return_value=True):
                 self.assertEqual(local_liveness_probe(Log(), std), 1)
 
 

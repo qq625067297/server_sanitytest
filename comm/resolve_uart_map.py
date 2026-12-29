@@ -65,7 +65,14 @@ def _drain(ser, overall_timeout=2.0, idle_settle=0.25):
 
 def unlock_switch_cli(port, password=DEFAULT_PASSWORD, timeout=5.0):
     """Open UART, send password if prompted, leave CLI logged in until next reset."""
-    ser = serial.Serial(port, BAUDRATE, timeout=0.1, write_timeout=5)
+    try:
+        from comm.serial_open import open_serial_timed
+    except ImportError:
+        from serial_open import open_serial_timed
+    ser = open_serial_timed(
+        lambda: serial.Serial(port, BAUDRATE, timeout=0.1, write_timeout=5),
+        timeout_s=10.0,
+    )
     try:
         try:
             ser.reset_input_buffer()

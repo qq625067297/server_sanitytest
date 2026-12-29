@@ -36,7 +36,19 @@ def clear_remote_leftover_snapshots(logger, host, username, password) -> None:
     from comm.ssh_ops import remotecmd
 
     cmd = "rm -f " + " ".join(LEFTOVER_SNAPSHOTS)
-    remotecmd(cmd, logger, host, username, password, timeout=30, quiet=True)
+    rc = remotecmd(cmd, logger, host, username, password, timeout=30, quiet=True)
+    if rc != 0:
+        raise RuntimeError(
+            "clear DUT leftover snapshots failed on %s rc=%s" % (host, rc)
+        )
+    left = " ; ".join(
+        "test ! -e %s" % path for path in LEFTOVER_SNAPSHOTS
+    )
+    rc = remotecmd(left, logger, host, username, password, timeout=30, quiet=True)
+    if rc != 0:
+        raise RuntimeError(
+            "DUT leftover snapshots still present on %s" % host
+        )
     if logger:
         logger.info("cleared DUT leftover snapshots on %s", host)
 

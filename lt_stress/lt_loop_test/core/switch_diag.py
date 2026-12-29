@@ -37,6 +37,10 @@ from .ltssm_parse import *  # noqa: F401,F403
 from .diag_locate import *  # noqa: F401,F403
 # 端口/总线文本解析（已抽出；此处再导出，调用点不变）。
 from .port_parse import *  # noqa: F401,F403
+try:
+    from .pcie_types import sysfs_exists_timed, sysfs_nvme_state_timed
+except ImportError:
+    from pcie_types import sysfs_exists_timed, sysfs_nvme_state_timed
 
 _DIAG_LOCK = threading.Lock()
 
@@ -505,21 +509,19 @@ def _nvme_ctrl_live(bdf: str) -> bool:
     if not nb:
         return False
     base = Path("/sys/bus/pci/devices") / nb
-    if not base.is_dir():
-        return False
-    if not (base / "driver").exists():
-        return False
-    nvme_dir = base / "nvme"
-    if not nvme_dir.is_dir():
-        return False
     try:
-        for child in nvme_dir.iterdir():
-            st = child / "state"
-            if st.is_file() and (st.read_text(encoding="utf-8", errors="ignore").strip() == "live"):
-                return True
+        if not sysfs_exists_timed(str(base), timeout_s=5.0):
+            return False
+        if not sysfs_exists_timed(str(base / "driver"), timeout_s=5.0):
+            return False
+        nvme_dir = base / "nvme"
+        if not sysfs_exists_timed(str(nvme_dir), timeout_s=5.0):
+            return False
+        return sysfs_nvme_state_timed(str(nvme_dir), timeout_s=5.0) == "live"
+    except TimeoutError:
+        raise
     except Exception:
         return False
-    return False
 
 
 class SwitchPortMap:

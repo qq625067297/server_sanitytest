@@ -208,6 +208,13 @@ def register(cli):
             _swinfo_done = True
             if _post and rc == 0:
                 rc = _post
+            if str(overview or "").upper() == "FAIL" and rc == 0:
+                rc = 1
+            for port in summary.get("ports") or []:
+                if isinstance(port, dict) and str(port.get("result") or "").upper() not in ("", "PASS"):
+                    if rc == 0:
+                        rc = 1
+                    break
             passed = rc == 0
             fail_lines = []
             for port in summary.get("ports") or []:

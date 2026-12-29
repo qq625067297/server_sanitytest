@@ -25,6 +25,7 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
     for src, dst in (
         (os.path.join(HERE, "run_nvme_perf.py"), "%s/run_nvme_perf.py" % remote_dir),
         (os.path.join(ROOT, "comm", "switch_endpoints.py"), "%s/comm/switch_endpoints.py" % remote_dir),
+        (os.path.join(ROOT, "comm", "sysfs_timed.py"), "%s/comm/sysfs_timed.py" % remote_dir),
         (os.path.join(ROOT, "comm", "__init__.py"), "%s/comm/__init__.py" % remote_dir),
     ):
         if os.path.isfile(src):

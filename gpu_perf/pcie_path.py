@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 
 # PCIe payload GB/s per lane after encoding overhead.
 _PAYLOAD_GBPS = {
@@ -43,6 +44,24 @@ def norm_bdf(bus):
 
 
 def read_text(path):
+    text_path = str(path or "")
+    if text_path.startswith("/sys/"):
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c",
+                 "import sys\n"
+                 "sys.stdout.write(open(sys.argv[1], encoding='utf-8', errors='replace').read())",
+                 text_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                text=True,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if proc.returncode != 0:
+            return ""
+        return proc.stdout or ""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read()
