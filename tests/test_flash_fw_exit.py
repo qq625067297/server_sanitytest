@@ -14,6 +14,7 @@ class FlashFwExitTest(unittest.TestCase):
             text = fh.read()
         self.assertIn("sys.exit(main() or 0)", text)
         self.assertIn("if reset_fw(serialport=SERIALPORT):", text)
+        self.assertIn("get switch info failed", text)
 
 
 if __name__ == "__main__":

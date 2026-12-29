@@ -211,6 +211,8 @@ def get_version(serialport=SERIALPORT):
         return None
     if process.returncode == 0:
         output = stdout.decode().strip().split("\n")
+        FW_VERSION = None
+        SWITCH_ID = None
         for i in output:
             if 'FW Version' in i.strip():
                 FW_VERSION = i.strip().split(':')[1].strip()
@@ -218,7 +220,10 @@ def get_version(serialport=SERIALPORT):
             if 'Switch ID' in i.strip():
                 SWITCH_ID = i.strip().split(':')[1].strip()
                 SWITCH_ID = ''.join(x for x in SWITCH_ID if x.isprintable())
-        # logger.info(f"FW_VERSION: {FW_VERSION}, SWITCH_ID: {SWITCH_ID}")
+        if not FW_VERSION or SWITCH_ID is None or str(SWITCH_ID).strip() == "":
+            if logger:
+                logger.error("get switch info failed: fw=%s switch_id=%s", FW_VERSION, SWITCH_ID)
+            return None
         return FW_VERSION, SWITCH_ID
     else:
         logger.error(stderr.decode().strip())

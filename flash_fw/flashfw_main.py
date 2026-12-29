@@ -1570,8 +1570,36 @@ def _read_version_from_image(logger, image_path, ip=None, username=None, passwor
     return None, None
 
 
-def check_fw_version(logger, ip, username, password, image_path, release='debug', index=0, diag_bin=None):
-    cur_version = get_cur_devinfo(logger, ip, username, password, index, diag_bin=diag_bin)
+def _switch_info_from_devinfo(text):
+    """Successful switch info needs both FW Version and Switch ID.
+
+    diagnostics may exit 0 and still print Discovery failed. SN is often
+    all zeros in-band, so SN is recorded when present and is not required.
+    """
+    from comm.resolve_uart_map import parse_devinfo
+
+    raw = (text or "").replace("\x00", "")
+    sid, sn, fw = parse_devinfo(raw)
+    if not fw or sid is None:
+        return None
+    return {"fw": fw, "switch_id": sid, "sn": sn}
+
+
+def _switch_id_matches(got_sid, expected_sid):
+    if expected_sid is None or str(expected_sid).strip() == "":
+        return True
+    if got_sid is None or str(got_sid).strip() == "":
+        return False
+    return str(got_sid).strip() == str(expected_sid).strip()
+
+
+def check_fw_version(
+    logger, ip, username, password, image_path, release='debug', index=0,
+    diag_bin=None, expected_sid=None,
+):
+    info = read_cur_switch_info(logger, ip, username, password, index, diag_bin=diag_bin)
+    cur_version = info["fw"]
+    got_sid = info.get("switch_id")
     version_file = _run_path(logger, "version_all")
     with open(version_file, 'a+') as f:
         cur_len = f.tell()
@@ -1595,9 +1623,15 @@ def check_fw_version(logger, ip, username, password, image_path, release='debug'
     if m:
         cur_core = m.group(1)
     logger.info(
-        "Current device firmware version is %s, expected is %s (core=%s, source=%s)",
-        cur_version, expected, exp_core, src,
+        "Current device firmware version is %s, switch id is %s, expected version is %s (core=%s, source=%s)",
+        cur_version, got_sid, expected, exp_core, src,
     )
+    if not _switch_id_matches(got_sid, expected_sid):
+        logger.error(
+            "Switch ID is not same as target device. got=%s expected=%s",
+            got_sid, expected_sid,
+        )
+        return False
     if release == 'debug':
         ok = bool(exp_core) and (exp_core in str(cur_version) or exp_core == cur_core)
     else:
@@ -1658,12 +1692,13 @@ def _check_fw_version_via_uart(
     )
     probes = _live_serial_probes(detail)
     port = None
-    # Keep the flashed UART when it still answers as the same Switch ID.
+    # Keep the flashed UART when it still answers. A changed Switch ID is a
+    # failed check, not a reason to read the other chip that now reports the old ID.
     # Dual-die boards can share a SID, so a unique-SID remap would check the other die.
     for probe in probes:
         if probe.get("port") != uart:
             continue
-        if sid is None or str(probe.get("switch_id")) == str(sid):
+        if probe.get("ok"):
             port = uart
         break
     if not port and sid is not None:
@@ -1689,7 +1724,19 @@ def _check_fw_version_via_uart(
         board or _board_tag(sid if sid is not None else got_sid),
         port, got_sid, fw, expected, src,
     )
-    if fw and _fw_version_matches(fw, expected, release):
+    if not fw or got_sid is None:
+        logger.error(
+            "[flash] switch info unavailable uart=%s sid=%s fw=%s",
+            port, got_sid, fw,
+        )
+        return False
+    if not _switch_id_matches(got_sid, sid):
+        logger.error(
+            "Switch ID is not same as target device. uart=%s got=%s expected=%s",
+            port, got_sid, sid,
+        )
+        return False
+    if _fw_version_matches(fw, expected, release):
         logger.info("Firmware version is same as target device.")
         return True
     logger.error("Firmware version is not same as target device.")
@@ -1738,50 +1785,73 @@ def _verify_flashed_versions(
             ok = check_fw_version(
                 logger, ip, username, password, image,
                 release=release, index=dev_index, diag_bin=diag_bin,
+                expected_sid=sid,
             )
         except Exception as e:
             if workflow:
                 raise
-            logger.warning(
-                "[flash] standalone in-band version check unavailable (%s); try UART %s",
-                e, uart,
+            # This switch was visible in-band before flash. A UART version
+            # match cannot replace a failed switch-info read.
+            logger.error(
+                "[flash] switch info unavailable board=%s diag_index=%s (%s)",
+                _flash_board_name(pair, index, sid_counts), dev_index, e,
             )
-            ok = False
-        if not ok and not workflow:
-            ok = _check_fw_version_via_uart(
-                logger, ip, username, password, image, uart, sid, release, diag_bin,
-                board=_flash_board_name(pair, index, sid_counts),
-            )
+            return False
         if not ok:
             return False
     return True
 
 
-def get_cur_devinfo(logger, ip, username, password, index=0, diag_bin=None):
-    """获取当前设备信息（优先使用 flash 时指定的 diagnostics 绝对路径）。"""
+def read_cur_switch_info(logger, ip, username, password, index=0, diag_bin=None):
+    """Read in-band switch info. FW Version and Switch ID must both be present."""
     from stress.reboottest.remote_checks import resolve_diag_bin
+    from stress.reboottest.utils import remote_capture_output
+
     tool = resolve_diag_bin(diag_bin or diagnostics_tools)
     if not tool:
         raise Exception("diagnostics tool not configured for version check")
     if tool.startswith("/"):
-        remote_cmd = "%s -i %s devinfo > /tmp/devinfo.txt" % (shlex.quote(tool), int(index))
-        remote_devinfo = "/tmp/devinfo.txt"
+        remote_cmd = "%s -i %s devinfo" % (shlex.quote(tool), int(index))
     else:
-        remote_cmd = "cd %s && ./diagnostics -i %s devinfo > devinfo.txt" % (
+        remote_cmd = "cd %s && ./diagnostics -i %s devinfo" % (
             shlex.quote(str(diagnostics_tools)), int(index),
         )
-        remote_devinfo = "%s/devinfo.txt" % diagnostics_tools
-    ret = remotecmd(remote_cmd, logger, ip, username, password)
-    if ret != 0:
-        raise Exception("Get current device info failed.")
-    logger.info("Get current device info succeed.")
     local_devinfo = _run_path(logger, "devinfo_i%s.txt" % int(index))
-    remotecp(local_devinfo, remote_devinfo, logger, ip=ip, username=username, password=password, action="get")
-    ret, msg = callcmd(logger, f"cat {local_devinfo} | grep -a 'FW Version:'")
-    if not ret:
-        raise Exception("Get current device info failed.")
-    ret, msg = callcmd(logger, f"cat {local_devinfo} | grep -a 'FW Version:' | awk '{{print $3}}'")
-    return msg.strip().replace('\x00', '')
+    last = ""
+    attempts = 5
+    for attempt in range(1, attempts + 1):
+        rc, out, err = remote_capture_output(
+            logger, ip, username, password, remote_cmd, timeout=40,
+        )
+        text = (out or "") + ("\n" + err if err else "")
+        last = text.strip().replace("\x00", "")
+        try:
+            with open(local_devinfo, "w", encoding="utf-8", errors="replace") as fh:
+                fh.write(text)
+        except OSError as exc:
+            logger.warning("[flash] save devinfo failed: %s", exc)
+        info = _switch_info_from_devinfo(text)
+        if info and int(rc or 0) == 0:
+            logger.info(
+                "Get current device info succeed. index=%s switch_id=%s fw=%s",
+                int(index), info["switch_id"], info["fw"],
+            )
+            return info
+        logger.warning(
+            "[flash] switch info unavailable index=%s attempt=%s/%s rc=%s: %s",
+            int(index), attempt, attempts, rc, (last or "empty")[:180],
+        )
+        if attempt < attempts:
+            time.sleep(5)
+    raise Exception("Get current device info failed.")
+
+
+def get_cur_devinfo(logger, ip, username, password, index=0, diag_bin=None):
+    """获取当前设备固件版本。Switch 信息读失败时抛错，不能只凭版本号。"""
+    info = read_cur_switch_info(
+        logger, ip, username, password, index, diag_bin=diag_bin,
+    )
+    return info["fw"]
 
 def flashfw_main(
     logger, ip, username, password,
