@@ -923,6 +923,15 @@ def run_remote_many(
                 ssh, remote_dir, name, pull_to, logger=logger,
                 remote_log_root=remote_log_root,
             )
+            if not pulled:
+                if logger:
+                    logger.error(
+                        "suite %s this-run log pull failed; not PASS",
+                        name,
+                    )
+                if int(rc or 0) == 0:
+                    rc = 1
+                results[-1] = (name, rc)
         if evidence is not None:
             from lt_stress.companion_stress import companion_dir_for
             local_root = pulled or ""

@@ -558,30 +558,41 @@ class Runner(object):
         return gpus[:8] if len(gpus) >= 8 else gpus
 
     def detect_fabric_path(self, linked):
-        # 有没有 crosslink，和 set 之后是否成功，都看 port all 的 F-USP / F-DSP。
-        # cslinkedinfo、crosslink get 的 Port(sNpM) 不能当作已经有这条链路。
+        # Capability is separate from current F-USP/F-DSP link state.
+        # Two GPU groups + diagnostics, and either fabric already set or the
+        # omitted-auto / explicit spec can be applied. Do not require F-* to
+        # already exist before set. After set, fabric_ports_up still checks UP.
         if len(self.groups) < 2:
             return False, "GPU 不在两个 Switch 上"
         if not self.diag:
             return False, "未找到 diagnostics"
+        already = False
+        try:
+            already = bool(self.fabric_already_set())
+        except Exception:
+            already = False
         found, errors = self.collect_fabric_ports("fabric_exist")
-        if not found:
-            if errors:
-                return False, "无法用 port all 确认 crosslink: %s" % "; ".join(errors)
-            extra = ""
-            if linked is True:
-                extra = "；cslinkedinfo 显示已连接，但 port all 没有 F-USP/F-DSP"
-            return False, "port all 看不到 F-USP/F-DSP，crosslink 不存在" + extra
-        kinds = {item["type"] for item in found}
-        missing = [kind for kind in ("F-USP", "F-DSP") if kind not in kinds]
+        kinds = {item["type"] for item in found} if found else set()
         notes = [
             "switch %s port %s %s %s" % (item["switch"], item["port"], item["type"], item["state"])
             for item in found
         ]
         detail = "、".join(notes)
-        if missing:
-            return False, "port all 缺少 %s（%s）" % ("、".join(missing), detail)
-        return True, detail
+        if already or ("F-USP" in kinds and "F-DSP" in kinds):
+            return True, detail or "fabric 已设置"
+        spec, _explicit = self.crosslink_file()
+        extra = ""
+        if linked is True:
+            extra = "；cslinkedinfo 显示已连接，但 port all 没有 F-USP/F-DSP"
+        if errors:
+            extra += "；port all: %s" % "; ".join(errors)
+        if spec == "__AUTO_FAILED__":
+            return True, "fabric 尚未设置，将按 auto 配置" + extra
+        if isinstance(spec, list) and spec:
+            return True, "fabric 尚未设置，将使用参数 %s%s" % (" ".join(spec), extra)
+        if isinstance(spec, str) and spec and os.path.isfile(spec):
+            return True, "fabric 尚未设置，将使用 %s%s" % (spec, extra)
+        return True, "fabric 尚未设置，将按默认 spec 配置" + extra
 
     def crosslink_state(self):
         if not self.diag:
@@ -2004,7 +2015,7 @@ def main():
     if args.no_fabric:
         runner.note("参数 --no-fabric：不设置 fabric，跳过 fabric 场景")
     elif runner.fabric_path:
-        runner.note("两个 Switch 有 fabric 通路: %s" % path_detail)
+        runner.note("两个 Switch 可跑 fabric 场景: %s" % path_detail)
     else:
         runner.note("两个 Switch 没有 fabric 通路（%s），不设置 fabric" % path_detail)
     selected = [x.strip() for x in args.scenarios.split(",") if x.strip()]

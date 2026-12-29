@@ -110,7 +110,11 @@ def _set_fw_latest(run_id):
 
 
 def _latest_output_tar():
-    """Resolve last successful output.tar.gz (latest symlink, else legacy path)."""
+    """Resolve this-run firmware tar: latest/output.tar.gz, else build output.tar.gz.
+
+    Do not scan artifacts/build/runs/* by mtime. A leftover newer run must not
+    replace latest, and a missing latest must not pick a historical run.
+    """
     latest = get_fw_latest_dir()
     candidates = [
         os.path.join(latest, "output.tar.gz"),
@@ -119,17 +123,6 @@ def _latest_output_tar():
     for path in candidates:
         if os.path.isfile(path):
             return path
-    # Newest under runs/*/output.tar.gz
-    runs_root = os.path.join(BUILD_DIR, "runs")
-    if os.path.isdir(runs_root):
-        found = []
-        for name in os.listdir(runs_root):
-            tar = os.path.join(runs_root, name, "output.tar.gz")
-            if os.path.isfile(tar):
-                found.append(tar)
-        if found:
-            found.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-            return found[0]
     return None
 
 

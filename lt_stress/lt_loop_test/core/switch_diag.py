@@ -651,6 +651,18 @@ class SwitchPortMap:
                 return idx
         return idx
 
+    def switch_row_for_index(self, switch_index: int) -> Optional[Dict]:
+        """diagnostics --list / port_bdf switches 行。"""
+        idx = int(switch_index)
+        for s in self.switches:
+            try:
+                if int(s.get("index")) != idx:  # type: ignore[arg-type]
+                    continue
+            except (TypeError, ValueError):
+                continue
+            return s
+        return None
+
     def fw_for_index(self, switch_index: int) -> str:
         """diagnostics --list Index → FwVersion（同 sid 多片时用于 UART 对齐）。"""
         idx = int(switch_index)
@@ -712,6 +724,9 @@ class SwitchPortMap:
         ser = self._serial
         sid = self.switch_id_for_index(idx)
         fw = self.fw_for_index(idx)
+        row = self.switch_row_for_index(idx) or {}
+        sn = str(row.get("sn") or "").replace("\x00", "").strip()
+        mep_bdf = str(row.get("mep_bdf") or row.get("pci_addr") or "").strip()
         uart_on = bool(ser is not None and getattr(ser, "enabled", False))
         # 配置了串口 → 默认优先 UART；显式 prefer_uart=False 可强制带内
         use_uart_first = uart_on if prefer_uart is None else bool(prefer_uart)
@@ -739,6 +754,9 @@ class SwitchPortMap:
                     port_id=lt_id,
                     modulus=lt_mod,
                     fw=fw or None,
+                    sn=sn or None,
+                    mep_bdf=mep_bdf or None,
+                    index=idx,
                 )
                 source = "uart"
                 # 串口格式应是 [nn] - Name, GENx；解析不到则回退带内 ltssm（STATEx 格式）
@@ -792,6 +810,9 @@ class SwitchPortMap:
                     port_id=lt_id,
                     modulus=lt_mod,
                     fw=fw or None,
+                    sn=sn or None,
+                    mep_bdf=mep_bdf or None,
+                    index=idx,
                 )
                 source = "uart"
             except Exception as e:
@@ -815,7 +836,10 @@ class SwitchPortMap:
                 uart_dev = ""
                 try:
                     uart_dev = (
-                        ser.device_for_switch_id(sid, fw=fw or None) if ser else ""
+                        ser.device_for_switch_id(
+                            sid, fw=fw or None, sn=sn or None,
+                            mep_bdf=mep_bdf or None, index=idx,
+                        ) if ser else ""
                     )
                 except Exception:
                     uart_dev = ""

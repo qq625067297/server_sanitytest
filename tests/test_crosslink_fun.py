@@ -204,6 +204,10 @@ class CrosslinkFunTest(unittest.TestCase):
         self.assertEqual(cs_set_failure_reason(0, applied), "")
         mixed = skipped + "Fabric set switch-0 port-20 as usp success!!\n"
         self.assertEqual(cs_set_failure_reason(0, mixed), "")
+        live = "set switch-1 port-20 as usp success!!\n"
+        self.assertEqual(cs_set_failure_reason(0, live), "")
+        live_mixed = skipped + "set switch-1 port-20 as usp success!!\n"
+        self.assertEqual(cs_set_failure_reason(0, live_mixed), "")
         self.assertTrue(cs_set_failure_reason(1, applied))
 
     def test_json_is_uploaded_before_cs_set_path_is_returned(self):

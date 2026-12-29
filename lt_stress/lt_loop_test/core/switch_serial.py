@@ -340,6 +340,90 @@ def parse_devinfo(text: str) -> Tuple[Optional[int], Optional[str], Optional[str
     return sid, sn, fw
 
 
+def enrich_uart_payload(
+    payload: Dict[str, Any], inventory: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Fill unique SN / MEP maps the same way as ``comm.resolve_uart_map``.
+
+    Unique usable SN may map to MEP. All-zero or non-unique SN is skipped
+    and must not be used to fill MEP.
+    """
+    out = dict(payload or {})
+    probes = [p for p in (out.get("probes") or []) if isinstance(p, dict)]
+    rows = list(inventory if inventory is not None else (out.get("inventory") or []))
+    try:
+        repo = Path(__file__).resolve().parents[3]
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from collections import Counter
+        from comm.resolve_uart_map import (
+            _norm_bdf, _norm_sn, _pci_bus_tag, _sn_usable,
+        )
+    except Exception:
+        _norm_sn = lambda s: str(s or "").replace("\x00", "").strip()  # noqa: E731
+        _norm_bdf = lambda s: str(s or "").replace("\x00", "").strip().lower()  # noqa: E731
+        _sn_usable = lambda s: bool(  # noqa: E731
+            _norm_sn(s).replace("0", "").replace("x", "").replace("X", "")
+        )
+        _pci_bus_tag = lambda s: (  # noqa: E731
+            (_norm_bdf(s).split(":")[1] if _norm_bdf(s).count(":") >= 2 else "")
+        )
+        from collections import Counter
+
+    probe_sn_counts = Counter(
+        _norm_sn(p.get("sn"))
+        for p in probes
+        if p.get("ok") and _sn_usable(_norm_sn(p.get("sn")))
+    )
+    by_sn: Dict[str, str] = {}
+    for info in probes:
+        if not info.get("ok") or not info.get("port"):
+            continue
+        sn = _norm_sn(info.get("sn"))
+        if _sn_usable(sn) and probe_sn_counts.get(sn) == 1 and sn not in by_sn:
+            by_sn[sn] = str(info["port"])
+
+    inv_sn_counts = Counter(
+        _norm_sn(r.get("sn")) for r in rows
+        if _sn_usable(_norm_sn(r.get("sn")))
+    )
+    sn_to_mep: Dict[str, str] = {}
+    for row in rows:
+        rsn = _norm_sn(row.get("sn"))
+        rbdf = _norm_bdf(row.get("mep_bdf") or row.get("pci_addr") or "")
+        if _sn_usable(rsn) and inv_sn_counts.get(rsn) == 1 and rbdf:
+            sn_to_mep[rsn] = rbdf
+    by_mep: Dict[str, str] = {}
+    for info in probes:
+        if not info.get("ok"):
+            continue
+        if not info.get("mep_bdf"):
+            rsn = _norm_sn(info.get("sn"))
+            if rsn in sn_to_mep:
+                info["mep_bdf"] = sn_to_mep[rsn]
+        mb = _norm_bdf(info.get("mep_bdf") or "")
+        if not mb:
+            continue
+        if mb not in by_mep:
+            by_mep[mb] = info["port"]
+        bus = _pci_bus_tag(mb)
+        if bus and bus not in by_mep:
+            by_mep[bus] = info["port"]
+    out["probes"] = probes
+    out["by_sn"] = by_sn
+    out["by_mep_bdf"] = by_mep
+    if rows:
+        out["inventory"] = rows
+    return out
+
+
+def _uart_pick_is_unique(how: str) -> bool:
+    text = str(how or "")
+    if not text or text in ("none", "probe-free") or "-ambiguous" in text:
+        return False
+    return text.startswith(("sid=", "sn=", "mep=", "fw="))
+
+
 def _pick_uart_shared(sw: Dict[str, Any], payload: Dict[str, Any], used_ports: set):
     """Prefer shared helper from ``comm.resolve_uart_map``."""
     try:
@@ -451,6 +535,8 @@ class SwitchSerial:
     def apply_uart_payload(self, payload: Dict[str, Any]) -> Dict[int, str]:
         """Load a reused uart_map.json payload without re-probing tty devices."""
         payload = dict(payload or {})
+        if not payload.get("by_mep_bdf"):
+            payload = enrich_uart_payload(payload, payload.get("inventory"))
         by_id: Dict[int, str] = {}
         for k, v in (payload.get("by_switch_id") or {}).items():
             try:
@@ -577,9 +663,7 @@ class SwitchSerial:
                                 "UART 映射: Switch ID %s 已有 %s，保留并行口 %s (SN=%s fw=%s)",
                                 sid, by_id[int(sid)], port, sn or "-", fw or "-",
                             )
-                    sn_body = str(sn or "").replace("0", "").replace("x", "").replace("X", "")
-                    if sn and sn_body and sn not in by_sn:
-                        by_sn[sn] = port
+                    # Unique usable SN is filled by enrich_uart_payload after probes.
                 else:
                     info["error"] = "switch_id_not_found"
                     info["snippet"] = (text or "")[-400:]
@@ -593,12 +677,21 @@ class SwitchSerial:
             probes.append(info)
 
         self.by_switch_id = by_id
-        self.uart_payload = {
+        inventory: List[Dict[str, Any]] = []
+        try:
+            repo = Path(__file__).resolve().parents[3]
+            if str(repo) not in sys.path:
+                sys.path.insert(0, str(repo))
+            from comm.resolve_uart_map import collect_diag_inventory
+            inventory = collect_diag_inventory(diag_p, timeout=max(30, int(timeout or 30)))
+        except Exception as e:
+            self._log(logging.WARNING, "UART inventory 读取失败: %s", e)
+        self.uart_payload = enrich_uart_payload({
             "by_switch_id": {str(k): v for k, v in by_id.items()},
             "by_switch_id_all": by_id_all,
             "by_sn": by_sn,
             "probes": probes,
-        }
+        }, inventory)
         self._ok_ports = []
         for p in probes:
             if p.get("ok") and p.get("port") and p["port"] not in self._ok_ports:
@@ -609,7 +702,7 @@ class SwitchSerial:
         self._log(
             logging.INFO,
             "UART by_switch_id=%s by_sn=%s ports=%s",
-            by_id, by_sn, self._ok_ports,
+            by_id, self.uart_payload.get("by_sn"), self._ok_ports,
         )
         return dict(by_id)
 
@@ -627,18 +720,63 @@ class SwitchSerial:
             out.append(port)
         return out
 
+    def _sid_is_shared(self, switch_id: Optional[int]) -> bool:
+        if switch_id is None:
+            return False
+        sid_s = str(int(switch_id))
+        payload = self.uart_payload or {}
+        cands = [p for p in (payload.get("by_switch_id_all") or {}).get(sid_s) or [] if p]
+        if len(cands) > 1:
+            return True
+        seen = []
+        for probe in payload.get("probes") or []:
+            if not isinstance(probe, dict) or not probe.get("ok"):
+                continue
+            try:
+                if int(probe.get("switch_id")) != int(switch_id):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            port = str(probe.get("port") or "").strip()
+            if port and port not in seen:
+                seen.append(port)
+        return len(seen) > 1
+
     def device_for_switch_id(
         self,
         switch_id: Optional[int],
         fw: Optional[str] = None,
         used_ports: Optional[set] = None,
+        sn: Optional[str] = None,
+        mep_bdf: Optional[str] = None,
+        index: Optional[Any] = None,
     ) -> str:
         sw = {
             "switch_id": "" if switch_id is None else str(int(switch_id)),
             "fw": fw or "",
             "fw_version": fw or "",
+            "sn": sn or "",
+            "mep_bdf": mep_bdf or "",
+            "pci_addr": mep_bdf or "",
+            "index": index,
         }
         port, how = _pick_uart_shared(sw, self.uart_payload or {}, used_ports or set())
+        shared = self._sid_is_shared(switch_id)
+        if port and _uart_pick_is_unique(how):
+            self._log(
+                logging.DEBUG,
+                "UART pick sid=%s sn=%s mep=%s fw=%s -> %s (%s)",
+                switch_id, sn or "-", mep_bdf or "-", fw or "-", port, how,
+            )
+            return port
+        if shared:
+            # Shared SID: do not fall back to first-win by_switch_id.
+            self._log(
+                logging.WARNING,
+                "UART sid=%s 无法唯一选口（how=%s），保持未绑定",
+                switch_id, how or "none",
+            )
+            return ""
         if port:
             self._log(logging.DEBUG, "UART pick sid=%s fw=%s -> %s (%s)", switch_id, fw or "-", port, how)
             return port
@@ -648,21 +786,28 @@ class SwitchSerial:
 
     def send(
         self, cmd: str, *, switch_id: Optional[int] = None, device: str = "",
-        fw: Optional[str] = None,
+        fw: Optional[str] = None, sn: Optional[str] = None,
+        mep_bdf: Optional[str] = None, index: Optional[Any] = None,
     ) -> str:
         """直连串口发命令（对齐 serial_check.sersend），不进 cli、不经 diagnostics -uart。"""
-        return self.sersend(cmd, switch_id=switch_id, device=device, fw=fw)
+        return self.sersend(
+            cmd, switch_id=switch_id, device=device, fw=fw,
+            sn=sn, mep_bdf=mep_bdf, index=index,
+        )
 
     def sersend(
         self, cmd: str, *, switch_id: Optional[int] = None, device: str = "",
-        fw: Optional[str] = None,
+        fw: Optional[str] = None, sn: Optional[str] = None,
+        mep_bdf: Optional[str] = None, index: Optional[Any] = None,
     ) -> str:
         """对齐 ``LT_LOOP/Lib/serial_check.py::sersend``：
 
         ``\\r`` → ``{cmd}\\r`` → sleep(1) → 读到 ``cmd>``（不发 ``cli``）。
         """
         pys = _ensure_pyserial()
-        dev = (device or "").strip() or self.device_for_switch_id(switch_id, fw=fw)
+        dev = (device or "").strip() or self.device_for_switch_id(
+            switch_id, fw=fw, sn=sn, mep_bdf=mep_bdf, index=index,
+        )
         if not dev:
             raise RuntimeError("无可用 UART（未映射 Switch ID=%s 且未配置 serial_port）" % switch_id)
         if not os.path.exists(dev):
@@ -731,6 +876,9 @@ class SwitchSerial:
         port_id: Optional[int] = None,
         modulus: Optional[int] = None,
         fw: Optional[str] = None,
+        sn: Optional[str] = None,
+        mep_bdf: Optional[str] = None,
+        index: Optional[Any] = None,
     ) -> str:
         # station/id 优先用 port all 查表结果；无 Stn 时回退 port//4
         stn, idx, mod = resolve_lt_his(
@@ -742,4 +890,7 @@ class SwitchSerial:
             "UART lt_his map: diag_port=%s station=%s id=%s modulus=%s sid=%s fw=%s cmd=%s",
             port, stn, idx, mod, switch_id, fw or "-", cmd,
         )
-        return self.sersend(cmd, switch_id=switch_id, device=device, fw=fw)
+        return self.sersend(
+            cmd, switch_id=switch_id, device=device, fw=fw,
+            sn=sn, mep_bdf=mep_bdf, index=index,
+        )

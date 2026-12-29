@@ -18,7 +18,7 @@ _CS_PORT_RE = re.compile(r"Port(\d+)\(s(\d+)p(\d+)\)")
 _CS_ROW_RE = re.compile(r"^(\d+)\)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(.*)$")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _FABRIC_SET_OK_RE = re.compile(
-    r"Fabric set switch-\d+ port-\d+ as (?:usp|dsp) success", re.I,
+    r"(?:Fabric\s+)?set switch-\d+ port-\d+ as (?:usp|dsp) success", re.I,
 )
 _CS_SET_SKIP_RE = re.compile(
     r"skip this config|switch or port is None", re.I,
