@@ -52,7 +52,7 @@ def setup_logger(log_name='protocol', sub_dir='enum', log_dir='protocol_logs'):
     os.makedirs(full_log_dir, exist_ok=True)
     log_file = os.path.join(
         full_log_dir,
-        f"{log_name}_{time.strftime('%Y%m%d%H%M%S')}.log"
+        f"{log_name}_{run_stamp()}.log"
     )
     log_file_abs = os.path.abspath(log_file)
     logger = logging.getLogger(f"{log_name}")

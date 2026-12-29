@@ -138,17 +138,15 @@ def invalidate_inventory_snapshots(logger=None, *extra_paths: str) -> List[str]:
 
 
 def find_inventory_for_reuse(*candidates: str) -> Optional[str]:
+    """First usable snapshot among explicit candidates and this-run workflow dir.
+
+    ``/home/switch_inventory.json`` is not searched unless the caller passes it.
+    """
     seen = set()
     paths = list(candidates)
     env = workflow_inventory_from_env()
     if env:
         paths.append(env)
-    paths.extend(
-        [
-            "/home/switch_inventory.json",
-            os.path.join(os.getcwd(), INVENTORY_NAME),
-        ]
-    )
     for p in paths:
         ap = os.path.abspath(p) if p else ""
         if not ap or ap in seen:

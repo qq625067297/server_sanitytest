@@ -25,7 +25,7 @@ def register(cli):
         from stress.reboottest.remote_checks import resolve_diag_bin
         from stress.reboottest.runner import prepare_host_support_files
         from gpu_perf.remote_runner import (
-            build_argv, diag_home_from_tool, find_latest_summary,
+            build_argv, diag_home_from_tool, find_this_run_summary,
             load_fail_lines, run_local, run_remote,
         )
 
@@ -92,7 +92,7 @@ def register(cli):
 
             from comm.result_contract import cases_from_gpu_summary
 
-            summary = find_latest_summary([pulled, pull_to])
+            summary = find_this_run_summary([pulled, pull_to])
             summary_pass, fail_lines = load_fail_lines(summary)
             if summary_pass is None:
                 logger.error("gpu_perf this-run summary.json missing")

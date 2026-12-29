@@ -523,10 +523,7 @@ def prepare_fabric(
             nums[0], nums[1], nums[2], nums[3], nums[4], nums[5],
         )
 
-    clear_cp = _diag_call(diagnostics, ["-i", "0", "cs", "clear"], logger)
-    if clear_cp.returncode != 0:
-        logger.error("cs clear 失败，未执行 cs set")
-        return _finish(False)
+    # 未设置时直接 cs set，与共用 fabric 路径一致。已设置已在前面跳过。
     set_cp = _diag_call(diagnostics, set_args, logger)
     linked_cp = _diag_call(diagnostics, ["-i", "0", "cslinkedinfo"], logger)
     record["linkedinfo"] = ((linked_cp.stdout or "") + (linked_cp.stderr or "")).strip()

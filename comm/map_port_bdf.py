@@ -74,12 +74,22 @@ def find_diagnostics(explicit=""):
         p = Path(env).expanduser().resolve()
         if p.is_file():
             return p
+    found = []
     for root in (Path("/home"), Path("/opt"), Path("/root")):
         if not root.is_dir():
             continue
-        for p in sorted(root.glob("diagnostics*/diagnostics")):
+        for p in root.glob("diagnostics*/diagnostics"):
             if p.is_file() and os.access(p, os.X_OK):
-                return p.resolve()
+                found.append(str(p.parent.resolve()))
+    if found:
+        try:
+            from comm.tool_resolve import _score_diag_pkg
+        except Exception:
+            found.sort()
+            return (Path(found[-1]) / "diagnostics").resolve()
+        found.sort(key=_score_diag_pkg, reverse=True)
+        if _score_diag_pkg(found[0]) >= 0:
+            return (Path(found[0]) / "diagnostics").resolve()
     raise FileNotFoundError("diagnostics not found; pass --diagnostics /path/to/diagnostics")
 
 

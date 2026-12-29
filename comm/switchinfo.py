@@ -981,7 +981,7 @@ def switchinfo_script_pairs(local_dir):
     return [(os.path.join(local_dir, name), "/home/" + name) for name in names]
 
 
-def remote_get_check_switchinfo(logger, host, username, password, vendor="205e", save_file="switchinfo.json", retry_times=1, devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=0, download_local_path=None):
+def remote_get_check_switchinfo(logger, host, username, password, vendor="205e", save_file="switchinfo.json", retry_times=1, devsta_index=1, ce_index=1, ue_index=0, check_info=1, ignore_mep_driver=0, ignore_link_speed=0, ignore_gpu_link_speed=1, download_local_path=None):
     client = ssh_client(logger, host, username, password)
     base_dir = os.path.dirname(os.path.abspath(__file__))
     payload = [

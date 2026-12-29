@@ -35,7 +35,11 @@ def _now() -> str:
 
 
 def _ts() -> str:
-    return datetime.now().strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp
+        return run_stamp()
+    except Exception:
+        return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def _load_json(path: Path) -> Dict[str, Any]:

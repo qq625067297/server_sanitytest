@@ -51,15 +51,41 @@ def env_diag_candidates() -> List[Path]:
     return out
 
 
+def _diag_pkg_score(path: Path) -> int:
+    """Higher is better. Prefer diagnostics_release_* with a newer date."""
+    hit = as_diag_bin(path)
+    if not hit:
+        return -1
+    pkg = hit.parent
+    name = pkg.name
+    if "diagnostics" not in name:
+        return -1
+    date = 0
+    for i in range(len(name) - 7):
+        chunk = name[i:i + 8]
+        if chunk.isdigit() and chunk.startswith("20"):
+            date = int(chunk)
+            break
+    score = date
+    if name.startswith("diagnostics_release"):
+        score += 10_000_000
+    if str(pkg).startswith("/home/"):
+        score += 1_000_000
+    return score
+
+
 def installed_diag_candidates() -> Iterable[Path]:
+    found: List[Path] = []
     for root in (Path("/home"), Path("/opt"), Path("/root")):
         if not root.is_dir():
             continue
         try:
-            for p in sorted(root.glob("diagnostics*/diagnostics")):
-                yield p
+            found.extend(root.glob("diagnostics*/diagnostics"))
         except OSError:
             continue
+    found.sort(key=_diag_pkg_score, reverse=True)
+    for path in found:
+        yield path
 
 
 def from_env_or_home(log=None) -> Optional[Path]:
@@ -70,13 +96,19 @@ def from_env_or_home(log=None) -> Optional[Path]:
             if log:
                 log("diagnostics from env: %s", hit)
             return hit
+    best = None
+    best_score = -1
     for cand in installed_diag_candidates():
         hit = as_diag_bin(cand)
-        if hit:
-            if log:
-                log("diagnostics from install: %s", hit)
-            return hit
-    return None
+        if not hit:
+            continue
+        score = _diag_pkg_score(hit)
+        if score > best_score:
+            best = hit
+            best_score = score
+    if best and log:
+        log("diagnostics from install: %s", best)
+    return best
 
 
 def package_and_bin(path: Path) -> Optional[Tuple[Path, Path]]:

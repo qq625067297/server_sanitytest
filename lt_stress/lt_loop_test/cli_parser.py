@@ -92,8 +92,8 @@ DSP 测试示例:
              "留空则匹配该 vendor 下除虚拟功能以外的全部型号（5104/5144/5048 及后续）。"
              "要收窄时写一个或逗号分隔多个，例如 5104,5144,5048",
     )
-    parser.add_argument("--min-auto-dsp", type=int, default=9,
-                        help="--auto-devices 时 DSP 数量下限（少于则报错，默认 9；不含 USP）")
+    parser.add_argument("--min-auto-dsp", type=int, default=1,
+                        help="--auto-devices 时 DSP 数量下限（少于则报错，默认 1；不含 USP）")
     parser.add_argument(
         "--diagnostics",
         default="",
@@ -118,6 +118,11 @@ DSP 测试示例:
         "--port-bdf-json",
         default="",
         help="当次 workflow 的 port_bdf.json。给出则不再现场重建 Port↔BDF",
+    )
+    parser.add_argument(
+        "--uart-map-json",
+        default="",
+        help="当次 uart_map.json。给出则不再现场扫串口",
     )
     parser.add_argument(
         "--serial",

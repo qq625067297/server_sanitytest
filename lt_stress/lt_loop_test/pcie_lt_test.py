@@ -202,6 +202,16 @@ def main():
     logger.info("日志会话目录: %s", args.log_dir)
     logger.info("目录结构: RESULT.txt / summary.log / run.log / devices/<PORT>_<BDF>/{device.log,report.json}")
 
+    explicit_map = str(getattr(args, "port_bdf_json", "") or "").strip() or str(
+        os.environ.get("PORT_BDF_JSON") or ""
+    ).strip()
+    if not explicit_map and not str(os.environ.get("WORKFLOW_RUN_DIR") or "").strip():
+        try:
+            from comm.run_snapshots import clear_local_leftover_snapshots
+            clear_local_leftover_snapshots(logger)
+        except Exception as e:
+            logger.warning("清除残留快照失败，继续现场生成: %s", e)
+
     # 测试前收集并打印 Switch 信息（diagnostics --list）
     log_switch_info(
         logger,
@@ -261,8 +271,20 @@ def main():
                 try:
                     logger.info("复用当次 Port↔BDF: %s", preset)
                     switch_port_map = SwitchPortMap.load(preset, diagnostics=str(diag_path))
-                    switch_port_map.write_json(map_json)
-                    logger.info("Port↔BDF 映射已写入: %s", map_json)
+                    try:
+                        from comm.port_bdf_snapshot import load_port_bdf, port_bdf_matches_live
+                        payload = load_port_bdf(preset)
+                    except Exception:
+                        payload = None
+                    if payload is not None and not port_bdf_matches_live(payload):
+                        logger.warning(
+                            "port_bdf.json 中的 BDF 已不在现场 lspci，改为现场重建: %s",
+                            preset,
+                        )
+                        switch_port_map = None
+                    else:
+                        switch_port_map.write_json(map_json)
+                        logger.info("Port↔BDF 映射已写入: %s", map_json)
                 except Exception as e:
                     logger.warning("复用 port_bdf.json 失败，改为现场重建: %s", e)
                     switch_port_map = None
@@ -295,7 +317,7 @@ def main():
                         diag_path,
                         uart_map_json=str(
                             getattr(args, "uart_map_json", "") or ""
-                        ).strip() or None,
+                        ).strip() or str(os.environ.get("UART_MAP_JSON") or "").strip() or None,
                     )
                     uart_json = Path(args.log_dir) / "uart_switch_map.json"
                     payload = getattr(switch_serial, "uart_payload", None) or {
@@ -369,7 +391,7 @@ def main():
             include_usp=want_usp,
         )
         if want_dsp:
-            min_cnt = int(getattr(args, "min_auto_dsp", 9) or 9)
+            min_cnt = int(getattr(args, "min_auto_dsp", 1) or 1)
             if n_dsp < min_cnt:
                 logger.error(
                     "--auto-devices 自动发现 DSP 数量不足: found=%s required>=%s (usp=%s)",
@@ -740,7 +762,7 @@ def main():
         if want_dsp or want_usp:
             summary_lines.append(
                 f"SUMMARY auto_devices={int(want_dsp)} auto_usp={int(want_usp)} "
-                f"found={len(devices)} min_required={int(getattr(args, 'min_auto_dsp', 9) or 9) if want_dsp else 0}"
+                f"found={len(devices)} min_required={int(getattr(args, 'min_auto_dsp', 1) or 1) if want_dsp else 0}"
             )
         failed_devs = [d for d, f in per_device_failed.items() if f > 0]
         skipped_devs = [d for d, s in per_device_skipped.items() if s > 0]

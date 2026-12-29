@@ -44,7 +44,15 @@ def register(cli):
             sub_dir=_sub,
             log_dir=_log_dir,
         )
-        tool_name, diag_zip = _prepare_tool(logger, tool)
+        try:
+            tool_name, diag_zip = _prepare_tool(logger, tool)
+        except Exception as e:
+            logger.error("diagnostics tool resolve failed: %s", e)
+            _emit_final_verdict(
+                logger, "switchinfo_baseline_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)
         log_run_header(
             logger,
             title="switchinfo baseline collect",

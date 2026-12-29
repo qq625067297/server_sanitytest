@@ -66,12 +66,7 @@ def load_usp_switch_map(
     env = str(os.environ.get(env_key) or "").strip()
     if env:
         candidates.append(env)
-    candidates.extend(
-        [
-            "/home/port_bdf.json",
-            os.path.join(os.getcwd(), "port_bdf.json"),
-        ]
-    )
+    candidates.append("/home/port_bdf.json")
     seen: Set[str] = set()
     for p in candidates:
         ap = os.path.abspath(p) if p else ""

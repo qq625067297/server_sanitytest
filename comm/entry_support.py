@@ -173,12 +173,16 @@ def _build_timings(**kwargs):
     return base
 
 
+class ToolPrepareError(RuntimeError):
+    """``--tool`` could not be resolved to a diagnostics package or DUT binary."""
+
+
 def _resolve_tool(logger, tool):
     try:
         name, zip_path = resolve_diagnostics_zip(name=tool)
     except (ValueError, FileNotFoundError) as e:
         logger.error(str(e))
-        sys.exit(1)
+        raise ToolPrepareError(str(e)) from e
     logger.info(f"diagnostics tool: {name} ({zip_path})")
     return name, zip_path
 

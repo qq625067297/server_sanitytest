@@ -892,6 +892,9 @@ def initialize_host(logger, host, username, password, timeout, ssh_timeout, cmd_
     check), only refresh tools/switchinfo/inventory — do not reboot again.
     """
     try:
+        from comm.run_snapshots import clear_remote_leftover_snapshots, workflow_run_dir
+        if not workflow_run_dir():
+            clear_remote_leftover_snapshots(logger, host, username, password)
         if skip_reboot:
             logger.info(
                 "========== initialize host: tools + switchinfo baseline "

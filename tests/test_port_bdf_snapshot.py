@@ -87,6 +87,7 @@ class PortBdfSnapshotTest(unittest.TestCase):
             self.assertTrue(port_bdf_usable({"maps": [{"switch_index": 0}]}))
             hit = find_port_bdf_for_reuse(path)
             self.assertEqual(hit, os.path.abspath(path))
+            self.assertIsNone(find_port_bdf_for_reuse())
 
 
 if __name__ == "__main__":

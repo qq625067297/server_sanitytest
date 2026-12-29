@@ -41,16 +41,16 @@ def _suite_parse_errors(log_dir, results, logger):
 
 
 def _workflow_port_bdf(logger):
-    from comm.port_bdf_snapshot import find_port_bdf_for_reuse
-    path = find_port_bdf_for_reuse()
+    from comm.port_bdf_snapshot import workflow_port_bdf_from_env
+    path = workflow_port_bdf_from_env()
     if path and logger:
         logger.info("lt_loop will reuse port↔bdf %s", path)
     return path
 
 
 def _workflow_uart_map(logger):
-    from comm.uart_map_snapshot import find_uart_map_for_reuse
-    path = find_uart_map_for_reuse()
+    from comm.uart_map_snapshot import workflow_uart_map_from_env
+    path = workflow_uart_map_from_env()
     if path and logger:
         logger.info("lt_loop will reuse uart_map %s", path)
     return path
@@ -91,8 +91,8 @@ def _push_workflow_uart_map(logger, host, username, password):
 
 
 def _workflow_inventory(logger):
-    from comm.switch_inventory_snapshot import find_inventory_for_reuse
-    path = find_inventory_for_reuse()
+    from comm.switch_inventory_snapshot import workflow_inventory_from_env
+    path = workflow_inventory_from_env()
     if path and logger:
         logger.info("lt_loop will reuse switch inventory %s", path)
     return path
@@ -397,6 +397,16 @@ def register(cli):
                 _result_emitted = True
                 sys.exit(2)
 
+            from comm.run_snapshots import (
+                clear_local_leftover_snapshots, clear_remote_leftover_snapshots,
+                workflow_run_dir,
+            )
+            if not workflow_run_dir():
+                if local:
+                    clear_local_leftover_snapshots(logger)
+                elif host and username and password is not None:
+                    clear_remote_leftover_snapshots(logger, host, username, password)
+
             _swinfo.start()
 
             diag_home = ""
@@ -426,11 +436,20 @@ def register(cli):
                         diag_home = ""
                 env = {"DIAG_HOME": diag_home} if diag_home else None
                 port_bdf_json = _workflow_port_bdf(logger)
+                uart_map_json = _workflow_uart_map(logger)
+                inventory_json = _workflow_inventory(logger)
+                if uart_map_json:
+                    env = dict(env or {})
+                    env["UART_MAP_JSON"] = uart_map_json
+                if inventory_json:
+                    env = dict(env or {})
+                    env["SWITCH_INVENTORY_JSON"] = inventory_json
                 for name in suites:
                     logger.info("==== suite %s (local) ====", name)
                     rc = run_local(
                         name, extra_argv=extra_argv, logger=logger, env=env,
                         port_bdf_json=port_bdf_json,
+                        uart_map_json=uart_map_json,
                         log_dir=get_log_dir(logger),
                         companion_mode=companion, host=host or "",
                         inventory=resource_inventory,
@@ -462,13 +481,16 @@ def register(cli):
                         sys.exit(1)
                 logger.info("lt_stress_main suites=%s diag_home=%s", ",".join(suites), diag_home)
                 pull_to = get_log_dir(logger) or os.path.join(LOGS_ROOT, "lt_stress")
+                if workflow_run_dir():
+                    clear_remote_leftover_snapshots(logger, host, username, password)
                 port_bdf_json = _push_workflow_port_bdf(logger, host, username, password)
-                _push_workflow_uart_map(logger, host, username, password)
-                _push_workflow_inventory(logger, host, username, password)
+                uart_map_json = _push_workflow_uart_map(logger, host, username, password)
+                inventory_json = _push_workflow_inventory(logger, host, username, password)
                 results = run_remote_many(
                     logger, host, username, password, suites,
                     remote_dir=remote_dir, extra_argv=extra_argv, diag_home=diag_home,
                     pull_to=pull_to, port_bdf_json=port_bdf_json,
+                    uart_map_json=uart_map_json, switch_inventory_json=inventory_json,
                     companion_mode=companion, inventory=resource_inventory,
                     evidence=evidence,
                 )

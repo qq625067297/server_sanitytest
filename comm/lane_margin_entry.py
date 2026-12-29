@@ -48,6 +48,15 @@ def register(cli):
         _swinfo_done = False
         _result_emitted = False
         try:
+            from comm.run_snapshots import (
+                clear_local_leftover_snapshots, clear_remote_leftover_snapshots,
+                workflow_run_dir,
+            )
+            if not workflow_run_dir():
+                if local:
+                    clear_local_leftover_snapshots(logger)
+                elif host and username and password is not None:
+                    clear_remote_leftover_snapshots(logger, host, username, password)
             tool_name, diag_zip = _prepare_tool(logger, tool)
 
             # 单一当次目录：入口与采集脚本共用，禁止再生成 run_<ip>_%Y%m%d_%H%M%S。

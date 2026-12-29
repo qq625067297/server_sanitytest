@@ -58,6 +58,85 @@ def load_port_bdf(path: Optional[str]) -> Optional[dict]:
     return data
 
 
+def _norm_bdf(text: Any) -> str:
+    s = str(text or "").strip().lower()
+    if not s:
+        return ""
+    if s.count(":") == 1:
+        s = "0000:" + s
+    return s
+
+
+def snapshot_identity_bdfs(payload: Optional[dict]) -> List[str]:
+    """BDFs recorded in a port_bdf snapshot. Empty if the snapshot has none."""
+    out: List[str] = []
+    seen = set()
+
+    def add(value: Any) -> None:
+        bdf = _norm_bdf(value)
+        if bdf and bdf not in seen:
+            seen.add(bdf)
+            out.append(bdf)
+
+    if not isinstance(payload, dict):
+        return out
+    for item in payload.get("maps") or []:
+        if not isinstance(item, dict):
+            continue
+        add(item.get("bdf"))
+        for port in item.get("ports") or []:
+            if not isinstance(port, dict):
+                continue
+            add(port.get("bdf"))
+            for child in port.get("downstream") or []:
+                if isinstance(child, dict):
+                    add(child.get("bdf"))
+    for sw in payload.get("switches") or []:
+        if isinstance(sw, dict):
+            add(sw.get("mep_bdf") or sw.get("bdf") or sw.get("pci_addr"))
+    return out
+
+
+def live_pci_bdfs() -> Optional[set]:
+    """Current ``lspci -D`` BDFs. None if lspci cannot be read."""
+    try:
+        import subprocess
+        cp = subprocess.run(
+            ["lspci", "-D"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except Exception:
+        return None
+    if cp.returncode != 0:
+        return None
+    found = set()
+    for line in (cp.stdout or "").splitlines():
+        token = line.strip().split(None, 1)[0] if line.strip() else ""
+        bdf = _norm_bdf(token)
+        if bdf:
+            found.add(bdf)
+    return found
+
+
+def port_bdf_matches_live(payload: Optional[dict], live: Optional[set] = None) -> bool:
+    """True when snapshot BDFs are still present, or live lspci cannot be read.
+
+    An empty live set is a successful read with no devices, so recorded BDFs
+    that are gone count as a mismatch and the caller should rebuild.
+    """
+    want = snapshot_identity_bdfs(payload)
+    if not want:
+        return True
+    if live is None:
+        live = live_pci_bdfs()
+    if live is None:
+        return True
+    return all(bdf in live for bdf in want)
+
+
 def port_bdf_usable(payload: Optional[dict]) -> bool:
     """Enough maps[] to skip rebuilding Port↔BDF."""
     if not isinstance(payload, dict):
@@ -67,18 +146,16 @@ def port_bdf_usable(payload: Optional[dict]) -> bool:
 
 
 def find_port_bdf_for_reuse(*candidates: str) -> Optional[str]:
-    """First existing usable port_bdf.json among candidates / env / /home."""
+    """First usable snapshot among explicit candidates and this-run workflow dir.
+
+    ``/home/port_bdf.json`` is not searched. A leftover there belongs to an
+    earlier run; standalone callers clear it and rebuild.
+    """
     seen = set()
     paths = list(candidates)
     env = workflow_port_bdf_from_env()
     if env:
         paths.append(env)
-    paths.extend(
-        [
-            "/home/port_bdf.json",
-            os.path.join(os.getcwd(), PORT_BDF_NAME),
-        ]
-    )
     for p in paths:
         ap = os.path.abspath(p) if p else ""
         if not ap or ap in seen:

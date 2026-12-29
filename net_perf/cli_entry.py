@@ -102,7 +102,7 @@ def register(cli):
         只决定要不要开跑：switch 下网卡未连通则 SKIP，开跑后仍按脚本扫整机。
         """
         from net_perf.remote_runner import (
-            argv_error, build_argv, find_latest_summary, load_summary_pass,
+            argv_error, build_argv, find_this_run_summary, load_summary_pass,
             run_local, run_remote,
         )
 
@@ -196,7 +196,7 @@ def register(cli):
                 if rc == 0:
                     rc = 1
             summary = None if skipped or inspect_failed or collect_failed else (
-                find_latest_summary([pulled, pull_to, get_log_dir(logger)])
+                find_this_run_summary([pulled, pull_to, get_log_dir(logger)])
             )
             summary_pass, fail_lines = load_summary_pass(summary)
             if not skipped and not inspect_failed and summary_pass is not True:

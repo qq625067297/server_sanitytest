@@ -493,8 +493,6 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
             check=False,
         )
 
-    _diag_run(["-i", "0", "cs", "clear"])
-
     get_cp = None
     if kind == CROSSLINK_JSON:
         six, json_path = parse_crosslink_spec(crosslink_spec, empty_means="none")

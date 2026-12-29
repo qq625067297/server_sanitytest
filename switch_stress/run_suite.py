@@ -1993,7 +1993,11 @@ def main(argv):
     ctx.nccl = find_nccl()
     ctx.nvb = find_nvb()
     # 与 server_sanitytest 契约一致：YYYYMMDDHHMMSS（禁止 %Y%m%d_%H%M%S）
-    stamp = time.strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp
+        stamp = run_stamp()
+    except Exception:
+        stamp = time.strftime("%Y%m%d%H%M%S")
     ctx.logdir = args.log_dir or os.path.join(ROOT, "logs", stamp)
     os.makedirs(ctx.logdir, exist_ok=True)
     latest = os.path.join(ROOT, "logs", "latest.txt")

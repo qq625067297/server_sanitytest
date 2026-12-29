@@ -154,7 +154,8 @@ def log_switch_info(
         cand = ""
         if out_json is not None:
             cand = str(Path(out_json).parent / "switch_inventory.json")
-        snap = find_inventory_for_reuse(cand)
+        env_snap = str(os.environ.get("SWITCH_INVENTORY_JSON") or "").strip()
+        snap = find_inventory_for_reuse(cand, env_snap)
         if snap:
             payload = load_inventory(snap)
             switches = rows_as_lt_list(rows_from_inventory(payload))

@@ -33,6 +33,7 @@ class UartMapSnapshotTest(unittest.TestCase):
             self.assertEqual(loaded["by_switch_id"]["0"], "/dev/ttyUSB0")
             hit = find_uart_map_for_reuse(path)
             self.assertEqual(hit, os.path.abspath(path))
+            self.assertIsNone(find_uart_map_for_reuse())
 
     def test_empty_probes_not_usable(self):
         self.assertFalse(uart_map_usable({"probes": [{"ok": False}]}))

@@ -352,7 +352,11 @@ def main():
     args = parser.parse_args()
     logger = setup_logger(f"{args.host}_{args.mode}")
     timings = build_timings_dict(args)
-    diag_tools, diag_zip = _prepare_tool(logger, args.diag_tools)
+    try:
+        diag_tools, diag_zip = _prepare_tool(logger, args.diag_tools)
+    except Exception as e:
+        logger.error("diagnostics tool resolve failed: %s", e)
+        sys.exit(1)
     try:
         sys.exit(execute_reboottest(
             logger, args.mode, args.host, args.username, args.password, args.count, args.fail_policy,

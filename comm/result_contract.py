@@ -28,7 +28,11 @@ Status = str  # PASS | FAIL | ERROR | SKIP
 
 def run_stamp() -> str:
     """Unified timestamp for directory / file names: YYYYMMDDHHMMSS (no underscore)."""
-    return datetime.now().strftime("%Y%m%d%H%M%S")
+    try:
+        from comm.logger import run_stamp as _rs
+        return _rs()
+    except Exception:
+        return datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def utc_now_iso() -> str:

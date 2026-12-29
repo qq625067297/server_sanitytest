@@ -377,6 +377,7 @@ def _shared_upload_members():
         "comm/crosslink_fun.py",  # multi/mixed --crosslink auto/json/六整数
         "comm/uart_map_snapshot.py",  # reuse uart_map.json on DUT
         "comm/port_bdf_snapshot.py",  # reuse port_bdf.json on DUT
+        "comm/run_snapshots.py",  # clear leftover /home snapshots on standalone
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "comm/switch_endpoints.py",
@@ -525,13 +526,24 @@ def _probe_diag_home(ssh, prefer_pkg=""):
     probe = control_command(
         ssh + [
             "bash -lc 'for p in /home/diagnostics*/diagnostics "
-            "/opt/diagnostics*/diagnostics; do "
-            "[ -x \"$p\" ] && dirname \"$p\" && break; done'"
+            "/opt/diagnostics*/diagnostics /root/diagnostics*/diagnostics; do "
+            "[ -x \"$p\" ] && dirname \"$p\"; done'"
         ],
         label="探测 diagnostics", capture_output=True, check=False, text=True,
     )
-    cand = (probe.stdout or "").strip().splitlines()
-    return cand[0].strip() if cand else ""
+    cand = []
+    for line in (probe.stdout or "").splitlines():
+        text = line.strip()
+        if text and text not in cand:
+            cand.append(text)
+    if not cand:
+        return ""
+    try:
+        from comm.tool_resolve import _score_diag_pkg
+    except Exception:
+        return cand[0]
+    cand.sort(key=_score_diag_pkg, reverse=True)
+    return cand[0] if _score_diag_pkg(cand[0]) >= 0 else ""
 
 
 def _remote_env_prefix(remote_dir, diag_home):
@@ -588,6 +600,15 @@ def _append_port_bdf(argv, suite, port_bdf_json):
     return out
 
 
+def _append_uart_map(argv, suite, uart_map_json):
+    if suite != "lt_loop" or not uart_map_json:
+        return list(argv or [])
+    out = list(argv or [])
+    if "--uart-map-json" not in out and not any(str(a).startswith("--uart-map-json=") for a in out):
+        out.extend(["--uart-map-json", str(uart_map_json)])
+    return out
+
+
 def _stop_remote_suite(ssh, pidfile, logger=None):
     """Stop the this-run remote process group recorded in ``pidfile``."""
     if not pidfile:
@@ -623,16 +644,20 @@ def _run_one_remote(
     ssh, remote_dir, suite, extra_argv, diag_home, run_timeout, logger,
     console_log_path=None, port_bdf_json=None, remote_log_root=None,
     companion_mode="auto", host="", inventory="",
+    uart_map_json=None, switch_inventory_json=None,
 ):
     info = SUITES[suite]
     local_suite = os.path.basename(info["cwd"])
     argv, _home, _bin = _build_argv(info, extra_argv, diag_home)
     argv = _append_port_bdf(argv, suite, port_bdf_json)
+    argv = _append_uart_map(argv, suite, uart_map_json)
     # 套件在 --log-dir 下再建一层 session；拉回整个 remote_log_root 即当次树
     if remote_log_root:
         if "--log-dir" not in list(argv or []):
             argv = list(argv or []) + ["--log-dir", str(remote_log_root)]
     env_prefix, _ = _remote_env_prefix(remote_dir, diag_home)
+    if switch_inventory_json:
+        env_prefix += " SWITCH_INVENTORY_JSON=%s" % shlex.quote(str(switch_inventory_json))
     remote_cwd = "%s/%s" % (remote_dir, local_suite)
     gpu_cmd = "%s python3 -u %s %s" % (
         env_prefix,
@@ -727,7 +752,7 @@ def json_argv(argv) -> str:
 
 
 def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None,
-              companion_mode="auto", host="", inventory="") -> int:
+              companion_mode="auto", host="", inventory="", uart_map_json=None) -> int:
     info = SUITES.get(suite)
     if not info:
         raise ValueError("unknown suite %r (allow: %s)" % (suite, ", ".join(SUITES)))
@@ -740,6 +765,7 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
     if extra_argv:
         argv.extend(list(extra_argv))
     argv = _append_port_bdf(argv, suite, port_bdf_json)
+    argv = _append_uart_map(argv, suite, uart_map_json or (env or {}).get("UART_MAP_JSON"))
     cmd.extend(argv)
     if logger:
         logger.info("lt_stress local %s: %s", suite, " ".join(cmd))
@@ -805,7 +831,7 @@ def _upload_workflow_switchinfo(host, username, password, remote_dir, logger=Non
 def run_remote(
     logger, host, username, password, suite, remote_dir="/home/lt_stress",
     extra_argv=None, run_timeout=86400, diag_home=None, pull_to=None,
-    port_bdf_json=None,
+    port_bdf_json=None, uart_map_json=None, switch_inventory_json=None,
 ):
     """Upload one suite (+ shared helpers) and run on DUT."""
     return run_remote_many(
@@ -813,6 +839,8 @@ def run_remote(
         remote_dir=remote_dir, extra_argv=extra_argv,
         run_timeout=run_timeout, diag_home=diag_home, pull_to=pull_to,
         port_bdf_json=port_bdf_json,
+        uart_map_json=uart_map_json,
+        switch_inventory_json=switch_inventory_json,
     )[0][1]
 
 
@@ -821,6 +849,7 @@ def run_remote_many(
     remote_dir="/home/lt_stress", extra_argv=None,
     run_timeout=86400, diag_home=None, pull_to=None,
     port_bdf_json=None, companion_mode="auto", inventory="", evidence=None,
+    uart_map_json=None, switch_inventory_json=None,
 ):
     """Upload all suites once, then run each. Returns list of (suite, rc).
 
@@ -913,6 +942,8 @@ def run_remote_many(
             remote_log_root=remote_log_root,
             companion_mode=companion_mode, host=host,
             inventory=uploaded_inventory,
+            uart_map_json=uart_map_json,
+            switch_inventory_json=switch_inventory_json,
         )
         results.append((name, rc))
         if logger:

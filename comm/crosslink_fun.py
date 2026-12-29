@@ -178,17 +178,17 @@ def classify_crosslink(spec, *, empty_means: str = CROSSLINK_NONE) -> str:
     return CROSSLINK_JSON
 
 
-def is_crosslink_auto(spec, *, empty_means: str = CROSSLINK_AUTO) -> bool:
+def is_crosslink_auto(spec, *, empty_means: str = CROSSLINK_NONE) -> bool:
     """True when caller asked for cs-get auto pick.
 
-    Default ``empty_means=auto`` keeps FUN_023 empty→auto.
-    Pass ``empty_means=none`` when empty must mean skip fabric.
+    Default ``empty_means=none``：省略 crosslink 不等于 auto。
+    FUN_023 空值等同 auto 时显式传 ``empty_means="auto"``。
     """
     return classify_crosslink(spec, empty_means=empty_means) == CROSSLINK_AUTO
 
 
 def parse_crosslink_spec(
-    spec, *, empty_means: str = CROSSLINK_AUTO,
+    spec, *, empty_means: str = CROSSLINK_NONE,
 ) -> Tuple[Optional[List[str]], Optional[str]]:
     """Return ``(six_tokens, json_path)``.
 
@@ -945,7 +945,7 @@ def crosslink_set_clear_main(
 
     cycles = max(1, int(cycles or 2))
     _ = ssh_timeout  # reserved; remote_capture uses cmd_timeout budget
-    six, json_path = parse_crosslink_spec(crosslink)
+    six, json_path = parse_crosslink_spec(crosslink, empty_means=CROSSLINK_AUTO)
     auto_mode = six is None and json_path is None
 
     logger.info(

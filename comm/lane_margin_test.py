@@ -402,13 +402,23 @@ def find_diagnostics(explicit: str = "") -> str:
         hit = _ok(env)
         if hit:
             return hit
-    for root in ("/opt", "/home", "/root"):
+    found = []
+    for root in ("/home", "/opt", "/root"):
         if not os.path.isdir(root):
             continue
-        for name in sorted(os.listdir(root)):
+        for name in os.listdir(root):
             cand = os.path.join(root, name, "diagnostics")
             if name.startswith("diagnostics") and _ok(cand):
-                return os.path.abspath(cand)
+                found.append(os.path.abspath(os.path.join(root, name)))
+    if found:
+        try:
+            from comm.tool_resolve import _score_diag_pkg
+        except Exception:
+            found.sort()
+            return os.path.join(found[-1], "diagnostics")
+        found.sort(key=_score_diag_pkg, reverse=True)
+        if _score_diag_pkg(found[0]) >= 0:
+            return os.path.join(found[0], "diagnostics")
     raise FileNotFoundError("diagnostics not found; pass --diagnostics / --tool")
 
 

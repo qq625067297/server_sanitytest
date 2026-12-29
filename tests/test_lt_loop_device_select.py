@@ -38,6 +38,7 @@ class LtLoopDeviceSelectTest(unittest.TestCase):
         argv, _home, _bin = _build_argv(SUITES["lt_loop"], [], "")
         self.assertIn("--auto-devices", argv)
         self.assertIn("--min-auto-dsp", argv)
+        self.assertEqual(argv[argv.index("--min-auto-dsp") + 1], "1")
 
 
 if __name__ == "__main__":

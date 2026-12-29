@@ -8,6 +8,14 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
+
+def _run_stamp() -> str:
+    try:
+        from comm.logger import run_stamp
+        return run_stamp()
+    except Exception:
+        return time.strftime("%Y%m%d%H%M%S")
+
 _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _DEFAULT_FAILURE_CODES_PATH = os.path.join(
     _PROJECT_ROOT, "comm", "config", "reboottest_failure_codes.yaml"
@@ -253,7 +261,7 @@ def build_iteration_event(i, host, tag, successes, failures, result, duration_se
         "status": "success" if result["rc"] == 0 else "fail",
         "success": successes,
         "fail": failures,
-        "ts": time.strftime('%Y%m%d%H%M%S')
+        "ts": _run_stamp()
     }
     if duration_secs is not None:
         try:

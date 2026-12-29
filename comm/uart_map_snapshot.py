@@ -140,21 +140,16 @@ def invalidate_uart_map_snapshots(logger=None, *extra_paths: str) -> List[str]:
 
 
 def find_uart_map_for_reuse(*candidates: str) -> Optional[str]:
-    """First existing usable uart_map.json among candidates / env / /home.
+    """First usable snapshot among explicit candidates and this-run workflow dir.
 
-    Only call after this boot's remap (or when no reboot happened since last map).
+    ``/home/uart_map.json`` is not searched. Callers that just uploaded this
+    boot's map pass that path explicitly.
     """
     seen = set()
     paths = list(candidates)
     env = workflow_uart_map_from_env()
     if env:
         paths.append(env)
-    paths.extend(
-        [
-            "/home/uart_map.json",
-            os.path.join(os.getcwd(), UART_MAP_NAME),
-        ]
-    )
     for p in paths:
         ap = os.path.abspath(p) if p else ""
         if not ap or ap in seen:

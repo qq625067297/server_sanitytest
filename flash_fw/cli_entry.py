@@ -29,65 +29,83 @@ def register(cli):
         run_sub = "flashfw_%s_%s" % (host_tag, ts)
         _log_dir, _sub = resolve_run_log_dirs("flashfw", run_sub)
         logger = setup_logger(log_name="flashfw", sub_dir=_sub, log_dir=_log_dir)
-        effective_tool, diag_zip = _prepare_tool(logger, tool)
-        header_extra = _header_if_explicit(
-            ctx, platform=platform, projectname=projectname, cfg=cfg,
-        )
-        log_run_header(
-            logger,
-            title="flashfw_main start (flash only: upload → uart flash → reboot → version check)",
-            banner="flashfw start",
-            host=host,
-            bmc_ip=bmc_ip,
-            diag_tools=effective_tool,
-            diag_zip=diag_zip,
-            fw_tar=fw_tar,
-            fw_image_path1=fw_image_path1,
-            fw_image_path2=fw_image_path2,
-            fw_image_path3=fw_image_path3,
-            fw_image_path4=fw_image_path4,
-            uart1=uart1,
-            uart2=uart2,
-            uart3=uart3,
-            uart4=uart4,
-            release=release,
-            flash_timeout=flash_timeout,
-            compile_timeout=compile_timeout,
-            git_or_svn=git_or_svn,
-            fw_branch=fw_branch,
-            ssh_timeout=ssh_timeout,
-            wait_os_timeout=wait_os_timeout,
-            log_dir=get_log_dir(logger),
-            **header_extra,
-        )
-        ok = flashfw_main(
-            logger, host, username, password,
-            fw_image_path1=fw_image_path1, fw_image_path2=fw_image_path2,
-            fw_image_path3=fw_image_path3, fw_image_path4=fw_image_path4,
-            git_or_svn=git_or_svn, projectname=projectname, platform=platform,
-            uart1=uart1, uart2=uart2, uart3=uart3, uart4=uart4,
-            cfg=cfg, release=release, config=config,
-            tool=effective_tool, flash_timeout=flash_timeout, fw_tar=fw_tar,
-            compile_timeout=compile_timeout, fw_branch=fw_branch,
-            bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
-            ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
-            wait_os_timeout=wait_os_timeout, post_wait=post_wait,
-        )
-        skipped = ok == "skip"
-        passed = ok is True
-        _emit_final_verdict(
-            logger,
-            "flashfw_main",
-            passed or skipped,
-            skipped=skipped,
-            lines=[
-                "host: %s" % host,
-                "flash:         %s" % ("SKIPPED" if skipped else ("PASSED" if passed else "FAILED")),
-                "log: %s" % (get_log_dir(logger) or ""),
-            ],
-            extras=_collect_fw_version_msgs(get_log_file(logger)),
-        )
-        sys.exit(0 if (passed or skipped) else 1)
+        try:
+            effective_tool, diag_zip = _prepare_tool(logger, tool)
+        except Exception as e:
+            logger.error("diagnostics tool resolve failed: %s", e)
+            _emit_final_verdict(
+                logger, "flashfw_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)
+        try:
+            header_extra = _header_if_explicit(
+                ctx, platform=platform, projectname=projectname, cfg=cfg,
+            )
+            log_run_header(
+                logger,
+                title="flashfw_main start (flash only: upload → uart flash → reboot → version check)",
+                banner="flashfw start",
+                host=host,
+                bmc_ip=bmc_ip,
+                diag_tools=effective_tool,
+                diag_zip=diag_zip,
+                fw_tar=fw_tar,
+                fw_image_path1=fw_image_path1,
+                fw_image_path2=fw_image_path2,
+                fw_image_path3=fw_image_path3,
+                fw_image_path4=fw_image_path4,
+                uart1=uart1,
+                uart2=uart2,
+                uart3=uart3,
+                uart4=uart4,
+                release=release,
+                flash_timeout=flash_timeout,
+                compile_timeout=compile_timeout,
+                git_or_svn=git_or_svn,
+                fw_branch=fw_branch,
+                ssh_timeout=ssh_timeout,
+                wait_os_timeout=wait_os_timeout,
+                log_dir=get_log_dir(logger),
+                **header_extra,
+            )
+            ok = flashfw_main(
+                logger, host, username, password,
+                fw_image_path1=fw_image_path1, fw_image_path2=fw_image_path2,
+                fw_image_path3=fw_image_path3, fw_image_path4=fw_image_path4,
+                git_or_svn=git_or_svn, projectname=projectname, platform=platform,
+                uart1=uart1, uart2=uart2, uart3=uart3, uart4=uart4,
+                cfg=cfg, release=release, config=config,
+                tool=effective_tool, flash_timeout=flash_timeout, fw_tar=fw_tar,
+                compile_timeout=compile_timeout, fw_branch=fw_branch,
+                bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
+                ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
+                wait_os_timeout=wait_os_timeout, post_wait=post_wait,
+            )
+            skipped = ok == "skip"
+            passed = ok is True
+            _emit_final_verdict(
+                logger,
+                "flashfw_main",
+                passed or skipped,
+                skipped=skipped,
+                lines=[
+                    "host: %s" % host,
+                    "flash:         %s" % ("SKIPPED" if skipped else ("PASSED" if passed else "FAILED")),
+                    "log: %s" % (get_log_dir(logger) or ""),
+                ],
+                extras=_collect_fw_version_msgs(get_log_file(logger)),
+            )
+            sys.exit(0 if (passed or skipped) else 1)
+        except SystemExit:
+            raise
+        except Exception as e:
+            logger.error("flashfw_main failed: %s", e)
+            _emit_final_verdict(
+                logger, "flashfw_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)
 
     @cli.command("flashfw_inband_main")
     @flashfw_inband_cli()
@@ -112,56 +130,73 @@ def register(cli):
         run_sub = "flashfw_inband_%s_%s_%s" % (mode, host_tag, ts)
         _log_dir, _sub = resolve_run_log_dirs("flashfw_inband", run_sub)
         logger = setup_logger(log_name="flashfw_inband", sub_dir=_sub, log_dir=_log_dir)
-        effective_tool, diag_zip = _prepare_tool(logger, tool)
-        header_extra = _header_if_explicit(
-            ctx, platform=platform, projectname=projectname, cfg=cfg,
-        )
-        log_run_header(
-            logger,
-            title="flashfw_inband_main start (dl fw + toggle + dual reboot)",
-            banner="flashfw_inband start",
-            host=host,
-            bmc_ip=bmc_ip,
-            diag_tools=effective_tool,
-            diag_zip=diag_zip,
-            fw_tar=fw_tar,
-            release=release,
-            flash_timeout=flash_timeout,
-            git_or_svn=git_or_svn,
-            ssh_timeout=ssh_timeout,
-            wait_os_timeout=wait_os_timeout,
-            log_dir=get_log_dir(logger),
-            mode=mode,
-            cycles=cycles,
-            old_fw_tar=old_fw_tar,
-            **header_extra,
-        )
-        ok = flashfw_inband_main(
-            logger, host, username, password,
-            mode=mode, cycles=cycles,
-            fw_tar=fw_tar, old_fw_tar=old_fw_tar,
-            fw_image_path1=fw_image_path1, fw_image_path2=fw_image_path2,
-            fw_image_path3=fw_image_path3, fw_image_path4=fw_image_path4,
-            git_or_svn=git_or_svn or "svn",
-            projectname=projectname, platform=platform,
-            cfg=cfg, release=release, config=config,
-            tool=effective_tool, flash_timeout=flash_timeout,
-            bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
-            ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
-            wait_os_timeout=wait_os_timeout, post_wait=post_wait,
-        )
-        _emit_final_verdict(
-            logger,
-            "flashfw_inband_main",
-            bool(ok),
-            lines=[
-                "host: %s" % host,
-                "mode: %s" % mode,
-                "cycles: %s" % (cycles if mode == "cycle" else 1),
-                "flash_inband:  %s" % ("PASSED" if ok else "FAILED"),
-                "log: %s" % (get_log_dir(logger) or ""),
-            ],
-            extras=_collect_fw_version_msgs(get_log_file(logger)),
-        )
-        sys.exit(0 if ok else 1)
-
+        try:
+            effective_tool, diag_zip = _prepare_tool(logger, tool)
+        except Exception as e:
+            logger.error("diagnostics tool resolve failed: %s", e)
+            _emit_final_verdict(
+                logger, "flashfw_inband_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)
+        try:
+            header_extra = _header_if_explicit(
+                ctx, platform=platform, projectname=projectname, cfg=cfg,
+            )
+            log_run_header(
+                logger,
+                title="flashfw_inband_main start (dl fw + toggle + dual reboot)",
+                banner="flashfw_inband start",
+                host=host,
+                bmc_ip=bmc_ip,
+                diag_tools=effective_tool,
+                diag_zip=diag_zip,
+                fw_tar=fw_tar,
+                release=release,
+                flash_timeout=flash_timeout,
+                git_or_svn=git_or_svn,
+                ssh_timeout=ssh_timeout,
+                wait_os_timeout=wait_os_timeout,
+                log_dir=get_log_dir(logger),
+                mode=mode,
+                cycles=cycles,
+                old_fw_tar=old_fw_tar,
+                **header_extra,
+            )
+            ok = flashfw_inband_main(
+                logger, host, username, password,
+                mode=mode, cycles=cycles,
+                fw_tar=fw_tar, old_fw_tar=old_fw_tar,
+                fw_image_path1=fw_image_path1, fw_image_path2=fw_image_path2,
+                fw_image_path3=fw_image_path3, fw_image_path4=fw_image_path4,
+                git_or_svn=git_or_svn or "svn",
+                projectname=projectname, platform=platform,
+                cfg=cfg, release=release, config=config,
+                tool=effective_tool, flash_timeout=flash_timeout,
+                bmc_ip=bmc_ip, bmc_user=bmc_user, bmc_pass=bmc_pass,
+                ssh_timeout=ssh_timeout, cmd_timeout=cmd_timeout,
+                wait_os_timeout=wait_os_timeout, post_wait=post_wait,
+            )
+            _emit_final_verdict(
+                logger,
+                "flashfw_inband_main",
+                bool(ok),
+                lines=[
+                    "host: %s" % host,
+                    "mode: %s" % mode,
+                    "cycles: %s" % (cycles if mode == "cycle" else 1),
+                    "flash_inband:  %s" % ("PASSED" if ok else "FAILED"),
+                    "log: %s" % (get_log_dir(logger) or ""),
+                ],
+                extras=_collect_fw_version_msgs(get_log_file(logger)),
+            )
+            sys.exit(0 if ok else 1)
+        except SystemExit:
+            raise
+        except Exception as e:
+            logger.error("flashfw_inband_main failed: %s", e)
+            _emit_final_verdict(
+                logger, "flashfw_inband_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)

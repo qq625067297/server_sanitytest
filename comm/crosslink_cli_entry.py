@@ -37,7 +37,15 @@ def register(cli):
             "crosslink_fun_%s_%s" % (host_tag, ts),
         )
         logger = setup_logger(log_name="crosslink_fun", sub_dir=_sub, log_dir=_log_dir)
-        tool_name, diag_zip = _prepare_tool(logger, tool)
+        try:
+            tool_name, diag_zip = _prepare_tool(logger, tool)
+        except Exception as e:
+            logger.error("diagnostics tool resolve failed: %s", e)
+            _emit_final_verdict(
+                logger, "crosslink_fun_main", False,
+                lines=["host: %s" % host, "error: %s" % e],
+            )
+            sys.exit(1)
         spec = (crosslink or "").strip() or None
         log_run_header(
             logger,

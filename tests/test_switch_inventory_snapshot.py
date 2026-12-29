@@ -51,6 +51,7 @@ class SwitchInventorySnapshotTest(unittest.TestCase):
             self.assertEqual(len(rows_from_inventory(loaded)), 2)
             hit = find_inventory_for_reuse(path)
             self.assertEqual(hit, os.path.abspath(path))
+            self.assertIsNone(find_inventory_for_reuse())
             lt = rows_as_lt_list(rows_from_inventory(loaded))
             self.assertEqual(lt[0]["fw"], "1.0")
             self.assertEqual(lt[0]["mep_bdf"], "0000:0a:00.0")
