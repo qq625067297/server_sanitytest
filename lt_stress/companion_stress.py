@@ -602,7 +602,8 @@ def run_gpu_with_companions(
 ) -> int:
     """Run the GPU suite and, when devices allow, disk and NIC stress with it."""
     if suite not in GPU_SUITES:
-        return int(subprocess.run(gpu_cmd, cwd=cwd, env=env, check=False).returncode)
+        from comm.proc_timeout import run_bounded
+        return run_bounded(gpu_cmd, 86400, cwd=cwd, env=env, check=False)
 
     mode = str(mode or "auto").strip().lower() or "auto"
     duration = effective_duration(suite, suite_argv)

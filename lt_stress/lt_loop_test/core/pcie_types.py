@@ -38,7 +38,117 @@ def _run(cmd, **kwargs):
     if text:
         kwargs.setdefault("universal_newlines", True)
 
+    # 未显式给超时时也要返回，避免 systemctl/modprobe/ip 死等。
+    kwargs.setdefault("timeout", 30)
     return subprocess.run(cmd, **kwargs)
+
+
+def sysfs_write_timed(path, value, timeout_s=15.0, check_stop=None):
+    """Write sysfs in a child process so a kernel D-state wait can time out."""
+    script = (
+        "import sys\n"
+        "p, v = sys.argv[1], sys.argv[2]\n"
+        "with open(p, 'w') as f:\n"
+        "    f.write(v)\n"
+    )
+    _sysfs_child(
+        [sys.executable, "-c", script, str(path), str(value)],
+        timeout_s=timeout_s,
+        check_stop=check_stop,
+        what="写入",
+        path=path,
+    )
+
+
+def sysfs_read_bytes_timed(path, offset, size, timeout_s=5.0):
+    """Read PCI config bytes in a child process. Raises TimeoutError on hang."""
+    script = (
+        "import sys\n"
+        "p, off, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])\n"
+        "with open(p, 'rb') as f:\n"
+        "    f.seek(off)\n"
+        "    sys.stdout.buffer.write(f.read(n))\n"
+    )
+    return _sysfs_child(
+        [sys.executable, "-c", script, str(path), str(int(offset)), str(int(size))],
+        timeout_s=timeout_s,
+        what="读取",
+        path=path,
+        capture=True,
+    )
+
+
+def sysfs_driver_name_timed(link, timeout_s=5.0):
+    """Return the bound driver name, or '' when unbound. Timeout raises."""
+    script = (
+        "import os, sys\n"
+        "link = sys.argv[1]\n"
+        "if os.path.islink(link) or os.path.exists(link):\n"
+        "    sys.stdout.write(os.path.basename(os.readlink(link)))\n"
+    )
+    raw = _sysfs_child(
+        [sys.executable, "-c", script, str(link)],
+        timeout_s=timeout_s,
+        what="读取",
+        path=link,
+        capture=True,
+    )
+    return (raw or b"").decode("utf-8", "replace").strip()
+
+
+def _sysfs_child(argv, timeout_s, what, path, check_stop=None, capture=False):
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        deadline = time.time() + float(timeout_s)
+        while proc.poll() is None and time.time() < deadline:
+            if check_stop is not None:
+                check_stop()
+            time.sleep(0.05)
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+            raise TimeoutError(
+                "sysfs %s超时 (>%ss): path=%s（内核可能卡在 PCI 配置访问）"
+                % (what, timeout_s, path)
+            )
+        out = b""
+        err_b = b""
+        try:
+            if proc.stdout is not None:
+                out = proc.stdout.read() or b""
+        except Exception:
+            pass
+        try:
+            if proc.stderr is not None:
+                err_b = proc.stderr.read() or b""
+        except Exception:
+            pass
+        if proc.returncode != 0:
+            raise OSError(
+                "sysfs %s失败 rc=%s path=%s err=%s"
+                % (what, proc.returncode, path, err_b.decode("utf-8", "replace")[:200])
+            )
+        return out
+    finally:
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is None:
+                    continue
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
 def get_logger(name: str = "pcie_lt_test") -> logging.Logger:
     logger = logging.getLogger(name)
@@ -315,7 +425,7 @@ def _ensure_nvidia_idle(logger: logging.Logger) -> None:
         logger.info("GPU 占用进程已清理")
 
 def _sysfs_write(path: Path, value: str) -> None:
-    path.write_text(value, encoding="utf-8", errors="ignore")
+    sysfs_write_timed(str(path), value, timeout_s=15.0)
 
 def _reload_pci_driver(
     bdf: str,
@@ -333,7 +443,7 @@ def _reload_pci_driver(
     driver_name = ""
     if driver_link.exists():
         try:
-            driver_name = os.path.basename(os.readlink(driver_link))
+            driver_name = sysfs_driver_name_timed(str(driver_link), timeout_s=5.0)
         except Exception:
             driver_name = ""
 
@@ -360,8 +470,12 @@ def _reload_pci_driver(
 
     if module_name:
         logger.info("重载网卡驱动模块: %s", module_name)
-        _run(["modprobe", "-r", module_name], capture_output=True, text=True, check=False)
-        _run(["modprobe", module_name], capture_output=True, text=True, check=False)
+        try:
+            _run(["modprobe", "-r", module_name], capture_output=True, text=True, check=False, timeout=30)
+            _run(["modprobe", module_name], capture_output=True, text=True, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            logger.error("网卡模块重载超时: %s module=%s", bdf, module_name)
+            return False
     else:
         logger.warning("无法识别网卡模块名，跳过 modprobe 重载: %s", bdf)
 
@@ -369,7 +483,7 @@ def _reload_pci_driver(
         driver_link2 = dev_path / "driver"
         if driver_link2.exists():
             try:
-                driver_name = os.path.basename(os.readlink(driver_link2))
+                driver_name = sysfs_driver_name_timed(str(driver_link2), timeout_s=5.0)
             except Exception:
                 driver_name = ""
 

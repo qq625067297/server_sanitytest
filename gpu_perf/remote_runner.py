@@ -128,7 +128,7 @@ def load_fail_lines(summary_path, limit=30):
     return bool(passed), fails
 
 
-def run_local(extra_argv, logger=None, diag_home=None, log_dir=None):
+def run_local(extra_argv, logger=None, diag_home=None, log_dir=None, run_timeout=14400):
     """Run gpu_perf on this host (must be GPU machine)."""
     tools = os.path.join(HERE, "tools.json")
     cfg = tools
@@ -155,13 +155,18 @@ def run_local(extra_argv, logger=None, diag_home=None, log_dir=None):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             universal_newlines=True,
         )
-        assert proc.stdout is not None
-        for line in proc.stdout:
+        from comm.proc_timeout import wait_streaming
+
+        def _emit(line):
             if logger:
                 logger.info("%s", line.rstrip())
             else:
                 sys.stdout.write(line)
-        return int(proc.wait())
+
+        rc = wait_streaming(proc, run_timeout or 14400, on_line=_emit)
+        if rc == 124 and logger:
+            logger.error("gpu_perf local timed out after %ss", run_timeout or 14400)
+        return rc
     finally:
         if td:
             shutil.rmtree(td, ignore_errors=True)

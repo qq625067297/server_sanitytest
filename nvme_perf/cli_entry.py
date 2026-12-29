@@ -62,7 +62,7 @@ def register(cli):
                 if std:
                     argv.extend(["--switchinfo", std])
                 argv.extend(["--log-dir", pull_to])
-                rc = run_local(argv, logger=logger)
+                rc = run_local(argv, logger=logger, run_timeout=run_timeout)
             else:
                 _ensure_host(host, username, password)
                 if std:

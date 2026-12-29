@@ -204,7 +204,7 @@ def _copy_this_run_logs(run_id, pull_to, logger=None):
     return dest
 
 
-def run_local(extra_argv, logger=None, pull_to=None):
+def run_local(extra_argv, logger=None, pull_to=None, run_timeout=7200):
     """Run perf_test.sh on this host (must be the NIC machine, usually root).
 
     The script writes ``logs/${RUN_ID}/`` under the package dir. Copy only
@@ -219,7 +219,10 @@ def run_local(extra_argv, logger=None, pull_to=None):
     if logger:
         logger.info("net_perf local cmd: %s", " ".join(cmd))
         logger.info("net_perf RUN_ID=%s", run_id)
-    rc = int(subprocess.run(cmd, cwd=HERE, env=env, check=False).returncode)
+    from comm.proc_timeout import run_bounded
+    rc = run_bounded(cmd, run_timeout or 7200, cwd=HERE, env=env, check=False)
+    if rc == 124 and logger:
+        logger.error("net_perf local timed out after %ss", run_timeout or 7200)
     if pull_to:
         _copy_this_run_logs(run_id, pull_to, logger=logger)
     return rc

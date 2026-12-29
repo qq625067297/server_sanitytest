@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from flash_fw.flashfw_main import parse_md5_manifest, verify_fw_md5
+from flash_fw.flashfw_main import md5_required_for_release, parse_md5_manifest, verify_fw_md5
 
 
 def _md5(data):
@@ -61,7 +61,15 @@ class FwMd5Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(RuntimeError):
                 verify_fw_md5(self.logger, root, required=True)
-            verify_fw_md5(self.logger, root, required=False)
+            with self.assertLogs(self.logger, level="WARNING") as caught:
+                verify_fw_md5(self.logger, root, required=False)
+            self.assertTrue(any("no md5.txt" in line for line in caught.output))
+
+    def test_debug_release_does_not_require_manifest(self):
+        self.assertFalse(md5_required_for_release("debug"))
+        self.assertFalse(md5_required_for_release("DEBUG"))
+        self.assertTrue(md5_required_for_release("release"))
+        self.assertTrue(md5_required_for_release(""))
 
     def test_manifest_one_level_down(self):
         with tempfile.TemporaryDirectory() as root:
@@ -72,6 +80,13 @@ class FwMd5Test(unittest.TestCase):
             with open(os.path.join(inner, "md5.txt"), "w", encoding="utf-8") as fh:
                 fh.write("%s  fw_image.bin\n" % _md5(b"img"))
             verify_fw_md5(self.logger, root, required=True)
+
+    def test_git_and_svn_fallback_follow_release_rule(self):
+        import inspect
+        from flash_fw import flashfw_main
+        src = inspect.getsource(flashfw_main.upload_fw)
+        self.assertIn("md5_required_for_release(release)", src)
+        self.assertNotIn("required=False", src)
 
 
 if __name__ == "__main__":

@@ -354,6 +354,7 @@ def _list_switches(diagnostics: Path) -> List[Dict[str, str]]:
         text=True,
         check=False,
         cwd=str(diagnostics.parent),
+        timeout=120,
     )
     text = (cp.stdout or "") + "\n" + (cp.stderr or "")
     rows: List[Dict[str, str]] = []
@@ -491,6 +492,7 @@ def _run_diagnostics_once(cfg: RuntimeConfig, log_dir: Path, logger: logging.Log
             text=True,
             env=env,
             check=False,
+            timeout=180,
         )
 
     get_cp = None

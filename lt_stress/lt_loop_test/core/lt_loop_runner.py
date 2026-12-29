@@ -714,6 +714,8 @@ class LTLoopTest:
         else:
             drv_eps = list(ends)
         saved_drv: dict = {}
+        revive_failed = False
+        passed = False
         try:
             if drv_eps:
                 saved_drv = self.device.detach_eps_for_bus_reset(
@@ -827,7 +829,7 @@ class LTLoopTest:
                     return False
 
             self.log("D3hot 单轮通过: bdf=%s 回 D0, Gen%s x%s ends=%s" % (bdf, spd, w, ends))
-            return True
+            passed = True
         finally:
             for end in reversed(ends):
                 try:
@@ -844,7 +846,11 @@ class LTLoopTest:
                     # 仅 MEP NVMe 可 rebind；其余 EP 保持卸除。
                     self.device.revive_endpoints_after_reset(list(saved_drv.keys()), saved_drv)
                 except Exception as e:
-                    self.log("D3hot 后恢复下游驱动失败: %s" % e, "WARN")
+                    revive_failed = True
+                    self.log("D3hot 后恢复下游驱动失败: %s" % e, "ERROR")
+        if revive_failed:
+            return False
+        return passed
 
     def _dsp_aspm_l1_loop(self, rp_bdf: Optional[str] = None) -> bool:
         """Type7: ASPM L1。规范要求链路两端 LnkCap 都报 L1，且两端 LnkCtl.ASPM 都写成 L1。

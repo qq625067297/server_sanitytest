@@ -25,6 +25,9 @@ from .pcie_types import (
     _bdf_bus_hex,
     _sysfs_list_pci_bdfs,
     _pci_sysfs_id_hex,
+    sysfs_write_timed,
+    sysfs_read_bytes_timed,
+    sysfs_driver_name_timed,
 )
 
 # Switch 端口发现 / device id 过滤（模块级函数已抽出；此处再导出，调用点不变）。
@@ -516,64 +519,7 @@ class PCIeDevice:
         exit 后 bash 一直 do_wait，Ctrl+C 后无提示符。子进程卡住只会变成孤儿，
         不影响本进程退出。
         """
-        import sys as _sys
-
-        script = (
-            "import sys\n"
-            "p, v = sys.argv[1], sys.argv[2]\n"
-            "with open(p, 'w') as f:\n"
-            "    f.write(v)\n"
-        )
-        proc: Optional[subprocess.Popen] = None
-        try:
-            proc = subprocess.Popen(
-                [_sys.executable, "-c", script, path, value],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
-            deadline = time.time() + float(timeout_s)
-            while proc.poll() is None and time.time() < deadline:
-                if check_stop is not None:
-                    check_stop()
-                time.sleep(0.2)
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                # D 态子进程可能杀不掉：短等后放弃 wait，避免拖死本进程
-                try:
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
-                raise TimeoutError(
-                    "sysfs 写入超时 (>%ss): path=%s（内核可能卡在 PCI 配置访问）"
-                    % (timeout_s, path)
-                )
-            if proc.returncode != 0:
-                err_b = b""
-                try:
-                    if proc.stderr is not None:
-                        err_b = proc.stderr.read() or b""
-                except Exception:
-                    pass
-                raise OSError(
-                    "sysfs 写入失败 rc=%s path=%s err=%s"
-                    % (proc.returncode, path, err_b.decode("utf-8", "replace")[:200])
-                )
-        except TestAborted:
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            raise
-        finally:
-            if proc is not None and proc.stderr is not None:
-                try:
-                    proc.stderr.close()
-                except Exception:
-                    pass
+        sysfs_write_timed(path, value, timeout_s=timeout_s, check_stop=check_stop)
 
     def _sysfs_write_timeout(self, path: str, value: str, timeout_s: float = 15.0) -> None:
         self._sysfs_write_timed(path, value, timeout_s=timeout_s, check_stop=self._check_stop)
@@ -623,11 +569,13 @@ class PCIeDevice:
     def _pci_driver_name(self, bdf: str) -> Optional[str]:
         link = os.path.join(self._sysfs_path(bdf), "driver")
         try:
-            if os.path.islink(link) or os.path.exists(link):
-                return os.path.basename(os.readlink(link))
+            name = sysfs_driver_name_timed(link, timeout_s=5.0)
+        except TimeoutError:
+            self.logger.error("读取驱动名超时: bdf=%s", bdf)
+            raise
         except Exception:
             return None
-        return None
+        return name or None
 
     def _is_nvme_ep(self, bdf: str) -> bool:
         """PCI class 01h (mass storage) subclass 08h = NVMe."""
@@ -796,6 +744,10 @@ class PCIeDevice:
                         unbound.append("%s(%s)" % (ep, drv))
                 if self.block_driver_autobind(ep):
                     blocked.append(ep)
+                elif os.path.exists(self._driver_override_path(ep)):
+                    raise RuntimeError(
+                        "整场 driver_override 失败，停止测试: bdf=%s" % ep
+                    )
         self.logger.info(
             "整场 EP 驱动已卸除: unbound=%s blocked_override=%s kept_mep=%s",
             unbound or ["(none)"],
@@ -885,7 +837,14 @@ class PCIeDevice:
             try:
                 self._sysfs_write_timeout(path, target, timeout_s=float(timeout_s))
             except TimeoutError:
-                still = self._pci_driver_name(target)
+                try:
+                    still = self._pci_driver_name(target)
+                except TimeoutError:
+                    self.logger.error(
+                        "unbind 超时且无法确认驱动是否脱离: bdf=%s driver=%s",
+                        target, name,
+                    )
+                    return None
                 if still == name:
                     self.logger.error(
                         "unbind 超时(>%ss)且驱动仍绑定: bdf=%s driver=%s — "
@@ -1052,7 +1011,8 @@ class PCIeDevice:
                     "驱动保持卸除: bdf=%s 卸掉自动 probe 的 %s",
                     ep, cur_drv,
                 )
-            self.block_driver_autobind(ep)
+            if not self.block_driver_autobind(ep) and os.path.exists(self._driver_override_path(ep)):
+                raise RuntimeError("复位后 driver_override 失败: bdf=%s" % ep)
 
     def unbind_probed_eps(self, eps: List[str]) -> None:
         """USP SBR 后再枚举可能自动 probe 驱动；立刻 unbind + driver_override。
@@ -1064,7 +1024,8 @@ class PCIeDevice:
                 continue
             if self._is_switch_mgmt_nvme(ep):
                 continue
-            self.block_driver_autobind(ep)
+            if not self.block_driver_autobind(ep) and os.path.exists(self._driver_override_path(ep)):
+                raise RuntimeError("SBR 后 driver_override 失败: bdf=%s" % ep)
 
     @classmethod
     def _port_type_from_exp_flags(cls, cap_reg: int) -> PortType:
@@ -1157,15 +1118,13 @@ class PCIeDevice:
         except subprocess.CalledProcessError as e:
             config_path = f"/sys/bus/pci/devices/{_normalize_pci_bdf(bdf_use)}/config"
             if isinstance(offset, int) and os.path.exists(config_path):
-                with open(config_path, 'rb') as f:
-                    f.seek(offset)
-                    data = f.read(size)
-                    if size == 1:
-                        return struct.unpack('B', data)[0]
-                    elif size == 2:
-                        return struct.unpack('H', data)[0]
-                    elif size == 4:
-                        return struct.unpack('I', data)[0]
+                data = sysfs_read_bytes_timed(config_path, offset, size, timeout_s=5.0)
+                if size == 1:
+                    return struct.unpack('B', data)[0]
+                elif size == 2:
+                    return struct.unpack('H', data)[0]
+                elif size == 4:
+                    return struct.unpack('I', data)[0]
             raise RuntimeError(f"读取配置空间失败: {e}")
 
     def write_config(self, offset: Union[int, str], value: int, size: int = 1, bdf: str = None):

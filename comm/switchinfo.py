@@ -35,6 +35,37 @@ try:
 except ImportError:
     from switchinfo_records import *  # noqa: F401,F403
 
+def _read_config_bytes_timed(path, size, timeout_s=5.0):
+    """Read PCI config in a child so a stuck config access cannot hang collect."""
+    import subprocess
+    script = (
+        "import sys\n"
+        "p, n = sys.argv[1], int(sys.argv[2])\n"
+        "with open(p, 'rb') as fh:\n"
+        "    sys.stdout.buffer.write(fh.read(n))\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, path, str(int(size))],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out, err = proc.communicate(timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+        raise TimeoutError("read config timeout: %s" % path)
+    if proc.returncode != 0:
+        raise OSError((err or b"").decode("utf-8", "replace")[:200] or "read config failed")
+    return out or b""
+
+
 switch_vendorid = '205e'
 mep_vd = '205e:0030'
 dma_vd = '205e:0020'
@@ -410,9 +441,8 @@ class PCIEUtils:
         """
         path = os.path.join(syspath, bdf, "config")
         try:
-            with open(path, "rb") as fh:
-                data = fh.read(16)
-        except OSError as e:
+            data = _read_config_bytes_timed(path, 16, timeout_s=5.0)
+        except Exception as e:
             self.logger.error("read live config failed for %s: %s", bdf, e)
             return "", "", ""
         if len(data) < 16:
@@ -742,6 +772,7 @@ class PCIEUtils:
         for p in processes:
             p.start()
         process_copy = processes[:]
+        deadline = time.time() + 600.0
         while True:
             alive = False
             for p in process_copy[:]:
@@ -755,6 +786,14 @@ class PCIEUtils:
                     devices.append(d)
             if not alive and len(process_copy) == 0:
                 break
+            if time.time() >= deadline:
+                for p in process_copy:
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+                raise RuntimeError("switchinfo collect workers timed out after 600s")
+            time.sleep(0.05)
         return devices
     
     def check_aer_ce(self, switchid, aer, errortype, devicetype, bdf, skip_error='AdvNonFatalErr'):
@@ -1006,7 +1045,7 @@ def remote_get_check_switchinfo(logger, host, username, password, vendor="205e",
         extra += " --ignore-link-speed 1"
     if ignore_gpu_link_speed:
         extra += " --ignore-gpu-link-speed 1"
-    ret, errlog = client.execute_command(f"cd /home;python3 /home/switchinfo.py --switch-vendor {vendor} --save-file {save_file} --devsta-index {devsta_index} --ce-index {ce_index} --ue-index {ue_index} --check-info {check_info}{extra}", real_time_output=True, retry_times=retry_times)
+    ret, errlog = client.execute_command(f"cd /home;python3 /home/switchinfo.py --switch-vendor {vendor} --save-file {save_file} --devsta-index {devsta_index} --ce-index {ce_index} --ue-index {ue_index} --check-info {check_info}{extra}", real_time_output=True, retry_times=retry_times, timeout=900)
     ret = normalize_remote_rc(ret)
     if isinstance(download_local_path, str) and download_local_path:
         remote_switchinfo = f"/home/{save_file}"
@@ -1089,7 +1128,7 @@ def remote_liveness_probe(logger, host, username, password):
         client.upload_file(local_path, remote_path)
     ret, _errlog = client.execute_command(
         "cd /home; python3 /home/switchinfo.py --liveness",
-        real_time_output=True, retry_times=1,
+        real_time_output=True, retry_times=1, timeout=300,
     )
     return normalize_remote_rc(ret)
 

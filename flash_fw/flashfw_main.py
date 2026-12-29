@@ -447,7 +447,9 @@ def get_fw_image_from_svn(update_files, logger, ip, username, password, projectn
         if not ret:
             raise Exception(f'Unzip file {archive_name} failed.')
 
-        verify_fw_md5(logger, extract_dir, required=True)
+        verify_fw_md5(
+            logger, extract_dir, required=md5_required_for_release(release),
+        )
         all_image_list = _select_fw_images(logger, get_all_image(extract_dir), cfg=cfg)
         #删除残留文件
         ret = remotecmd(f"rm -rf /home/{diagnostics_tools}/*.bin", logger, ip, username, password)
@@ -485,7 +487,7 @@ def get_fw_image_from_svn(update_files, logger, ip, username, password, projectn
         for i in all_image_list
     ])
 
-def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_tar=None, run_dir=None):
+def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_tar=None, run_dir=None, release='release'):
     """
     上传固件镜像文件到目标设备
     :param cfg: 配置 cfg0/cfg1/cfg2；多配置时默认 cfg1，单配置不筛选
@@ -517,8 +519,10 @@ def upload_fw(logger, ip, username, password, platform='yunxi', cfg='cfg1', fw_t
             shlex.quote(fw_tar), shlex.quote(extract_dir),
         ),
     )
-    # git 编译包通常没有 md5.txt；svn 回退包若带清单则再核一次。
-    verify_fw_md5(logger, extract_dir, required=False)
+    # release 包必须有 md5.txt；debug 缺清单只警告。有清单时仍逐文件核对。
+    verify_fw_md5(
+        logger, extract_dir, required=md5_required_for_release(release),
+    )
     all_image_list = _select_fw_images(logger, get_all_image(dirpath=extract_dir), cfg=cfg)
     #删除残留文件
     ret = remotecmd(f"rm -rf /home/{diagnostics_tools}/*.bin", logger, ip, username, password)
@@ -1027,7 +1031,7 @@ def _auto_map_uart_pairs(logger, ip, username, password, images, diag_bin, cmd_t
     )
 
 
-def _extract_fw_archive(logger, archive_path, platform='yunxi', cfg='cfg1', run_dir=None):
+def _extract_fw_archive(logger, archive_path, platform='yunxi', cfg='cfg1', run_dir=None, release='release'):
     """Extract local fw archive and return all_image*.bin paths (new/old cfg layout)."""
     archive_path = os.path.abspath(str(archive_path))
     if not os.path.isfile(archive_path):
@@ -1053,7 +1057,9 @@ def _extract_fw_archive(logger, archive_path, platform='yunxi', cfg='cfg1', run_
         )
     if not ret:
         raise RuntimeError("extract firmware archive failed: %s (%s)" % (archive_path, msg))
-    verify_fw_md5(logger, extract_dir, required=True)
+    verify_fw_md5(
+        logger, extract_dir, required=md5_required_for_release(release),
+    )
     filtered = _select_fw_images(logger, get_all_image(dirpath=extract_dir), cfg=cfg)
     if not filtered:
         raise RuntimeError("no all_image*.bin found in archive: %s" % archive_path)
@@ -1066,7 +1072,7 @@ def _extract_fw_archive(logger, archive_path, platform='yunxi', cfg='cfg1', run_
 
 def _prepare_flash_images(
     logger, ip, username, password, image_paths, remote_dir="/home",
-    platform='yunxi', cfg='cfg1',
+    platform='yunxi', cfg='cfg1', release='release',
 ):
     """Resolve user fw inputs and upload to DUT.
 
@@ -1085,6 +1091,7 @@ def _prepare_flash_images(
             expanded.extend(
                 _extract_fw_archive(
                     logger, path, platform=platform, cfg=cfg, run_dir=prep_run_dir,
+                    release=release,
                 )
             )
             continue
@@ -1575,7 +1582,7 @@ def flashfw_main(
         try:
             all_images = _prepare_flash_images(
                 logger, ip, username, password, user_inputs,
-                platform=platform, cfg=cfg,
+                platform=platform, cfg=cfg, release=release,
             )
         except Exception as e:
             logger.error("Prepare/upload user firmware failed: %s", e)
@@ -1588,7 +1595,7 @@ def flashfw_main(
             if not compiled_tar:
                 logger.error("source compile fail.")
                 return False
-            all_images = upload_fw(logger, ip, username, password, platform=platform, cfg=cfg, fw_tar=compiled_tar)
+            all_images = upload_fw(logger, ip, username, password, platform=platform, cfg=cfg, fw_tar=compiled_tar, release=release)
         elif git_or_svn == 'svn':
             svn_ok, update_files = check_svn_update(
                 logger, platform=platform, projectname=projectname, release=release,
@@ -1608,7 +1615,7 @@ def flashfw_main(
                     logger.error("No svn fw image available and no compiled output.tar.gz found.")
                     return False
                 logger.info(f"Use existing compiled image tar: {fallback_tar}")
-                all_images = upload_fw(logger, ip, username, password, platform=platform, cfg=cfg, fw_tar=fallback_tar)
+                all_images = upload_fw(logger, ip, username, password, platform=platform, cfg=cfg, fw_tar=fallback_tar, release=release)
         else:
             logger.error(f"Unsupported git_or_svn: {git_or_svn}")
             return False

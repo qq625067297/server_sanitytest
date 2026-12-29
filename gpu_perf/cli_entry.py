@@ -58,7 +58,10 @@ def register(cli):
                 ):
                     diag_home = os.path.dirname(str(tool_name).rstrip("/"))
                 logger.info("gpu_perf_main local diag_home=%s", diag_home)
-                rc = run_local(extra, logger=logger, diag_home=diag_home or None, log_dir=pull_to)
+                rc = run_local(
+                    extra, logger=logger, diag_home=diag_home or None, log_dir=pull_to,
+                    run_timeout=14400,
+                )
                 host_disp = "local"
             else:
                 _ensure_host(host, username, password)

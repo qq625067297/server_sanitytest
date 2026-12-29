@@ -990,7 +990,10 @@ def main():
                         [m.value for m in mode_list],
                     )
         except Exception as e:
-            logger.warning("整场锁频/autoprobe/unbind 失败(忽略): %s", e)
+            if need_suite_unbind:
+                logger.error("整场 autoprobe/unbind/driver_override 失败，停止测试: %s", e)
+                sys.exit(1)
+            logger.warning("整场锁频失败(忽略): %s", e)
 
         # AER CE 基线：宿主机 aer_dev_correctable + 串口 aer all（仅提示，不作判定）
         aer_prev = None

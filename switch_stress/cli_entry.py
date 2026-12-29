@@ -109,7 +109,7 @@ def register(cli):
                     diag=diag or None, diag_index=diag_index,
                     log_dir=suite_local, extra=extra,
                 )
-                rc = run_local(extra_argv, logger=logger)
+                rc = run_local(extra_argv, logger=logger, run_timeout=run_timeout)
                 host_disp = "local"
                 result_path = result_path_in(suite_local)
             else:

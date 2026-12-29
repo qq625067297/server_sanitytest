@@ -358,6 +358,7 @@ class SSHClient:
         save_path: Optional[str] = None,
         save_mode: str = "w",
         encoding: str = "utf-8",
+        timeout: Optional[float] = None,
     ) -> Tuple[bool, str]:
         """
         执行远程命令
@@ -388,12 +389,14 @@ class SSHClient:
                     if save_dir:
                         os.makedirs(save_dir, exist_ok=True)
                     file_handle = open(save_path, save_mode, encoding=encoding, errors="ignore")
+                deadline = (time.time() + float(timeout)) if timeout else None
                 try:
                     result = read_exec_output(
                         stdout.channel,
                         self.logger,
                         encoding=encoding,
                         chunk_size=4096,
+                        deadline=deadline,
                         real_time=real_time_output,
                         quiet=False,
                         unwrap=False,
@@ -404,6 +407,13 @@ class SSHClient:
                         file_handle=file_handle,
                         log_fallback=True,
                     )
+                    if result.timed_out:
+                        self.logger.error("命令执行超时 (>%ss): %s", timeout, command)
+                        try:
+                            stdout.channel.close()
+                        except Exception:
+                            pass
+                        return False, "timeout"
                     exit_code = result.exit_code
                     stdout_data = result.stdout
                     stderr_data = result.stderr

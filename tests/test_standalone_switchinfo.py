@@ -232,6 +232,7 @@ class StandaloneSwitchinfoTest(unittest.TestCase):
                 os.environ.pop("WORKFLOW_RUN_DIR", None)
                 with patch("comm.standalone_switchinfo.get_log_dir", return_value=tmp), \
                      patch("comm.standalone_switchinfo.wake_pcie_links"), \
+                     patch("comm.run_snapshots.clear_remote_leftover_snapshots"), \
                      patch.object(gate, "_collect_remote", return_value=0):
                     with self.assertRaises(SystemExit) as caught:
                         gate.start()

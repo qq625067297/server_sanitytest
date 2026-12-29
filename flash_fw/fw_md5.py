@@ -21,6 +21,7 @@ __all__ = [
     "_md5_file",
     "parse_md5_manifest",
     "_find_md5_manifests",
+    "md5_required_for_release",
     "verify_fw_md5",
 ]
 
@@ -77,12 +78,18 @@ def _find_md5_manifests(root):
     return [p for p in found if p.count(os.sep) == depth]
 
 
+def md5_required_for_release(release):
+    """Release packages must carry md5.txt. Debug packages may omit it."""
+    return str(release or "").strip().lower() != "debug"
+
+
 def verify_fw_md5(logger, extract_dir, required=True):
     """Check every file listed in the package md5.txt.
 
     Layout differs by platform; the manifest paths are relative to the
-    directory that contains md5.txt. Missing manifest fails only when
-    ``required`` (svn export and a user-specified release archive).
+    directory that contains md5.txt. A missing manifest fails when
+    ``required``. Debug packages pass ``required=False``: warn and skip.
+    When md5.txt is present, every listed file is still checked.
     """
     manifests = _find_md5_manifests(extract_dir)
     if not manifests:
@@ -90,7 +97,7 @@ def verify_fw_md5(logger, extract_dir, required=True):
             raise RuntimeError(
                 "firmware package missing md5.txt under %s" % extract_dir
             )
-        logger.info("[fw-md5] no md5.txt under %s; skip", extract_dir)
+        logger.warning("[fw-md5] no md5.txt under %s; skip check", extract_dir)
         return
     for manifest in manifests:
         base = os.path.abspath(os.path.dirname(manifest))

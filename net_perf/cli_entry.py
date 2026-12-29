@@ -175,7 +175,7 @@ def register(cli):
                 rc = 0
                 host_disp = "local" if local else host
             elif local:
-                rc = run_local(argv, logger=logger, pull_to=pull_to)
+                rc = run_local(argv, logger=logger, pull_to=pull_to, run_timeout=run_timeout)
                 host_disp = "local"
             else:
                 _ensure_host(host, username, password)

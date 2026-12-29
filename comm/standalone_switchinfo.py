@@ -68,6 +68,15 @@ class StandaloneSwitchinfo:
             raise SystemExit(1)
         self.std_path = os.path.join(log_dir, "switchinfo_std.json")
         self.logger.info("单跑：测试前收集 switchinfo")
+        from comm.run_snapshots import (
+            clear_local_leftover_snapshots, clear_remote_leftover_snapshots,
+        )
+        if self.local:
+            clear_local_leftover_snapshots(self.logger)
+        elif self.host and self.username and self.password is not None:
+            clear_remote_leftover_snapshots(
+                self.logger, self.host, self.username, self.password,
+            )
         wake_pcie_links(
             self.logger, self.host, self.username, self.password, local=self.local,
         )

@@ -7,6 +7,7 @@ import time
 import unittest
 
 from lt_stress.lt_loop_test.core.pcie_device import PCIeDevice
+from lt_stress.lt_loop_test.core.pcie_types import sysfs_read_bytes_timed
 
 
 class LtLoopSysfsTimeoutTest(unittest.TestCase):
@@ -27,6 +28,15 @@ class LtLoopSysfsTimeoutTest(unittest.TestCase):
         PCIeDevice._sysfs_write_timed(path, "pcie_lt_nobind\n", timeout_s=5.0)
         with open(path, "r", encoding="utf-8") as f:
             self.assertEqual(f.read(), "pcie_lt_nobind\n")
+
+    def test_blocked_sysfs_read_times_out(self):
+        tmp = tempfile.mkdtemp()
+        fifo = os.path.join(tmp, "blocked_config")
+        os.mkfifo(fifo)
+        started = time.time()
+        with self.assertRaises(TimeoutError):
+            sysfs_read_bytes_timed(fifo, 0, 16, timeout_s=1.0)
+        self.assertLess(time.time() - started, 5.0)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ Run::
 from __future__ import annotations
 
 import os
+import sys
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -90,6 +91,24 @@ def _step_enabled(raw: dict) -> bool:
     return _as_bool(raw.get("enabled", True), True)
 
 
+def _step_timeout_s(raw, workflow):
+    """Positive timeout_s from the step, else the workflow. None means no limit."""
+    value = None
+    if isinstance(raw, dict) and raw.get("timeout_s") not in (None, ""):
+        value = raw.get("timeout_s")
+    elif isinstance(workflow, dict) and workflow.get("timeout_s") not in (None, ""):
+        value = workflow.get("timeout_s")
+    if value is None:
+        return None
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("workflow timeout_s must be a positive integer: %s" % value)
+    if seconds <= 0:
+        raise ValueError("workflow timeout_s must be a positive integer: %s" % value)
+    return seconds
+
+
 def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
     """Return enabled steps: id, entry, flat overrides, extra."""
     out: List[Dict[str, Any]] = []
@@ -141,6 +160,7 @@ def normalize_workflow_steps(workflow: dict) -> List[Dict[str, Any]]:
                 "on_fail": str(
                     raw.get("on_fail") or workflow.get("on_fail") or "abort"
                 ).strip().lower(),
+                "timeout_s": _step_timeout_s(raw, workflow),
                 "case_ids": case_ids,
                 "case_map": case_map,
             }
@@ -540,8 +560,47 @@ def _restore_baseline_crosslink(
         logger.info("[crosslink] restored baseline fabric: %s", arg)
 
 
-def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None) -> int:
-    """Invoke a sanitytest Click command; return process-style rc (0=ok)."""
+def _entry_argv(ctx, entry, kwargs):
+    """Rebuild a sanitytest argv so a timed step can run in a child process."""
+    import click
+
+    cli = ctx.find_root().command
+    cmd = cli.get_command(ctx, entry)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    argv = [sys.executable, "-u", os.path.join(root, "sanitytest.py"), entry]
+    for param in cmd.params:
+        if not param.name or param.name not in kwargs:
+            continue
+        value = kwargs[param.name]
+        if isinstance(param, click.Argument):
+            if value is not None:
+                argv.append(str(value))
+            continue
+        if value is None:
+            continue
+        option = param.opts[0]
+        if param.is_flag:
+            if value:
+                argv.append(option)
+            elif param.secondary_opts:
+                argv.append(param.secondary_opts[0])
+            continue
+        if param.multiple:
+            items = value if isinstance(value, (list, tuple)) else (value,)
+            for item in items:
+                argv.extend([option, str(item)])
+            continue
+        argv.extend([option, str(value)])
+    return argv
+
+
+def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None,
+                 timeout_s=None, logger=None) -> int:
+    """Invoke a sanitytest Click command; return process-style rc (0=ok).
+
+    ``timeout_s`` runs the entry in a child process so a hung step can be
+    stopped. Without it, the entry stays in this process.
+    """
     import click
 
     cli = ctx.find_root().command
@@ -558,6 +617,24 @@ def invoke_entry(ctx, entry: str, flat: dict, extra: Optional[str] = None) -> in
     if extra and "extra" in param_names:
         prev = str(kwargs.get("extra") or "").strip()
         kwargs["extra"] = (prev + " " + extra).strip() if prev else extra
+
+    if timeout_s:
+        import subprocess
+        argv = _entry_argv(ctx, entry, kwargs)
+        if logger:
+            logger.info("workflow step timeout_s=%s entry=%s", timeout_s, entry)
+        proc = subprocess.Popen(argv)
+        try:
+            return int(proc.wait(timeout=int(timeout_s)))
+        except subprocess.TimeoutExpired:
+            if logger:
+                logger.error("workflow step timed out after %ss: %s", timeout_s, entry)
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return 124
 
     try:
         ctx.invoke(cmd, **kwargs)
@@ -895,7 +972,13 @@ def run_workflow(
             entry_ran = False
             if rc == 0:
                 entry_ran = True
-                rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
+                if step.get("timeout_s"):
+                    rc = invoke_entry(
+                        ctx, entry, merged, extra=step.get("extra"),
+                        timeout_s=step.get("timeout_s"), logger=logger,
+                    )
+                else:
+                    rc = invoke_entry(ctx, entry, merged, extra=step.get("extra"))
             if rc == 0 and entry == "switchinfo_baseline_main":
                 xl_state["baseline_arg"] = xl_state.get("applied")
             # FUN_023 结束会 cs clear。后续门禁前恢复基线 fabric。

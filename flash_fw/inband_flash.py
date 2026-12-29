@@ -136,8 +136,8 @@ def find_fw_image_bin(extract_dir: str) -> str:
     return hit
 
 
-def _extract_archive_to(logger, archive_path: str, extract_dir: str) -> str:
-    from flash_fw.flashfw_main import _is_fw_archive, verify_fw_md5
+def _extract_archive_to(logger, archive_path: str, extract_dir: str, release: str = "release") -> str:
+    from flash_fw.flashfw_main import _is_fw_archive, md5_required_for_release, verify_fw_md5
 
     archive_path = os.path.abspath(str(archive_path))
     if not os.path.isfile(archive_path) or not _is_fw_archive(archive_path):
@@ -161,7 +161,9 @@ def _extract_archive_to(logger, archive_path: str, extract_dir: str) -> str:
         )
     if not ret:
         raise RuntimeError("extract failed: %s (%s)" % (archive_path, msg))
-    verify_fw_md5(logger, extract_dir, required=True)
+    verify_fw_md5(
+        logger, extract_dir, required=md5_required_for_release(release),
+    )
     return extract_dir
 
 
@@ -175,6 +177,7 @@ def prepare_inband_package(
     *,
     run_dir: str,
     label: str,
+    release: str = "release",
 ) -> Tuple[str, str, Tuple[int, int, int, int]]:
     """Prepare local ``fw_image`` for in-band flash.
 
@@ -208,7 +211,7 @@ def prepare_inband_package(
         return fw_bin, version_str(ver), ver
 
     extract_dir = os.path.join(run_dir, "inband_%s" % label)
-    _extract_archive_to(logger, src, extract_dir)
+    _extract_archive_to(logger, src, extract_dir, release=release)
     fw_bin = find_fw_image_bin(extract_dir)
     ver_text = read_version_from_fw_bin(fw_bin)
     ver = parse_fw_version(ver_text) or parse_fw_version(os.path.basename(src))
@@ -230,9 +233,12 @@ def prepare_inband_path(
     *,
     run_dir: str,
     label: str,
+    release: str = "release",
 ) -> Tuple[str, str, Tuple[int, int, int, int]]:
     """Resolve one ``--fw-image-pathN`` / ``--fw-tar`` entry to a local fw bin."""
-    return prepare_inband_package(logger, path, run_dir=run_dir, label=label)
+    return prepare_inband_package(
+        logger, path, run_dir=run_dir, label=label, release=release,
+    )
 
 
 def list_svn_archives(logger, platform: str, projectname: str, release: str) -> List[str]:
@@ -439,6 +445,7 @@ def resolve_old_archive(
             _svn_export_archive(logger, rel, dest)
             _fw_bin, _vs, ver = prepare_inband_package(
                 logger, dest, run_dir=probe_root, label="probe_%s" % stem,
+                release=release,
             )
         except Exception as e:
             logger.warning("[inband] probe skip %s: %s", rel, e)
@@ -689,6 +696,7 @@ def _resolve_per_switch_bins(
     shared_fw: Optional[str],
     shared_ver: Optional[Tuple[int, int, int, int]],
     label: str,
+    release: str = "release",
 ) -> Tuple[Optional[str], Optional[str], Optional[Tuple[int, int, int, int]], dict]:
     """Build Index→local bin from ``--fw-image-path1..4`` (pathN → Index N-1).
 
@@ -705,6 +713,7 @@ def _resolve_per_switch_bins(
             continue
         fw_bin, ver_s, ver = prepare_inband_path(
             logger, p, run_dir=run_dir, label="%s_sw%s" % (label, i),
+            release=release,
         )
         by_index[i] = fw_bin
         if first is None:
@@ -790,7 +799,7 @@ def flashfw_inband_main(
             run_dir=run_dir,
         )
         new_fw, new_ver_s, new_ver = prepare_inband_package(
-            logger, new_archive, run_dir=run_dir, label="new",
+            logger, new_archive, run_dir=run_dir, label="new", release=release,
         )
 
     new_fw, new_ver_s, new_ver, new_by_index = _resolve_per_switch_bins(
@@ -800,6 +809,7 @@ def flashfw_inband_main(
         shared_fw=new_fw,
         shared_ver=new_ver,
         label="new",
+        release=release,
     )
     if not new_fw or not new_ver:
         raise RuntimeError(
@@ -819,7 +829,7 @@ def flashfw_inband_main(
             run_dir=run_dir,
         )
         old_fw, old_ver_s, old_ver = prepare_inband_package(
-            logger, old_archive, run_dir=run_dir, label="old",
+            logger, old_archive, run_dir=run_dir, label="old", release=release,
         )
         if not (old_ver < new_ver):
             raise RuntimeError(

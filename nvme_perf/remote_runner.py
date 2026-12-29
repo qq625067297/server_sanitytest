@@ -67,12 +67,15 @@ def run_remote(logger, host, username, password, remote_dir, argv, pull_to, run_
     return rc, pulled
 
 
-def run_local(argv, logger=None):
+def run_local(argv, logger=None, run_timeout=7200):
+    from comm.proc_timeout import run_bounded
     cmd = [sys_executable(), os.path.join(HERE, "run_nvme_perf.py")] + list(argv)
     if logger:
         logger.info("nvme_perf local: %s", " ".join(cmd))
-    proc = subprocess.run(cmd, check=False)
-    return int(proc.returncode or 0)
+    rc = run_bounded(cmd, run_timeout or 7200, check=False)
+    if rc == 124 and logger:
+        logger.error("nvme_perf local timed out after %ss", run_timeout or 7200)
+    return rc
 
 
 def sys_executable():

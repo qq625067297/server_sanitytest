@@ -101,7 +101,7 @@ class EntryEvidenceTest(unittest.TestCase):
         from sanitytest import cli
 
         with tempfile.TemporaryDirectory() as tmp:
-            def fake_local(argv, logger=None):
+            def fake_local(argv, logger=None, **_kwargs):
                 summary = os.path.join(tmp, "run", "summary.json")
                 os.makedirs(os.path.dirname(summary), exist_ok=True)
                 with open(summary, "w", encoding="utf-8") as fh:
@@ -125,7 +125,7 @@ class EntryEvidenceTest(unittest.TestCase):
             stale = os.path.join(tmp, "stale_pkg", "logs", "net_old", "summary.json")
             _healthy_summary(stale)
 
-            def fake_local(argv, logger=None, pull_to=None):
+            def fake_local(argv, logger=None, pull_to=None, **_kwargs):
                 dest = os.path.join(pull_to, "net_this", "summary.json")
                 _healthy_summary(dest)
                 return 0
@@ -149,7 +149,7 @@ class EntryEvidenceTest(unittest.TestCase):
             stale = os.path.join(tmp, "package_logs", "net_old", "summary.json")
             _healthy_summary(stale)
 
-            def fake_local(argv, logger=None, pull_to=None):
+            def fake_local(argv, logger=None, pull_to=None, **_kwargs):
                 return 0
 
             runner = CliRunner()

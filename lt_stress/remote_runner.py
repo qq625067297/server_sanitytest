@@ -378,6 +378,7 @@ def _shared_upload_members():
         "comm/uart_map_snapshot.py",  # reuse uart_map.json on DUT
         "comm/port_bdf_snapshot.py",  # reuse port_bdf.json on DUT
         "comm/run_snapshots.py",  # clear leftover /home snapshots on standalone
+        "comm/proc_timeout.py",  # local/companion suite hard timeout
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "comm/switch_endpoints.py",
@@ -752,7 +753,8 @@ def json_argv(argv) -> str:
 
 
 def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=None, log_dir=None,
-              companion_mode="auto", host="", inventory="", uart_map_json=None) -> int:
+              companion_mode="auto", host="", inventory="", uart_map_json=None,
+              run_timeout=86400) -> int:
     info = SUITES.get(suite)
     if not info:
         raise ValueError("unknown suite %r (allow: %s)" % (suite, ", ".join(SUITES)))
@@ -788,7 +790,11 @@ def run_local(suite: str, extra_argv=None, logger=None, env=None, port_bdf_json=
             cwd=cwd, env=run_env, logger=logger,
             mode=companion_mode, host=host, inventory=inventory,
         )
-    return int(subprocess.run(cmd, cwd=cwd, env=run_env, check=False).returncode)
+    from comm.proc_timeout import run_bounded
+    rc = run_bounded(cmd, max(600, int(run_timeout or 86400)), cwd=cwd, env=run_env, check=False)
+    if rc == 124 and logger:
+        logger.error("lt_stress local %s timed out after %ss", suite, run_timeout or 86400)
+    return rc
 
 
 def resolve_inventory_path(explicit=""):

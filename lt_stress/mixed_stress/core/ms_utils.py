@@ -413,7 +413,7 @@ def _ipmi_sel_monitor_loop(
 
 
 def _dmesg_find_match(marker: str, patterns: List[str]) -> str:
-    cp = _run(["dmesg"], capture_output=True, text=True, check=False)
+    cp = _run(["dmesg"], capture_output=True, text=True, check=False, timeout=30)
     text_out = cp.stdout or ""
     lines = text_out.splitlines()
     if marker:
@@ -431,7 +431,7 @@ def _dmesg_find_match(marker: str, patterns: List[str]) -> str:
 
 def _dump_dmesg(out_file: Path, logger: logging.Logger) -> None:
     try:
-        cp = _run(["dmesg"], capture_output=True, text=True, check=False)
+        cp = _run(["dmesg"], capture_output=True, text=True, check=False, timeout=30)
         out_file.write_text(cp.stdout or "", encoding="utf-8", errors="replace")
         logger.error("dmesg dumped to: %s", out_file)
     except Exception as e:
@@ -448,6 +448,7 @@ def _nvidia_smi_sample(logger: logging.Logger) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     if cp.returncode != 0:
         logger.warning("nvidia-smi sample failed: rc=%s stderr=%s", cp.returncode, (cp.stderr or "").strip())

@@ -11,6 +11,15 @@
 #   --stress 秒数  功能测试后，所有端口对同时打流这么久，每 1 秒打印流量，每 5 秒的采样计入最低值。最低值低于原阈值，或端口错误计数增加，判 FAIL。0 表示不压测。
 set -u
 
+# setpci 卡在配置空间时不能死等。
+setpci() {
+    if command -v timeout >/dev/null 2>&1; then
+        command timeout 5 setpci "$@"
+    else
+        command setpci "$@"
+    fi
+}
+
 ORIG_ARGS=("$@")
 DURATION=5
 SIZE=512K

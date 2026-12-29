@@ -147,6 +147,7 @@ def nvidia_smi_gpus(logger: Optional[logging.Logger] = None) -> List[Dict[str, s
             capture_output=True,
             text=True,
             check=False,
+            timeout=30,
         )
     except FileNotFoundError:
         if logger:
@@ -205,6 +206,7 @@ def nvidia_smi_temps(logger: Optional[logging.Logger] = None) -> List[Dict[str, 
             capture_output=True,
             text=True,
             check=False,
+            timeout=30,
         )
     except FileNotFoundError:
         return []
@@ -300,6 +302,7 @@ def list_switches(
         text=True,
         check=False,
         cwd=str(diagnostics.parent),
+        timeout=120,
     )
     text = (cp.stdout or "") + "\n" + (cp.stderr or "")
     if cp.returncode != 0 and logger:
@@ -406,6 +409,7 @@ def _diag_call(
         check=False,
         cwd=str(diagnostics.parent),
         env=_diag_env(diagnostics),
+        timeout=180,
     )
     text = (cp.stdout or "").replace("\r", "")
     err = (cp.stderr or "").replace("\r", "")
@@ -752,7 +756,7 @@ def write_dmesg_marker(marker: str, logger: logging.Logger) -> bool:
 
 
 def dmesg_find_after_marker(marker: str, patterns: List[str]) -> str:
-    cp = run(["dmesg"], capture_output=True, text=True, check=False)
+    cp = run(["dmesg"], capture_output=True, text=True, check=False, timeout=30)
     lines = (cp.stdout or "").splitlines()
     if marker:
         idx = -1

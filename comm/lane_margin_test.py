@@ -1669,10 +1669,15 @@ def _pull_remote_dir(
             stdin=ssh.stdout,
             capture_output=True,
             check=False,
+            timeout=180,
         )
         if ssh.stdout:
             ssh.stdout.close()
-        ssh_rc = ssh.wait(timeout=120)
+        try:
+            ssh_rc = ssh.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            ssh.kill()
+            raise
         err = (ssh.stderr.read().decode("utf-8", "replace") if ssh.stderr else "")
         if ssh_rc == 0 and local.returncode == 0:
             # Sanity: at least one artifact present
@@ -1703,7 +1708,7 @@ def _pull_remote_dir(
         "%s@%s:%s" % (args.user, args.host, remote_dir),
         staging_parent + "/",
     ]
-    pr = subprocess.run(pull, capture_output=True, text=True, check=False)
+    pr = subprocess.run(pull, capture_output=True, text=True, check=False, timeout=180)
     staged = os.path.join(staging_parent, base)
     if pr.returncode == 0 and os.path.isdir(staged):
         # Move contents into local_dir (may already be local_dir if names match)
@@ -1753,6 +1758,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
             ),
         ],
         check=False,
+        timeout=60,
     )
     for name in (
         "serial_check.py", "resolve_uart_map.py", "uart_map_snapshot.py",

@@ -23,7 +23,7 @@ class NetPerfLocalLogsTest(unittest.TestCase):
                 json.dump({"pass": True, "stale": True}, fh)
             os.makedirs(pull_to)
 
-            def fake_run(cmd, cwd=None, env=None, check=False):
+            def fake_run(cmd, cwd=None, env=None, check=False, timeout=None):
                 run_id = (env or {}).get("RUN_ID")
                 rundir = os.path.join(pkg, "logs", run_id)
                 os.makedirs(rundir, exist_ok=True)
@@ -37,7 +37,7 @@ class NetPerfLocalLogsTest(unittest.TestCase):
 
             with patch.object(net, "HERE", pkg), \
                  patch.object(net, "_run_stamp", return_value="20261226180000"), \
-                 patch.object(net.subprocess, "run", side_effect=fake_run):
+                 patch("comm.proc_timeout.subprocess.run", side_effect=fake_run):
                 rc = net.run_local(["net", "--duration", "1"], pull_to=pull_to)
 
             self.assertEqual(rc, 0)

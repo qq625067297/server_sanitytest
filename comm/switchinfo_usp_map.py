@@ -59,7 +59,11 @@ def load_usp_switch_map(
     *,
     env_key: str = "PORT_BDF_JSON",
 ) -> Dict[str, int]:
-    """Load USP→Index map from path / env / ``/home/port_bdf.json``."""
+    """Load USP→Index map from path / env / this-run ``/home/port_bdf.json``.
+
+    Callers clear leftover ``/home/port_bdf.json`` before a standalone collect,
+    so this fallback only sees the map uploaded for the current run.
+    """
     candidates: List[str] = []
     if path:
         candidates.append(path)

@@ -161,7 +161,7 @@ def load_result(result_path):
     return passed, fails or lines[1:8]
 
 
-def run_local(extra_argv, logger=None):
+def run_local(extra_argv, logger=None, run_timeout=14400):
     script = os.path.join(HERE, "run_suite.sh")
     cmd = ["/bin/bash", script] + list(extra_argv or [])
     if logger:
@@ -173,13 +173,18 @@ def run_local(extra_argv, logger=None):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         universal_newlines=True,
     )
-    assert proc.stdout is not None
-    for line in proc.stdout:
+    from comm.proc_timeout import wait_streaming
+
+    def _emit(line):
         if logger:
             logger.info("%s", line.rstrip())
         else:
             sys.stdout.write(line)
-    return int(proc.wait())
+
+    rc = wait_streaming(proc, run_timeout or 14400, on_line=_emit)
+    if rc == 124 and logger:
+        logger.error("switch_stress local timed out after %ss", run_timeout or 14400)
+    return rc
 
 
 def run_remote(
