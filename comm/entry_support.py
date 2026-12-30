@@ -137,15 +137,21 @@ def _emit_final_verdict(logger, entry, passed, lines=None, extras=None,
         path = write_entry_result(log_dir, payload)
         if path and logger is not None:
             logger.info("result.json → %s", path)
+        write_error = None
     except Exception as e:
         if logger is not None:
-            logger.warning("write result.json skipped: %s", e)
+            logger.error("write result.json failed: %s", e)
+        write_error = e
+    else:
+        write_error = None
 
     color = "yellow" if skipped else ("green" if passed else "red")
     try:
         click.secho(text, fg=color, bold=True, err=False)
     except Exception:
         click.echo(text)
+    if write_error is not None:
+        raise write_error
 
 
 def _collect_fw_version_msgs(logfile):

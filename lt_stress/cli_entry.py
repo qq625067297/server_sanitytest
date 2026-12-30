@@ -293,6 +293,9 @@ def register(cli):
             suites = parse_suites(suite)
         except ValueError as e:
             raise click.UsageError(str(e))
+        if str(suite or "").strip().lower().replace("-", "_") == "switch_system_burnin":
+            if str(companion or "auto").strip().lower() in ("", "auto"):
+                companion = "require"
 
         # Click ignore_unknown_options can steal HOST when suite flags precede credentials:
         #   … --duration 300 192.168.10.175 root 1  →  host='--duration'

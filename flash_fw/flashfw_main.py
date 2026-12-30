@@ -738,7 +738,7 @@ def _remote_path_exists(logger, ip, username, password, path):
 def _image_switch_index(image_path):
     """Infer switch index from path like .../lenovo_sw0_01.00.54.31/all_image.bin → 0."""
     text = str(image_path or "")
-    m = re.search(r"(?:^|[_/-])sw(\d+)(?:[_/-]|$)", text, re.I)
+    m = re.search(r"(?:^|[_/-])sw(\d+)(?:[_./-]|$)", text, re.I)
     if m:
         return int(m.group(1))
     m = re.search(r"switch[_-]?(\d+)", text, re.I)
@@ -928,16 +928,34 @@ def _match_unused_inventory_row(probe, unused_rows):
     return None
 
 
-def _explicit_diag_index(slot, rows):
-    """diagnostics Index for explicit uart slot 0.. 
+def _post_flash_expected_sid(sid, image, sid_counts):
+    """After flash, a shared pre-flash SID is not the expected Switch ID.
 
-    No inventory: slot order is the fallback Index. Inventory present but this
-    slot is missing: do not invent an Index. A guessed ``-i`` can PASS on
-    another die that already has the target firmware.
+    The image name ``swN`` is the Switch ID that slice is meant to land on.
+    A unique pre-flash SID stays the expected value.
+    """
+    img_sid = _image_switch_index(image)
+    if img_sid is None or sid is None:
+        return sid if img_sid is None else (sid if sid is not None else img_sid)
+    try:
+        shared = int((sid_counts or {}).get(str(int(sid)), 0) or 0) > 1
+    except (TypeError, ValueError):
+        shared = False
+    if shared and int(sid) != int(img_sid):
+        return img_sid
+    return sid
+
+
+def _explicit_diag_index(slot, rows):
+    """diagnostics Index for explicit uart slot 0..
+
+    No inventory: do not invent an Index. Check by Switch ID instead.
+    Inventory present but this slot is missing: do not invent an Index.
+    A guessed ``-i`` can PASS on another die that already has the target firmware.
     """
     rows = list(rows or [])
     if not rows:
-        return int(slot)
+        return None
     for row in rows:
         try:
             if int(row.get("index")) == int(slot):
@@ -1128,7 +1146,7 @@ def _build_auto_uart_pairs(
                 used_indexes.add(int(row.get("index")))
             except (TypeError, ValueError):
                 pass
-            sid = sw.get("switch_id")
+            sid = _post_flash_expected_sid(sw.get("switch_id"), img, sid_counts)
             board = board_label_for_switch(sw, sid_counts)
             pairs.append(_uart_pair(port, img, sid, row.get("index"), board=board))
             logger.info(
@@ -1160,45 +1178,65 @@ def _build_auto_uart_pairs(
     for img in images:
         sid = _image_switch_index(img)
         port = None
-        if sid is not None:
-            for c in (by_id_list.get(str(sid)) or []):
-                if c not in used_ports:
-                    port = c
-                    break
-        img_sid = sid
         probe_sid = None
-        if port is None:
-            for p in sorted(ok_probes, key=lambda x: (int(x["switch_id"]), str(x["port"]))):
-                if p["port"] not in used_ports:
-                    port = p["port"]
-                    probe_sid = p.get("switch_id")
-                    sid = probe_sid
-                    logger.warning(
-                        "[flash] image %s has no swN match; fallback uart %s (sid=%s)",
-                        img, port, sid,
-                    )
-                    break
+        if sid is None:
+            # 同一份镜像可以刷到每一口，后面按空闲 probe 补齐。
+            # 多份不同镜像又没有 swN 时，不能按串口顺序猜。
+            continue
+        matches = [
+            c for c in (by_id_list.get(str(sid)) or [])
+            if c not in used_ports
+        ]
+        if len(matches) > 1:
+            # 烧录前两口可能都报同一个 SID。这里只在该 SID 的未用口里按顺序取，
+            # 不跨到别的 Switch ID 上猜。
+            logger.warning(
+                "[flash] image sw%s matches %s UART ports with SID %s; use next unused",
+                sid, len(matches), sid,
+            )
+        if matches:
+            port = matches[0]
+            probe_sid = sid
         if not port:
-            raise RuntimeError("no free UART left for image: %s" % img)
+            # 文件名 swN 当前没有任何口报这个 SID 时，只在「剩下的口仍是共用旧 SID」
+            # 这种烧录前异常环境里接到下一口。口已经能唯一识别时不跨片猜。
+            remaining = sorted(
+                [p for p in ok_probes if p["port"] not in used_ports],
+                key=lambda x: (int(x["switch_id"]), str(x["port"])),
+            )
+            shared_left = bool(remaining)
+            for probe in remaining:
+                try:
+                    if int(sid_counts.get(str(int(probe.get("switch_id"))), 0) or 0) <= 1:
+                        shared_left = False
+                        break
+                except (TypeError, ValueError):
+                    shared_left = False
+                    break
+            if shared_left:
+                port = remaining[0]["port"]
+                probe_sid = remaining[0].get("switch_id")
+                sid = probe_sid
+                logger.warning(
+                    "[flash] image %s has no UART currently reporting sw%s; "
+                    "remaining ports still share SID %s, use %s",
+                    img, _image_switch_index(img), probe_sid, port,
+                )
+            else:
+                raise RuntimeError(
+                    "no UART currently reports Switch ID %s for image %s"
+                    % (_image_switch_index(img), img)
+                )
         used_ports.add(port)
         # 烧录前 SID 被多口共用时，这个 SID 不能当烧录后的期望值。
         # 文件名 swN 才是这份分片镜像要落到的 Switch ID。SID 唯一时仍用烧录前读到的值。
-        sid_shared = False
-        if probe_sid is not None:
-            try:
-                sid_shared = sid_counts.get(str(int(probe_sid)), 0) > 1
-            except (TypeError, ValueError):
-                sid_shared = False
-        if (
-            img_sid is not None
-            and sid_shared
-            and (sid is None or int(sid) != int(img_sid))
-        ):
+        expect_sid = _post_flash_expected_sid(sid, img, sid_counts)
+        if expect_sid != sid:
             logger.warning(
                 "[flash] pre-flash sid=%s is shared; expect image sw%s after flash on %s",
-                sid, img_sid, port,
+                sid, expect_sid, port,
             )
-            sid = img_sid
+            sid = expect_sid
         # No inventory: filename swN is Switch ID, not diagnostics Index.
         if sid_counts.get(str(sid), 0) > 1 or (
             probe_sid is not None and sid_counts.get(str(int(probe_sid)), 0) > 1
@@ -1235,6 +1273,11 @@ def _build_auto_uart_pairs(
                 "[flash] pair board=%s uart=%s <-> shared image=%s idx=none",
                 board, p["port"], shared,
             )
+    if images and len(pairs) < len(images):
+        raise RuntimeError(
+            "paired %s UART(s) for %s image(s); need swN in the image name "
+            "or one shared image" % (len(pairs), len(images))
+        )
     return pairs
 
 
@@ -2144,16 +2187,16 @@ def main():
         raise RuntimeError("flash mode requires host/username/password")
 
     # Per-run folder like reboottest: artifacts/logs/flashfw/flashfw_<host>_<timestamp>/
-    from comm.logger import run_stamp
+    from comm.logger import resolve_run_log_dirs, run_stamp
 
     ts = run_stamp()
     host_tag = str(args.host).replace(":", "_").replace("/", "_")
     run_sub = "flashfw_%s_%s" % (host_tag, ts)
-    # log_name fixed (like reboottest); run timestamp only in sub_dir / .log file name
+    log_dir, sub_dir = resolve_run_log_dirs("flashfw", run_sub)
     logger = setup_logger(
         log_name="flashfw",
-        sub_dir=run_sub,
-        log_dir=os.path.join(get_logs_dir(), "flashfw"),
+        sub_dir=sub_dir,
+        log_dir=log_dir,
     )
     try:
         from stress.reboottest.logs import log_run_header
@@ -2249,7 +2292,8 @@ def main():
             host=args.host,
         )
     except Exception as exc:
-        logger.warning("[flashfw_main] result.json not written: %s", exc)
+        logger.error("[flashfw_main] result.json not written: %s", exc)
+        sys.exit(1)
     sys.exit(0 if ok in (True, "skip") else 1)
 
 

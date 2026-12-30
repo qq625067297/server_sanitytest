@@ -853,8 +853,25 @@ def _cs_get(logger, host, username, password, diag_bin, timeout) -> Tuple[List[D
     return rows, text
 
 
+def _fabric_switch_indices(logger, host, username, password, diag_bin, timeout):
+    """Switch indices for fabric ``port all``. Same walk as ``fabric_is_set``."""
+    rc, text = _diag_capture(
+        logger, host, username, password, diag_bin, ["--list"], timeout,
+    )
+    indices = _switch_indices_from_list(text)
+    if not indices:
+        if logger:
+            logger.warning("[crosslink] diagnostics --list 没有 Switch 行，改为探测 port all")
+        indices = list(range(8))
+    if rc != 0 and logger and not indices:
+        logger.warning("[crosslink] diagnostics --list rc=%s", rc)
+    return indices
+
+
 def _collect_fabric(logger, host, username, password, diag_bin, timeout, switches=None):
-    switches = list(switches) if switches else [0, 1]
+    switches = list(switches) if switches else _fabric_switch_indices(
+        logger, host, username, password, diag_bin, timeout,
+    )
     found = []
     for sw in switches:
         rc, text = _diag_capture(
@@ -1095,8 +1112,8 @@ def crosslink_set_clear_main(
             logger, host, username, password, diag_bin, cmd_timeout,
         )
         if any(f.get("type") == "F-USP" for f in found_clear):
-            logger.warning(
-                "[crosslink] %s F-USP still visible after clear: %s", tag, found_clear,
+            raise RuntimeError(
+                "%s: F-USP still visible after cs clear: %s" % (tag, found_clear)
             )
         _pass(logger, "crosslink %s cs get (ports restored)" % tag)
         _pass(logger, "crosslink round %s" % tag)

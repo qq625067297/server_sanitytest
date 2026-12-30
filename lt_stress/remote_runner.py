@@ -114,6 +114,7 @@ SUITE_ALIASES = {
     "mixed_stress_all": ("mixed_stress", "mixed_stress_kill"),
     "mixed_all": ("mixed_stress", "mixed_stress_kill"),
     "mixed": ("mixed_stress",),  # short alias for normal only
+    "switch_system_burnin": ("multi_stress",),
 }
 
 

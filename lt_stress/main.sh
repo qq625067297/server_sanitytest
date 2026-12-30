@@ -138,6 +138,19 @@ run_step() {
         STEP_PGID="${STEP_PID}"
     fi
 
+    local step_timeout="${STEP_TIMEOUT_S:-604800}"
+    local waited=0
+    while kill -0 "${STEP_PID}" >/dev/null 2>&1; do
+        if [[ "${waited}" -ge "${step_timeout}" ]]; then
+            echo "[ERROR] ${name} timed out after ${step_timeout}s" >&2
+            stop_step "TERM"
+            wait "${STEP_PID}" 2>/dev/null || true
+            cd "${original_dir}"
+            return 124
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
     wait "${STEP_PID}"
     rc=$?
     set -e

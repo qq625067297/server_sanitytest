@@ -201,7 +201,7 @@ def register(cli):
                 artifacts=arts or None,
             )
             _result_emitted = True
-            sys.exit(0 if rc == 0 else 2)
+            sys.exit(0 if rc == 0 else 1)
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
             if not _result_emitted:

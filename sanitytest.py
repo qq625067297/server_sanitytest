@@ -145,6 +145,17 @@ def run_cmd(ctx, job, entry, list_steps):
             collect_dir=wf_log_dir or None,
         )
         failed = [(i, e, rc) for i, e, rc in results if rc != 0]
+        result_path = os.path.join(wf_log_dir or "", "workflow_result.json")
+        if wf_log_dir and os.path.isfile(result_path):
+            try:
+                import json as _json
+                with open(result_path, "r", encoding="utf-8") as fh:
+                    wf_status = str((_json.load(fh) or {}).get("status") or "").upper()
+                if wf_status not in ("PASS", "SKIP") and not failed:
+                    failed = [("workflow", "workflow", 1)]
+            except (OSError, ValueError, TypeError):
+                if not failed:
+                    failed = [("workflow", "workflow", 1)]
         lines = [
             "job: %s" % (job_path or ""),
             "workflow: %s" % (wf.get("name") or ""),

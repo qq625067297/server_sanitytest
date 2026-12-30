@@ -511,7 +511,16 @@ class PCIEUtils:
         cap_speed, cap_width, cur_speed, cur_width = '', '', '', ''
         ret_cap, lnkcap = self.callcmd(f"setpci -s {bdf} CAP_EXP+0x0c.l")
         ret_sta, lnksta = self.callcmd(f"setpci -s {bdf} CAP_EXP+0x12.w")
-        if not (ret_cap and ret_sta):
+        cap_text = (lnkcap or "").strip().lower().replace("0x", "")
+        sta_text = (lnksta or "").strip().lower().replace("0x", "")
+        unread = (
+            not (ret_cap and ret_sta)
+            or not cap_text
+            or not sta_text
+            or set(cap_text) <= set("f")
+            or set(sta_text) <= set("f")
+        )
+        if unread:
             self.logger.error(f"get speed/width failed for {bdf}")
         else:
             cap_speed_code = int(lnkcap.strip(), 16) & 0xF
@@ -820,6 +829,15 @@ class PCIEUtils:
                 if d:
                     devices.append(d)
             if not alive and len(process_copy) == 0:
+                for p in processes:
+                    p.join(timeout=1)
+                while True:
+                    try:
+                        d = q.get(timeout=0.2)
+                    except Exception:
+                        break
+                    if d:
+                        devices.append(d)
                 break
             if time.time() >= deadline:
                 for p in process_copy:

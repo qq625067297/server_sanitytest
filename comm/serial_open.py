@@ -31,11 +31,24 @@ def open_serial_timed(factory, timeout_s=10.0):
             return
         box["port"] = port
         done.set()
+        if abandoned.is_set():
+            try:
+                port.close()
+            except Exception:
+                pass
+            box.pop("port", None)
 
     worker = threading.Thread(target=_open, daemon=True)
     worker.start()
     if not done.wait(float(timeout_s)):
         abandoned.set()
+        worker.join(1.0)
+        late = box.pop("port", None)
+        if late is not None:
+            try:
+                late.close()
+            except Exception:
+                pass
         raise TimeoutError("serial open timed out after %ss" % timeout_s)
     if "err" in box:
         raise box["err"]

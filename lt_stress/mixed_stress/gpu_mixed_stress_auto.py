@@ -537,7 +537,7 @@ def main() -> int:
 
             _nvidia_smi_sample(monitor_logger)
             current = _nvidia_smi_gpus(monitor_logger)
-            if current:
+            if current is not None:
                 if len(current) < baseline_count:
                     stop_state.count_missing_count += 1
                     monitor_logger.warning(

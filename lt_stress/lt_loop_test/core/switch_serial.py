@@ -525,7 +525,7 @@ def _pick_uart_shared(sw: Dict[str, Any], payload: Dict[str, Any], used_ports: s
             if len(hits) == 1:
                 return hits[0], "fw=%s" % want_fw
         if unused:
-            return unused[0], "sid=%s-ambiguous" % sid
+            return "", "sid=%s-ambiguous" % sid
         return "", "none"
 
 
@@ -815,12 +815,7 @@ class SwitchSerial:
                 switch_id, how or "none",
             )
             return ""
-        if port:
-            self._log(logging.DEBUG, "UART pick sid=%s fw=%s -> %s (%s)", switch_id, fw or "-", port, how)
-            return port
-        if switch_id is not None and int(switch_id) in self.by_switch_id:
-            return self.by_switch_id[int(switch_id)]
-        return self.port
+        return ""
 
     def send(
         self, cmd: str, *, switch_id: Optional[int] = None, device: str = "",

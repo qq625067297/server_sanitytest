@@ -24,7 +24,7 @@
   "_comment_diagnostics": "留空=自动：DIAG_HOME / DIAGNOSTICS_BIN / --diagnostics / 包内 .cache zip / /home/diagnostics*；也可填包名或绝对路径",
   "diagnostics": "",
   "_comment_serial": "UART 与 MEP 共存：开跑前带内 MEP 建 Port↔BDF；平常保留 MEP。USP SBR/Link Disable 前临时卸 MEP（防断链时 NVMe I/O 异常），事后 revive。LTSSM 优先 lt_his、失败可回退带内。serial_enable/auto 扫 tty，-uart devinfo 认 Switch ID。lt_his: station=port all 的 Stn；id=port%modulus+1，modulus 按站间距 4/8。serial_port_by_switch 键=Switch ID",
-  "serial_enable": false,
+  "serial_enable": true,
   "serial_port": "auto",
   "serial_baud": 230400,
   "serial_timeout_s": 5.0,

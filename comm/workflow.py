@@ -304,6 +304,15 @@ def attach_step_log_dir(
         except OSError:
             pass
 
+    # timeout_s runs the entry in a child. The child writes steps/<id>/ while
+    # this process still points at the workflow directory.
+    if os.path.isdir(dest) and os.listdir(dest):
+        dest_abs = os.path.abspath(dest)
+        _append_index("%s\t%s\t%s" % (step_id, entry, dest_abs))
+        if logger:
+            logger.info("step [%s] logs → %s (in-tree)", step_id, dest_abs)
+        return dest_abs
+
     if not src:
         _append_index("%s\t%s\t(missing)" % (step_id, entry))
         if logger:
@@ -351,6 +360,32 @@ def attach_step_log_dir(
                 logger.warning("step [%s] cannot record log path: %s", step_id, e2)
     _append_index("%s\t%s\t%s" % (step_id, entry, src_abs))
     return src_abs
+
+
+def _rewrite_step_result(step_dir, rc, status):
+    """Keep the step result.json aligned when a later gate changes the verdict."""
+    path = os.path.join(step_dir or "", "result.json")
+    if not step_dir or not os.path.isfile(path):
+        return
+    try:
+        import json as _json
+        with open(path, "r", encoding="utf-8") as fh:
+            data = _json.load(fh)
+        if not isinstance(data, dict):
+            return
+        current = str(data.get("status") or "").strip().upper()
+        if current not in ("PASS", "SKIP", ""):
+            return
+        from comm.result_contract import normalize_status
+        data["status"] = normalize_status(status=status, exit_code=rc)
+        if data["status"] in ("PASS", "SKIP"):
+            data["status"] = "FAIL"
+        data["exit_code"] = int(rc)
+        with open(path, "w", encoding="utf-8") as fh:
+            _json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+    except (OSError, ValueError, TypeError):
+        return
 
 
 def _step_status(step_dir, rc):
@@ -838,6 +873,9 @@ def run_workflow(
             os.environ[WORKFLOW_STEP_ID_ENV] = str(label)
             cids = list(step.get("case_ids") or [])
             cmap = dict(step.get("case_map") or {})
+            for case_id in cmap:
+                if case_id and case_id not in cids:
+                    cids.append(case_id)
             if cids:
                 os.environ[TEST_CASE_ID_ENV] = cids[0]
                 os.environ[TEST_CASE_IDS_ENV] = ",".join(cids)
@@ -1111,11 +1149,17 @@ def run_workflow(
                             out_dir, "healthy", label, stale=False, logger=logger,
                         )
 
+            status = _step_status(step_dir, rc)
+            if status not in ("PASS", "SKIP") and int(rc or 0) == 0:
+                rc = 1
+            if step_dir and int(rc or 0) != 0:
+                _rewrite_step_result(step_dir, rc, status)
+                status = _step_status(step_dir, rc)
             results.append((label, entry, rc))
             step_records.append({
                 "step_id": label,
                 "entry": entry,
-                "status": _step_status(step_dir, rc),
+                "status": status,
                 "exit_code": int(rc),
                 "case_id": (cids[0] if len(cids) == 1 else None),
                 "case_ids": cids,

@@ -565,7 +565,7 @@ def live_config_unusable(cfg_vendor_id, cfg_device_id, header_type) -> bool:
     Callers that must fail closed should treat unread as a failure too.
     """
     if live_config_unread(cfg_vendor_id, cfg_device_id, header_type):
-        return True
+        return False
     if _id_unusable(cfg_vendor_id) or _id_unusable(cfg_device_id):
         return True
     text = str(header_type or "").strip().lower().replace("0x", "")

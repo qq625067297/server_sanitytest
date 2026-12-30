@@ -96,8 +96,8 @@ set -e
 
 echo
 echo "======== 一键执行结束 rc=$RC ========"
-# 打印最近一次该 profile 的 RESULT
-LATEST="$(ls -td "$LOG_DIR"/*_"$PROFILE" 2>/dev/null | head -1 || true)"
+# 只打印这一次 runner 写下的 RESULT，不按目录修改时间挑选。
+LATEST="$(sed -n 's/.*RESULT: [^ ]* (\(.*\))$/\1/p' "$ONECLICK_LOG" | tail -1 || true)"
 if [[ -n "$LATEST" && -f "$LATEST/RESULT.txt" ]]; then
   echo "RESULT dir: $LATEST"
   cat "$LATEST/RESULT.txt"

@@ -56,7 +56,7 @@ def stop_remote_suite(ssh, pidfile, logger=None, label="停止超时负载"):
         "pid=$(cat %s 2>/dev/null || true); "
         "[ -n \"$pid\" ] || exit 1; "
         "kill -TERM -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; "
-        "sleep 2; "
+        "sleep 15; "
         "kill -KILL -\"$pid\" 2>/dev/null || kill -KILL \"$pid\" 2>/dev/null || true"
         % shlex.quote(str(pidfile))
     )

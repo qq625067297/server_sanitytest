@@ -249,9 +249,37 @@ def _sid_key(sw):
     return s
 
 
+def sid_ports_from_probes(payload):
+    """Group successful probe ports by normalized Switch ID."""
+    grouped = {}
+    for probe in (payload or {}).get("probes") or []:
+        if not isinstance(probe, dict) or not probe.get("ok") or not probe.get("port"):
+            continue
+        sid = _sid_key(probe)
+        if not sid:
+            continue
+        ports = grouped.setdefault(sid, [])
+        if probe["port"] not in ports:
+            ports.append(probe["port"])
+    return grouped
+
+
+def ensure_switch_id_all(payload):
+    """Fill ``by_switch_id_all`` from probes when a snapshot only kept first-win SID."""
+    payload = payload if isinstance(payload, dict) else {}
+    current = payload.get("by_switch_id_all") or {}
+    if any(current.get(key) for key in current):
+        return payload
+    rebuilt = sid_ports_from_probes(payload)
+    if rebuilt:
+        payload["by_switch_id_all"] = rebuilt
+    return payload
+
+
 def _sid_candidates(sid, payload):
     if not sid:
         return []
+    payload = ensure_switch_id_all(payload or {})
     by_id = payload.get("by_switch_id") or {}
     by_all = payload.get("by_switch_id_all") or {}
     candidates = list(by_all.get(sid) or [])
@@ -348,13 +376,9 @@ def pick_uart_for_switch(sw, uart_payload, used_ports=None):
         if hit:
             return hit
 
-    # sid 多口但 SN/MEP/FW 消不了：仍落在该 sid 未占用口（避免误绑到别的 sid）
+    # SID/SN/MEP/FW 都不能唯一判定时不猜口。猜口会把另一片的镜像或测试绑过去。
     if sid_unused:
-        return sid_unused[0], "sid=%s-ambiguous" % sid
-
-    for p in probes:
-        if p["port"] not in used_ports:
-            return p["port"], "probe-free"
+        return "", "sid=%s-ambiguous" % sid
     return "", "none"
 
 
@@ -427,8 +451,8 @@ def board_label_for_switch(sw, sid_counts):
         return "sw-b%s" % bus
     if idx is not None and str(idx).strip() != "":
         return "sw-i%s" % idx
-    if sid:
-        return "sw-%s" % sid
+    if idx is not None and str(idx).strip() != "":
+        return "sw-i%s" % idx
     return "sw-?"
 
 
@@ -505,7 +529,7 @@ def active_uart_boards(payload, inventory_rows=None):
     payload = payload or {}
     rows = list(inventory_rows or payload.get("inventory") or [])
     if rows:
-        sid_counts = Counter(str(r.get("switch_id")) for r in rows)
+        sid_counts = Counter(_sid_key(r) for r in rows if _sid_key(r))
 
         def _idx_key(r):
             try:
@@ -525,26 +549,24 @@ def active_uart_boards(payload, inventory_rows=None):
         if out:
             return out
 
-    # 无 inventory：slots 按 sid 填；同 sid 多口只能用 sw-iN 弱区分
+    # 无 inventory：SID 唯一仍用 sw-{sid}；同一 SID 出现多次时不用 sid 当前缀。
     slots = expand_uart_slots(payload)
     probes = [p for p in (payload.get("probes") or []) if p.get("ok") and p.get("port")]
-    sids = [str(p.get("switch_id")) for p in probes if p.get("switch_id") is not None]
-    collide = len(sids) >= 2 and len(set(sids)) == 1
+    sid_counts = Counter(_sid_key(p) for p in probes if _sid_key(p))
     out = []
     used = set()
     for i, port in enumerate(slots):
         if not port or port in used:
             continue
         used.add(port)
-        if collide:
-            board = "sw-i%s" % i
-        else:
-            sid = None
-            for p in probes:
-                if p.get("port") == port:
-                    sid = p.get("switch_id")
-                    break
-            board = "sw-%s" % (sid if sid is not None else i)
+        probe = None
+        for item in probes:
+            if item.get("port") == port:
+                probe = item
+                break
+        sw = dict(probe or {})
+        sw.setdefault("index", i)
+        board = board_label_for_switch(sw, sid_counts)
         out.append((port, board))
     return out
 

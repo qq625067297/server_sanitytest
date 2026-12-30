@@ -335,6 +335,9 @@ class MultiStressRunner:
         duration = time.time() - start
         passed = sum(1 for r in self.rounds if r.get("status") == "PASS")
         failed = sum(1 for r in self.rounds if r.get("status") != "PASS")
+        if not self.rounds and self.exit_code == 0:
+            self.exit_code = 1
+            self.logger.error("没有跑完任何一轮，不能判定 PASS")
         status = "PASS" if self.exit_code == 0 and failed == 0 else "FAIL"
         summary = {
             "status": status,

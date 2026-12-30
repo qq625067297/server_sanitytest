@@ -15,7 +15,7 @@ def register(cli):
     @gpu_perf_cli()
     def gpu_perf_main(
         host, username, password, tool, local, quick, scenarios, vendor,
-        no_fabric, crosslink, remote_dir, pcie_theory_pct,
+        no_fabric, crosslink, remote_dir, pcie_theory_pct, run_timeout,
     ):
         """独立跑 GPU 性能测试（工程内 gpu_perf/）。
 
@@ -60,7 +60,7 @@ def register(cli):
                 logger.info("gpu_perf_main local diag_home=%s", diag_home)
                 rc = run_local(
                     extra, logger=logger, diag_home=diag_home or None, log_dir=pull_to,
-                    run_timeout=14400,
+                    run_timeout=run_timeout,
                 )
                 host_disp = "local"
             else:
@@ -86,6 +86,7 @@ def register(cli):
                 rc, pulled = run_remote(
                     logger, host, username, password, remote_dir,
                     extra_argv=extra, diag_home=diag_home, pull_to=pull_to,
+                    run_timeout=run_timeout,
                 )
                 host_disp = host
                 if not pulled:

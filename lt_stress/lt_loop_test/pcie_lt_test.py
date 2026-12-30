@@ -78,10 +78,12 @@ def main():
         args.serial_port_by_switch = {str(k): str(v) for k, v in by_sw.items()}
     else:
         args.serial_port_by_switch = {}
-    if cfg_data.get("serial_enable") is True:
-        args.serial_enable = True
-    # 填了 serial_port（含 auto）也视为启用
-    if str(getattr(args, "serial_port", "") or "").strip():
+    # 配置写了 serial_enable 时以它为准。serial_port=auto 不再把 false 改成启用。
+    if (
+        not bool(getattr(args, "serial_enable", False))
+        and "serial_enable" not in (cfg_data or {})
+        and str(getattr(args, "serial_port", "") or "").strip()
+    ):
         args.serial_enable = True
     if bool(getattr(args, "parallel", False)) and int(getattr(args, "jobs", 1) or 0) <= 1:
         args.jobs = 0

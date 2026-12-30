@@ -277,7 +277,7 @@ class InbandFailureKeepsSceneTest(unittest.TestCase):
                         {},
                     ),
                 ), \
-                mock.patch("flash_fw.inband_flash._switch_indices", return_value=[0]), \
+                mock.patch("flash_fw.inband_flash._switch_indices", return_value=([0], {0: 0})), \
                 mock.patch(
                     "flash_fw.inband_flash.flash_inband_round",
                     side_effect=fail_round,

@@ -350,7 +350,14 @@ def main():
     parser.add_argument("--switchinfo-speed-retry-delay", type=int, default=int(_cfg("switchinfo_speed_retry_delay", 30)), help="speed 重试间隔秒数")
 
     args = parser.parse_args()
-    logger = setup_logger(f"{args.host}_{args.mode}")
+    from comm.logger import resolve_run_log_dirs, run_stamp
+    from comm.logger import setup_logger as setup_run_logger
+    ts = run_stamp()
+    host_tag = str(args.host or "host").replace(":", "_").replace("/", "_")
+    log_dir, sub_dir = resolve_run_log_dirs(
+        "reboottest", "%s_%s_%s" % (args.mode, host_tag, ts),
+    )
+    logger = setup_run_logger(log_name="reboottest", sub_dir=sub_dir, log_dir=log_dir)
     timings = build_timings_dict(args)
     try:
         diag_tools, diag_zip = _prepare_tool(logger, args.diag_tools)
@@ -358,7 +365,7 @@ def main():
         logger.error("diagnostics tool resolve failed: %s", e)
         sys.exit(1)
     try:
-        sys.exit(execute_reboottest(
+        rc = execute_reboottest(
             logger, args.mode, args.host, args.username, args.password, args.count, args.fail_policy,
             diag_tools, args.crosslink, args.ssh_timeout, args.ssh_retry, args.retry_delay, args.post_wait,
             args.wait_os_timeout, args.cmd_timeout, args.ipmi_retry, args.pdu_retry, args.uart1, args.uart2,
@@ -367,7 +374,20 @@ def main():
             swvendor=args.switch_vendor, timings=timings, ignore_mep_driver=args.ignore_mep_driver,
             ignore_link_speed=args.ignore_link_speed, ignore_gpu_link_speed=args.ignore_gpu_link_speed,
             diag_zip=diag_zip, uart3=args.uart3, uart4=args.uart4, lane_margin=args.lane_margin,
-        ))
+        )
+        from comm.entry_support import _emit_final_verdict
+        from comm.logger import get_log_dir
+        _emit_final_verdict(
+            logger, "reboottest_asic", int(rc or 0) == 0,
+            lines=[
+                "host: %s" % args.host,
+                "mode: %s" % args.mode,
+                "log: %s" % (get_log_dir(logger) or ""),
+            ],
+            exit_code=int(rc or 0),
+            host=args.host,
+        )
+        sys.exit(int(rc or 0))
     except Exception as e:
         logger.error(f"{e}")
         sys.exit(1)

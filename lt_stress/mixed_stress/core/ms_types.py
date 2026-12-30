@@ -311,15 +311,15 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _nvidia_smi_gpus(logger: logging.Logger) -> List[str]:
+def _nvidia_smi_gpus(logger: logging.Logger):
     try:
         cp = _run(["nvidia-smi", "-L"], capture_output=True, text=True, check=False, timeout=30)
     except Exception as e:
         logger.warning("nvidia-smi -L failed: err=%s", e)
-        return []
+        return None
     if cp.returncode != 0:
         logger.warning("nvidia-smi -L failed: rc=%s stderr=%s", cp.returncode, (cp.stderr or "").strip())
-        return []
+        return None
     gpus = []
     for line in (cp.stdout or "").splitlines():
         if line.startswith("GPU "):

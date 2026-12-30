@@ -1160,13 +1160,7 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                 )
             except Exception as e:
                 logger.warning(f"[diag-capture] unexpected error (ignored): {e}")
-        if cmpltto_found:
-            failure_result = result_failure(
-                "aer_cmpltto", "switchinfo",
-                f"PCIe AER CmpltTO detected in switchinfo check, rc={ret}",
-                rc=1 if ret == 0 else ret, detail=error_info,
-            )
-        elif error_info and error_info.get("switch_or_ep_lost"):
+        if error_info and error_info.get("switch_or_ep_lost"):
             lost = error_info.get("switch_or_ep_lost") or []
             hint = str(lost[0]) if lost else ""
             message = f"switch or ep lost detected, rc={ret}"
@@ -1176,6 +1170,12 @@ def collect_iteration_post_checks(logger, host, username, password, ssh_timeout,
                 "switch_or_ep_lost", "switchinfo",
                 message,
                 rc=ret if ret != 0 else 1, detail=error_info,
+            )
+        elif cmpltto_found:
+            failure_result = result_failure(
+                "aer_cmpltto", "switchinfo",
+                f"PCIe AER CmpltTO detected in switchinfo check, rc={ret}",
+                rc=1 if ret == 0 else ret, detail=error_info,
             )
         elif ret != 0 and not switchinfo_copied and not _switchinfo_has_link_fault(error_info):
             failure_result = result_failure(

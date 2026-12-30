@@ -182,8 +182,14 @@ def _run_cmd_group_once(
     while (not stop_event.is_set()) and any(t.is_alive() for t in threads):
         time.sleep(0.2)
 
-    for t in threads:
-        t.join(timeout=2)
+    _join_phase_threads(threads)
+
+
+def _join_phase_threads(threads, timeout_s=60):
+    deadline = time.time() + float(timeout_s)
+    for thread in threads:
+        remain = max(0.0, deadline - time.time())
+        thread.join(timeout=remain)
 
 
 def _prepare_gpu_burn_workdir(burn_cmd: str, base_dir: Path, logger: logging.Logger) -> Optional[Path]:
@@ -694,8 +700,7 @@ def _run_phase(
     phase_stop.set()
     if iperf_proc is not None:
         _terminate_process(iperf_proc, phase_logger)
-    for t in threads:
-        t.join(timeout=2)
+    _join_phase_threads(threads)
     phase_logger.info("PHASE %s done", phase_name)
 
 

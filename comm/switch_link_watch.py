@@ -154,7 +154,16 @@ def compare_links(
             continue
         base_w = rec.get("width")
         now_w = now.get("width")
-        if base_w and now_w is not None and now_w < base_w:
+        if base_w and now_w is None:
+            faults.append({
+                "bdf": bdf,
+                "type": rec.get("type"),
+                "switchid": rec.get("switchid"),
+                "parent": rec.get("parent"),
+                "issue": "unread",
+                "detail": "%s %s width unread" % (rec.get("type"), bdf),
+            })
+        elif base_w and now_w is not None and now_w < base_w:
             faults.append({
                 "bdf": bdf,
                 "type": rec.get("type"),
@@ -166,7 +175,16 @@ def compare_links(
         if _is_switch_port(rec.get("type")) and bdf not in speed_ignore:
             base_s = rec.get("speed")
             now_s = now.get("speed")
-            if base_s and now_s is not None and now_s + 1e-6 < base_s:
+            if base_s and now_s is None:
+                faults.append({
+                    "bdf": bdf,
+                    "type": rec.get("type"),
+                    "switchid": rec.get("switchid"),
+                    "parent": rec.get("parent"),
+                    "issue": "unread",
+                    "detail": "%s %s speed unread" % (rec.get("type"), bdf),
+                })
+            elif base_s and now_s is not None and now_s + 1e-6 < base_s:
                 faults.append({
                     "bdf": bdf,
                     "type": rec.get("type"),

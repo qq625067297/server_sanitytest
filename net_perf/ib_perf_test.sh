@@ -226,6 +226,9 @@ write_json() {
     if [ "${#RESULTS[@]}" -gt 0 ]; then
         printf '%s\n' "${RESULTS[@]}" > "$sumf"
         grep -q FAIL "$sumf" && verdict=FAIL
+        if [ "$verdict" != "FAIL" ] && grep -q '"verdict": "FAIL"' "$CASE_FILE" 2>/dev/null; then
+            verdict=FAIL
+        fi
     else
         verdict=FAIL
     fi
@@ -1440,7 +1443,8 @@ run_one() {
         echo "服务端没有进入监听"
         cat "$srv_out"
         kill_server
-        RESULTS+=("$(printf '%-18s  服务端启动失败' "$label")")
+        RESULTS+=("$(printf '%-18s  FAIL 服务端启动失败' "$label")")
+        note_case name="$label" kind=bandwidth link="${sdev:-}/${cdev:-}" verdict=FAIL detail=服务端启动失败
         rm -f "$srv_out" "$cli_out"
         return
     fi
@@ -1534,7 +1538,7 @@ run_one() {
     if [ -z "$bw" ]; then
         echo "客户端没有带宽结果, rc=$rc"
         cat "$cli_out"
-        RESULTS+=("$(printf '%-14s  无结果' "$label")")
+        RESULTS+=("$(printf '%-14s  FAIL 无结果' "$label")")
         note_case name="$label" kind=bandwidth link="${sdev}/${cdev}" verdict=FAIL detail=无结果
     else
         local verdict
@@ -1577,7 +1581,8 @@ run_lat() {
         echo "服务端没有进入监听"
         cat "$srv_out"
         kill_server
-        RESULTS+=("$(printf '%-14s  服务端启动失败' "$label")")
+        RESULTS+=("$(printf '%-14s  FAIL 服务端启动失败' "$label")")
+        note_case name="$label" kind=latency link="${sdev:-}/${cdev:-}" verdict=FAIL detail=服务端启动失败
         rm -f "$srv_out" "$cli_out"
         return
     fi
@@ -1602,7 +1607,7 @@ run_lat() {
     if [ -z "$lat" ]; then
         echo "客户端没有时延结果, rc=$rc"
         cat "$cli_out"
-        RESULTS+=("$(printf '%-14s  无结果' "$label")")
+        RESULTS+=("$(printf '%-14s  FAIL 无结果' "$label")")
         note_case name="$label" kind=latency link="${sdev}/${cdev}" verdict=FAIL detail=无结果
     else
         local verdict
@@ -1708,7 +1713,8 @@ flow_ib_all() {
         fi
         echo "pair${idx} 服务端没有进入监听"
         cat "${srv_outs[$i]}"
-        RESULTS+=("$(printf '%-16s  服务端启动失败' "p${idx}-${label}")")
+        RESULTS+=("$(printf '%-16s  FAIL 服务端启动失败' "p${idx}-${label}")")
+        note_case name="p${idx}-${label}" kind=stress verdict=FAIL detail=服务端启动失败
         kill_tree "${srv_pids[$i]}" TERM
         wait_pid "${srv_pids[$i]}" 20 || true
         ready[$i]=0
@@ -1755,7 +1761,7 @@ flow_ib_all() {
         if [ -z "$bw" ]; then
             echo "客户端没有带宽结果, rc=$rc"
             cat "${cli_outs[$i]}"
-            RESULTS+=("$(printf '%-16s  无结果' "p${idx}-${label}")")
+            RESULTS+=("$(printf '%-16s  FAIL 无结果' "p${idx}-${label}")")
             note_case name="p${idx}-${label}" kind=bandwidth link="${PAIR_BDF[$idx]:-}" dev="${sdev}/${cdev}" verdict=FAIL detail=无结果
         else
             verdict=$(awk -v b="$bw" -v m="$min" 'BEGIN{print (b+0 >= m) ? "PASS" : "FAIL"}')
@@ -2075,6 +2081,13 @@ if [ "${#RESULTS[@]}" -eq 0 ]; then
     exit 1
 fi
 if printf '%s\n' "${RESULTS[@]+"${RESULTS[@]}"}" | grep -q FAIL; then
+    exit 1
+fi
+summary_json="$(dirname "$LOG")/summary.json"
+if [ -f "$summary_json" ] && grep -q '"verdict": "FAIL"' "$summary_json"; then
+    exit 1
+fi
+if [ -f "${CASE_FILE:-}" ] && grep -q '"verdict": "FAIL"' "$CASE_FILE"; then
     exit 1
 fi
 exit 0

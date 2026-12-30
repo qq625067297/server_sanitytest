@@ -313,12 +313,18 @@ def _rows_from_raw_dir(raw_dir: str) -> List[Dict[str, Any]]:
     except ImportError:
         from lane_margin_parse import parse_lm_output, parse_rxm_output  # type: ignore
 
-    rows = []
+    from collections import Counter
+
+    parsed_names = []
     for name in sorted(os.listdir(raw_dir)):
         matched = _RAW_NAME_RE.match(name)
-        if not matched:
-            continue
-        mode, index, sid, kind, stn, port, portid, rec = matched.groups()
+        if matched:
+            parsed_names.append((name, matched.groups()))
+    sid_counts = Counter(str(sid) for _name, (_mode, _index, sid, *_rest) in parsed_names)
+
+    rows = []
+    for name, groups in parsed_names:
+        mode, index, sid, kind, stn, port, portid, rec = groups
         path = os.path.join(raw_dir, name)
         try:
             text = _read_raw_text(path)
@@ -331,7 +337,11 @@ def _rows_from_raw_dir(raw_dir: str) -> List[Dict[str, Any]]:
         kind = _port_kind(kind)
         item = {
             "switch_id": sid,
-            "board": "sw-i%s" % index,
+            "board": (
+                "sw-%s" % sid
+                if sid and sid_counts.get(str(sid), 0) <= 1
+                else "sw-i%s" % index
+            ),
             "stn": int(stn),
             "port": int(port),
             "portid": int(portid),

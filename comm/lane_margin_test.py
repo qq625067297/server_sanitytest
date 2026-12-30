@@ -463,7 +463,7 @@ def _probe_switches_by_port_all(diag: str, probe_max: int = 8) -> List[Dict[str,
         found.append({
             "index": str(idx),
             "name": "sw-%s" % idx,
-            "switch_id": str(idx),
+            "switch_id": "",
             "sn": "",
             "fw": "",
             "mep_bdf": "",
@@ -1543,9 +1543,9 @@ def run_on_dut(args: argparse.Namespace, logger: logging.Logger) -> int:
                 help_by_uart[uart] = hit
             if hit is False:
                 j["inband"] = True
-                sid = str(j.get("switch_id"))
+                board = str(j.get("board") or "")
                 for sw in summary.get("switches") or []:
-                    if str(sw.get("switch_id")) == sid:
+                    if board and str(sw.get("board") or "") == board:
                         sw["mode"] = "inband"
                         break
 

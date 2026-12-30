@@ -645,8 +645,8 @@ def serial_check(
                 uart1=uart1, uart2=uart2, uart3=uart3, uart4=uart4, cmd_timeout=cmd_timeout,
             )
         except Exception as e:
-            logger.warning("[uart-map] resolve exception (ignored): %s", e)
-            map_detail = {}
+            logger.error("[uart-map] resolve exception: %s", e)
+            return 1, saved_aer
 
     # 板名：SwitchID 唯一 → sw-{sid}；同 sid 多片 → MEP BDF 兜底（sw-0-b0a）；勿把 slot 序当成 SwitchID
     active_uarts = []
@@ -662,6 +662,11 @@ def serial_check(
             active_uarts = active_uart_boards(payload, payload.get("inventory"))
         except Exception:
             active_uarts = []
+    if not active_uarts and auto_map and diag_tool_name:
+        logger.error(
+            "[uart-map] Switch ID 未识别，不按 uart1..uart4 的命令行顺序猜 sw-0.."
+        )
+        return 1, saved_aer
     if not active_uarts:
         active_uarts = [
             (uart1, "sw-0"), (uart2, "sw-1"), (uart3, "sw-2"), (uart4, "sw-3"),

@@ -1980,6 +1980,9 @@ def main(argv):
         print(path)
         return 0
     diag_cmd = None
+    fabric_changed = False
+    fabric_restore_failed = False
+    suite_rc = 2
     try:
         if args.fabric_links is not None and args.fabric_links < 1:
             raise ValueError("fabric-links 至少为 1")
@@ -2077,7 +2080,9 @@ def main(argv):
                     reason = str(exc)
             if reason:
                 root.error("diagnostics 设置 fabric 失败: %s" % reason)
+                fabric_changed = True
                 return 2
+            fabric_changed = True
         for line in duration_lines(selected, args)[0]:
             root.info(line)
         root.info(BANNER_END)
@@ -2135,13 +2140,34 @@ def main(argv):
             fh.write("fail=%d\n" % counts["FAIL"])
             fh.write("skip=%d\n" % counts["SKIP"])
             fh.write("summary=%s\n" % summary_path)
-        return 1 if counts["FAIL"] else 0
+        suite_rc = 1 if counts["FAIL"] else 0
     finally:
         try:
             from comm.cpu_governor import restore as _cpu_restore
             _cpu_restore(cpu_saved, log=root.info)
         except Exception:
             pass
+        if fabric_changed:
+            clear_cmd = [args.diag, "-i", str(args.diag_index), "cs", "clear"]
+            try:
+                code, _out = execute(ctx, clear_cmd, 180)
+                root.info("restore fabric: cs clear rc=%s" % code)
+                if code != 0:
+                    fabric_restore_failed = True
+            except Exception as exc:
+                fabric_restore_failed = True
+                root.error("restore fabric failed: %s" % exc)
+    if fabric_restore_failed:
+        result_path = os.path.join(ctx.logdir, "RESULT.txt")
+        try:
+            with open(result_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("FAIL\n")
+                fh.write("restore fabric failed\n")
+        except OSError as exc:
+            root.error("rewrite RESULT.txt failed: %s" % exc)
+        if suite_rc == 0:
+            return 1
+    return suite_rc
 
 
 if __name__ == "__main__":

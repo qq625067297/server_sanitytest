@@ -169,6 +169,8 @@ def normalize_uart_payload(payload: Optional[dict]) -> Optional[dict]:
     if not uart_map_usable(payload):
         return None
     assert isinstance(payload, dict)
+    from comm.resolve_uart_map import ensure_switch_id_all
+    payload = ensure_switch_id_all(dict(payload))
     by_id = dict(payload.get("by_switch_id") or {})
     out = {
         "by_switch_id": by_id,

@@ -718,7 +718,10 @@ def run_gpu_with_companions(
     """Run the GPU suite and, when devices allow, disk and NIC stress with it."""
     if suite not in GPU_SUITES:
         from comm.proc_timeout import run_bounded
-        return run_bounded(gpu_cmd, 86400, cwd=cwd, env=env, check=False)
+        return run_bounded(
+            gpu_cmd, max(86400, companion_ssh_budget(suite, suite_argv)),
+            cwd=cwd, env=env, check=False,
+        )
 
     mode = str(mode or "auto").strip().lower() or "auto"
     duration = effective_duration(suite, suite_argv)
@@ -783,7 +786,10 @@ def run_gpu_with_companions(
             raise RuntimeError("前置条件不满足: 验收要求 GPU、NVMe、网卡同时在场")
         if not (plan["run_disk"] or plan["run_net"]):
             from comm.proc_timeout import run_bounded
-            result["gpu_rc"] = run_bounded(gpu_cmd, 86400, cwd=cwd, env=env, check=False)
+            result["gpu_rc"] = run_bounded(
+                gpu_cmd, max(86400, companion_ssh_budget(suite, suite_argv)),
+                cwd=cwd, env=env, check=False,
+            )
             result["companion_rc"] = 0
             return _finish(root, result, result["gpu_rc"])
         with ExitStack() as stack:

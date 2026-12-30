@@ -559,14 +559,16 @@ def _reboot_wait(
 def _check_versions(
     logger, host, username, password,
     *, indices: Sequence[int], expect_ver: str, diag_bin: str, local_fw: str,
-    release: str = "release",
+    release: str = "release", expected_sid_by_index=None,
 ) -> None:
     from flash_fw.flashfw_main import check_fw_version
 
+    sid_by_index = expected_sid_by_index or {}
     for idx in indices:
         ok = check_fw_version(
             logger, host, username, password, local_fw,
             release=release or "release", index=int(idx), diag_bin=diag_bin,
+            expected_sid=sid_by_index.get(int(idx)),
         )
         if not ok:
             raise RuntimeError(
@@ -591,6 +593,7 @@ def flash_inband_round(
     ssh_timeout=120, cmd_timeout=40, wait_os_timeout=900, post_wait=90,
     local_fw_by_index: Optional[dict] = None,
     release: str = "release",
+    expected_sid_by_index=None,
 ) -> None:
     """dl+toggle → reboot → check → reboot again.
 
@@ -638,7 +641,7 @@ def flash_inband_round(
         _check_versions(
             logger, host, username, password,
             indices=[idx], expect_ver=expect_ver, diag_bin=diag_bin, local_fw=loc,
-            release=release,
+            release=release, expected_sid_by_index=expected_sid_by_index,
         )
     _reboot_wait(
         logger, host, username, password,
@@ -649,7 +652,14 @@ def flash_inband_round(
     )
 
 
-def _switch_indices(logger, host, username, password, diag_bin: str, cmd_timeout: int) -> List[int]:
+def _same_switch_id(left, right):
+    try:
+        return int(left) == int(right)
+    except (TypeError, ValueError):
+        return str(left).strip() == str(right).strip()
+
+
+def _switch_indices(logger, host, username, password, diag_bin: str, cmd_timeout: int):
     from stress.reboottest.runner import collect_switch_inventory
 
     rows = collect_switch_inventory(
@@ -659,16 +669,20 @@ def _switch_indices(logger, host, username, password, diag_bin: str, cmd_timeout
         prefer_snapshot=False,
     )
     indices = []
+    sid_by_index = {}
     for r in rows or []:
         try:
-            indices.append(int(r.get("index")))
+            idx = int(r.get("index"))
         except (TypeError, ValueError):
             continue
+        indices.append(idx)
+        if r.get("switch_id") is not None and str(r.get("switch_id")).strip() != "":
+            sid_by_index[idx] = r.get("switch_id")
     if not indices:
         raise RuntimeError("diagnostics --list returned no switch index")
     indices = sorted(set(indices))
     logger.info("[inband] switch indices=%s", indices)
-    return indices
+    return indices, sid_by_index
 
 
 def _resolve_per_switch_bins(
@@ -827,12 +841,29 @@ def flashfw_inband_main(
                 % (old_ver_s, new_ver_s)
             )
 
-    indices = _switch_indices(
+    indices, sid_by_index = _switch_indices(
         logger, host, username, password, diag_bin, cmd_timeout,
     )
 
     def _round(local_fw, ver_s, tag, by_index=None):
+        nonlocal indices, sid_by_index
         logger.info("==== inband round %s expect=%s ====", tag, ver_s)
+        live_indices, live_sids = _switch_indices(
+            logger, host, username, password, diag_bin, cmd_timeout,
+        )
+        if list(live_indices) != list(indices):
+            raise RuntimeError(
+                "inband switch index changed: was %s now %s" % (indices, live_indices)
+            )
+        for idx in indices:
+            was = sid_by_index.get(int(idx))
+            now = live_sids.get(int(idx))
+            if was is not None and now is not None and not _same_switch_id(was, now):
+                raise RuntimeError(
+                    "inband index %s Switch ID changed: was %s now %s"
+                    % (idx, was, now)
+                )
+        sid_by_index = live_sids or sid_by_index
         flash_inband_round(
             logger, host, username, password,
             local_fw=local_fw, expect_ver=ver_s,
@@ -844,6 +875,10 @@ def flashfw_inband_main(
             wait_os_timeout=wait_os_timeout, post_wait=post_wait,
             local_fw_by_index=by_index or None,
             release=svn_release,
+            expected_sid_by_index=sid_by_index,
+        )
+        _live_indices, sid_by_index = _switch_indices(
+            logger, host, username, password, diag_bin, cmd_timeout,
         )
         logger.info(
             "inband round %s expect=%s --------------------------------------- [Pass]",

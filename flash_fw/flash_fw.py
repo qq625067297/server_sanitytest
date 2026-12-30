@@ -100,6 +100,8 @@ def checkserialport(serialport=SERIALPORT):
         retdata = ser.read_all()
         if b'cmd>' in retdata:
             logger.info(f"{serialport} is available")
+        else:
+            raise Exception(f"{serialport} has no cmd> prompt")
     finally:
         ser.close()
     if not serialport:
@@ -143,10 +145,10 @@ def flash_fw(fw_image_path, serialport=SERIALPORT, read_timeout_sec=60, flash_ti
             child.close()
             return 1
         index = child.expect([ re.compile(r'Progress: \d+.\d+%') ] + [pexpect.EOF, pexpect.TIMEOUT], timeout=30)
-        if process_comp and index == 2:
+        if process_comp and index in (1, 2):
             logger.info("All image update done")
             break
-        if not process_comp and index == 2:
+        if not process_comp and index in (1, 2):
             logger.info("All image update failed")
             child.close()
             return 1

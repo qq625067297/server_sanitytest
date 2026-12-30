@@ -231,7 +231,8 @@ def register(cli):
             if _post and rc == 0:
                 rc = _post
             rc, overview = apply_lane_margin_summary(rc, summary)
-            passed = rc == 0
+            skipped = rc == 0 and str(overview or "").upper() == "SKIP"
+            passed = rc == 0 and not skipped
             fail_lines = []
             for port in summary.get("ports") or []:
                 if not isinstance(port, dict) or port.get("result") == "PASS":
@@ -267,6 +268,7 @@ def register(cli):
                 metrics=metrics or None,
                 cases=cases or None,
                 artifacts=artifact_paths or None,
+                skipped=skipped,
             )
             _result_emitted = True
             sys.exit(0 if passed else (rc or 1))

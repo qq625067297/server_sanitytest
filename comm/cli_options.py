@@ -414,6 +414,10 @@ def gpu_perf_cli():
             "--remote-dir", default="/home/gpu_perf", show_default=True,
             help="远端部署目录（非 --local）",
         ),
+        click.option(
+            "--timeout", "run_timeout", type=int, default=14400, show_default=True,
+            help="整次 GPU 性能测试超时秒数",
+        ),
     )
 
 

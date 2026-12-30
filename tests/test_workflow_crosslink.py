@@ -58,7 +58,7 @@ class WorkflowFlashStopTest(unittest.TestCase):
         with mock.patch.object(workflow, "_step_status", return_value="FAIL"):
             results = self._run(self._job(), fake_invoke)
         self.assertEqual(invoked, ["flashfw_main"])
-        self.assertEqual(results[0][2], 0)
+        self.assertEqual(results[0][2], 1)
 
 
 class WorkflowCrosslinkTest(unittest.TestCase):

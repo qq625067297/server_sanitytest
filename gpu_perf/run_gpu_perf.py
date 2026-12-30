@@ -790,14 +790,16 @@ class Runner(object):
 
     def restore_crosslink(self):
         if self.cross_was is None or self.args.no_toggle or not self.diag:
-            return
+            return True
         already = self.fabric_already_set()
         if already == bool(self.cross_was):
-            return
+            return True
         self.note("恢复 crosslink 到测试前状态: %s" % ("开" if self.cross_was else "关"))
         ok, msg = self.crosslink_set(self.cross_was)
         if not ok:
             self.note("恢复 crosslink 失败: %s" % msg)
+            return False
+        return True
 
     def cell(self, scenario, key, value, snippet, detail=""):
         self.results[scenario][key] = {
@@ -2070,7 +2072,14 @@ def main():
             _cpu_restore(cpu_saved, log=announce)
         except Exception:
             pass
-        runner.restore_crosslink()
+        if not runner.restore_crosslink():
+            runner.checks.append((False, "恢复 crosslink 失败"))
+            try:
+                runner.write_reports()
+            except Exception as exc:
+                runner.note("恢复失败后重写报表失败: %s" % exc)
+            if code == 0:
+                code = 1
     return code
 
 

@@ -288,7 +288,7 @@ class FlashVerifyIndexTest(unittest.TestCase):
             "stress.reboottest.runner.collect_switch_inventory",
             side_effect=_collect,
         ):
-            indexes = _switch_indices(
+            indexes, _sid_by_index = _switch_indices(
                 self.log, "host", "user", "pass", "/tmp/diagnostics", 40,
             )
         self.assertEqual(indexes, [0, 1])
@@ -317,7 +317,7 @@ class FlashVerifyIndexTest(unittest.TestCase):
         self.assertEqual(seen, [0, 1])
 
     def test_explicit_slot_without_inventory_row_has_no_guessed_index(self):
-        self.assertEqual(_explicit_diag_index(1, []), 1)
+        self.assertIsNone(_explicit_diag_index(1, []))
         self.assertIsNone(_explicit_diag_index(1, [{"index": 0, "switch_id": 0}]))
         self.assertEqual(_explicit_diag_index(1, [{"index": 1, "switch_id": 0}]), 1)
 
