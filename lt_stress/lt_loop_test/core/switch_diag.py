@@ -69,15 +69,15 @@ def _run(cmd: List[str], cwd: Optional[Path] = None, timeout: float = 120.0, ser
     return _do()
 
 
-def list_switches(diag: Path) -> List[Dict[str, str]]:
-    """Parse diagnostics --list (whitespace-split; more robust than a single regex)."""
-    out = _run([str(diag), "--list"], cwd=diag.parent)
+def _parse_switch_list_text(out: str) -> List[Dict[str, str]]:
     rows: List[Dict[str, str]] = []
-    for raw in out.splitlines():
+    for raw in (out or "").splitlines():
         line = raw.strip()
         if not line:
             continue
         if line.startswith("Index/") or ("FwVersion" in line and "SwitchID" in line):
+            continue
+        if line.startswith("[ERROR]") or line.startswith("[WARN]"):
             continue
         parts = line.split()
         if len(parts) < 8 or not parts[0].endswith(")"):
@@ -97,6 +97,43 @@ def list_switches(diag: Path) -> List[Dict[str, str]]:
                 "type": parts[7],
             }
         )
+    return rows
+
+
+def _switch_list_guard():
+    try:
+        from comm import switch_list_guard as guard
+        return guard
+    except ImportError:
+        import sys
+        here = Path(__file__).resolve()
+        # DUT upload: remote_dir/lt_loop_test/core → parents[2]=remote_dir (comm/).
+        # Repo tree: …/lt_stress/lt_loop_test/core → parents[3]=repo root.
+        last_error = None
+        for root in (here.parents[2], here.parents[3]):
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            try:
+                from comm import switch_list_guard as guard
+                return guard
+            except ImportError as exc:
+                last_error = exc
+        raise last_error
+
+
+def list_switches(diag: Path) -> List[Dict[str, str]]:
+    """Parse diagnostics --list. Retry while live switch MEPs are missing."""
+    guard = _switch_list_guard()
+
+    def _run_list():
+        return _run([str(diag), "--list"], cwd=diag.parent)
+
+    def _log(msg):
+        logging.getLogger("pcie_lt_test").warning("%s", msg)
+
+    rows = guard.collect_complete_switch_list(
+        _run_list, _parse_switch_list_text, log=_log,
+    )
     return rows
 
 
@@ -138,7 +175,10 @@ def log_switch_info(
     diagnostics: str = "",
     out_json: Optional[Path] = None,
 ) -> List[Dict[str, str]]:
-    """测试前收集 diagnostics --list 并打印；失败只告警不抛出。
+    """测试前收集 diagnostics --list 并打印。
+
+    找不到 diagnostics、或普通 --list 失败时告警并返回空列表。
+    现场仍有 Switch MEP、但 --list 对不上时抛出 IncompleteSwitchList。
 
     同 boot 已有 switch_inventory.json 时直接复用（workflow / /home）。
     """
@@ -164,8 +204,17 @@ def log_switch_info(
             payload = load_inventory(snap)
             switches = rows_as_lt_list(rows_from_inventory(payload))
             if switches:
-                reused = True
-                logger.info("复用当次 Switch inventory: %s", snap)
+                guard = _switch_list_guard()
+                gap = guard.switch_list_gap(switches, guard.live_switch_mep_bdfs())
+                if gap:
+                    logger.warning(
+                        "复用 Switch inventory 与现场 MEP 不一致，改为现场 --list: %s (%s)",
+                        snap, gap,
+                    )
+                    switches = []
+                else:
+                    reused = True
+                    logger.info("复用当次 Switch inventory: %s", snap)
     except Exception as e:
         logger.warning("inventory 快照复用失败，改为现场 --list: %s", e)
         switches = []
@@ -174,6 +223,14 @@ def log_switch_info(
         try:
             switches = list_switches(diag)
         except Exception as e:
+            guard = None
+            try:
+                guard = _switch_list_guard()
+            except Exception:
+                guard = None
+            if guard is not None and isinstance(e, guard.IncompleteSwitchList):
+                logger.error("收集 Switch 信息失败(diagnostics --list): %s", e)
+                raise
             logger.warning("收集 Switch 信息失败(diagnostics --list): %s", e)
             return []
 
@@ -548,20 +605,39 @@ class SwitchPortMap:
         probe_max: int = 8,
     ) -> "SwitchPortMap":
         diag = find_diagnostics(diagnostics)
-        switches = list_switches(diag)
-        if indices is None:
-            indices = discover_switch_indices(diag, listed=switches, probe_max=probe_max)
-        else:
-            indices = [int(i) for i in indices]
-        # Bridge setpci scan may be parallel; diagnostics mapping is serial.
-        n_workers = _map_workers(workers if workers is not None else 8)
-        bridges = list_pci_bridges(workers=n_workers)
-        pci = PciSnapshot()
-        maps_list: List[Dict] = []
-        for idx in indices:
-            maps_list.append(
-                map_switch(diag, idx, bridges=bridges, workers=1, pci=pci)
+        guard = _switch_list_guard()
+
+        def _build_once():
+            switches = list_switches(diag)
+            if indices is None:
+                use_indices = discover_switch_indices(
+                    diag, listed=switches, probe_max=probe_max,
+                )
+            else:
+                use_indices = [int(i) for i in indices]
+            # Bridge setpci scan may be parallel; diagnostics mapping is serial.
+            n_workers = _map_workers(workers if workers is not None else 8)
+            bridges = list_pci_bridges(workers=n_workers)
+            pci = PciSnapshot()
+            maps_list: List[Dict] = []
+            for idx in use_indices:
+                maps_list.append(
+                    map_switch(diag, idx, bridges=bridges, workers=1, pci=pci)
+                )
+            return switches, maps_list
+
+        switches, maps_list = _build_once()
+        reason = guard.maps_mismatch_reason(switches, maps_list)
+        if reason:
+            logging.getLogger("pcie_lt_test").warning(
+                "Port 映射与 --list 不一致，重读后再建一次: %s", reason,
             )
+            switches, maps_list = _build_once()
+            reason = guard.maps_mismatch_reason(switches, maps_list)
+            if reason:
+                raise RuntimeError(
+                    "Port 映射与 diagnostics --list 不是同一片 Switch: %s" % reason
+                )
         return cls(diag, maps_list, switches)
 
     @classmethod
@@ -642,14 +718,32 @@ class SwitchPortMap:
     def switch_id_for_index(self, switch_index: int) -> Optional[int]:
         """diagnostics --list 的 Index → SwitchID（UART 映射键）。"""
         idx = int(switch_index)
-        for s in self.switches:
+        row = self.switch_row_for_index(idx)
+        ports = []
+        for mapped in self.maps or []:
             try:
-                if int(s.get("index")) != idx:  # type: ignore[arg-type]
-                    continue
+                if int(mapped.get("switch_index")) == idx:
+                    ports = mapped.get("ports") or []
+                    break
             except (TypeError, ValueError):
                 continue
+        if row and ports:
             try:
-                return int(s.get("switch_id"))  # type: ignore[arg-type]
+                guard = _switch_list_guard()
+            except Exception:
+                guard = None
+            mep = (row.get("mep_bdf") or "") if isinstance(row, dict) else ""
+            if guard is not None and mep and guard.map_covers_mep(ports, mep) is False:
+                for other in self.switches or []:
+                    other_mep = (other or {}).get("mep_bdf") or ""
+                    if guard.map_covers_mep(ports, other_mep) is True:
+                        try:
+                            return int(other.get("switch_id"))
+                        except (TypeError, ValueError):
+                            break
+        if row:
+            try:
+                return int(row.get("switch_id"))  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 return idx
         return idx

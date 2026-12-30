@@ -556,6 +556,23 @@ def collect_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_t
     return payload
 
 
+def _port_bdf_live_gap(logger, host, username, password, payload):
+    """Why a reused port map does not cover the DUT's live switch MEPs."""
+    rows = (payload or {}).get("switches") or []
+    if not rows:
+        return ""
+    try:
+        from comm.switch_list_guard import maps_mismatch_reason, switch_list_gap
+        from .switch_inventory import live_switch_meps_on_host
+    except Exception as e:
+        logger.warning("[switch] port↔bdf live check skipped: %s", e)
+        return ""
+    live = live_switch_meps_on_host(logger, host, username, password, timeout=30)
+    gap = switch_list_gap(rows, live) if live else ""
+    mismatch = maps_mismatch_reason(rows, (payload or {}).get("maps") or [])
+    return "; ".join(part for part in (gap, mismatch) if part)
+
+
 def ensure_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_timeout=600, switch_indices=None):
     """Use the workflow snapshot when it exists. Collect and publish only the first copy."""
     from comm.port_bdf_snapshot import (
@@ -570,9 +587,19 @@ def ensure_port_bdf_map(logger, host, username, password, diag_tool_name, cmd_ti
         install_port_bdf(snap, log_dir, logger=logger)
         logger.info("[switch] reuse port↔bdf %s", snap)
         try:
-            return load_port_bdf(snap)
+            payload = load_port_bdf(snap)
         except Exception as e:
             logger.warning("[switch] port↔bdf unreadable (%s); collect again", e)
+            payload = None
+        if payload is not None:
+            reason = _port_bdf_live_gap(logger, host, username, password, payload)
+            if reason:
+                logger.warning(
+                    "[switch] port↔bdf snapshot misses live Switch, collect again: %s",
+                    reason,
+                )
+            else:
+                return payload
     return collect_port_bdf_map(
         logger, host, username, password, diag_tool_name,
         cmd_timeout=cmd_timeout, switch_indices=switch_indices,

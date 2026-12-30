@@ -220,11 +220,15 @@ def main():
             logger.warning("清除残留快照失败，继续现场生成: %s", e)
 
     # 测试前收集并打印 Switch 信息（diagnostics --list）
-    log_switch_info(
-        logger,
-        diagnostics=str(getattr(args, "diagnostics", "") or ""),
-        out_json=Path(args.log_dir) / "switches_list.json",
-    )
+    try:
+        log_switch_info(
+            logger,
+            diagnostics=str(getattr(args, "diagnostics", "") or ""),
+            out_json=Path(args.log_dir) / "switches_list.json",
+        )
+    except Exception as e:
+        logger.error("Switch 清单不完整，停止测试: %s", e)
+        sys.exit(1)
 
     switch_port_map: Optional[SwitchPortMap] = None
     switch_serial: Optional[SwitchSerial] = None
@@ -289,6 +293,30 @@ def main():
                             preset,
                         )
                         switch_port_map = None
+                    elif payload is not None:
+                        try:
+                            from comm.switch_list_guard import (
+                                live_switch_mep_bdfs, maps_mismatch_reason, switch_list_gap,
+                            )
+                            gap = switch_list_gap(
+                                payload.get("switches") or [], live_switch_mep_bdfs(),
+                            )
+                            mismatch = maps_mismatch_reason(
+                                payload.get("switches") or [], payload.get("maps") or [],
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                "port_bdf.json 无法核对现场 Switch，改为现场重建: %s",
+                                e,
+                            )
+                            gap = "check failed"
+                            mismatch = ""
+                        if gap or mismatch:
+                            logger.warning(
+                                "port_bdf.json 与现场 Switch 不一致，改为现场重建: %s %s",
+                                gap, mismatch,
+                            )
+                            switch_port_map = None
                     else:
                         switch_port_map.write_json(map_json)
                         logger.info("Port↔BDF 映射已写入: %s", map_json)
@@ -367,6 +395,26 @@ def main():
                 sys.exit(1)
             logger.warning("构建 Port↔BDF 映射失败(忽略，测试继续): %s", e)
             switch_port_map = None
+    if switch_port_map is not None:
+        try:
+            from comm.switch_list_guard import (
+                live_switch_mep_bdfs, maps_mismatch_reason, switch_list_gap,
+            )
+            gap = switch_list_gap(
+                switch_port_map.switches or [], live_switch_mep_bdfs(),
+            )
+            mismatch = maps_mismatch_reason(
+                switch_port_map.switches or [], switch_port_map.maps or [],
+            )
+        except Exception as e:
+            logger.error("Switch 清单核对失败，停止测试: %s", e)
+            sys.exit(1)
+        if gap or mismatch:
+            logger.error(
+                "Switch 清单与 Port 映射不一致，停止测试: %s %s",
+                gap, mismatch,
+            )
+            sys.exit(1)
 
     port_type_map = {'DSP': PortType.DSP, 'USP': PortType.USP, 'EP': PortType.EP}
 

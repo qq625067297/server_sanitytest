@@ -163,7 +163,8 @@ class CrosslinkFunTest(unittest.TestCase):
                 return 0, "0) sw0\n"
             return 0, _PORT_ALL
 
-        with mock.patch("comm.crosslink_fun._diag_capture", side_effect=fake_capture):
+        with mock.patch("comm.crosslink_fun._diag_capture", side_effect=fake_capture), \
+                mock.patch("comm.crosslink_fun._live_switch_meps", return_value=[]):
             confirm_fabric_applied(
                 None, "diagnostics", host="192.168.10.220",
                 username="root", password="1", spec="auto",
@@ -180,6 +181,7 @@ class CrosslinkFunTest(unittest.TestCase):
             return 0, "0      0       DSP      4096    256    512     Gen1 / Gen5    x16 / x16    Common without ssc    17      UP\n"
 
         with mock.patch("comm.crosslink_fun._diag_capture", side_effect=fake_capture), \
+                mock.patch("comm.crosslink_fun._live_switch_meps", return_value=[]), \
                 mock.patch("time.sleep"):
             with self.assertRaises(RuntimeError) as ctx:
                 confirm_fabric_applied(

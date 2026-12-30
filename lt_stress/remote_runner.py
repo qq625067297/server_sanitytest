@@ -381,6 +381,7 @@ def _shared_upload_members():
         "comm/run_snapshots.py",  # clear leftover /home snapshots on standalone
         "comm/proc_timeout.py",  # local/companion suite hard timeout
         "comm/switch_inventory_snapshot.py",  # reuse switch_inventory.json on DUT
+        "comm/switch_list_guard.py",  # reject short or renumbered diagnostics --list
         "comm/resolve_uart_map.py",  # SID→SN→MEP→FW pick + expand slots
         "comm/ensure_deps.py",  # DUT 缺 pyserial 时按外网探测安装
         "comm/switch_endpoints.py",

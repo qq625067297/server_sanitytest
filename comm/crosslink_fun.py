@@ -484,6 +484,114 @@ def _local_diag_capture(diag_bin: str, args: Sequence[str], timeout: int) -> Tup
     return int(proc.returncode or 0), "%s\n%s" % (proc.stdout or "", proc.stderr or "")
 
 
+def _import_switch_list_guard():
+    import importlib
+    import sys
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    last_error = None
+    for name in ("comm.switch_list_guard", "switch_list_guard"):
+        try:
+            return importlib.import_module(name)
+        except ImportError as exc:
+            last_error = exc
+    for folder in (here, os.path.join(os.path.dirname(here), "comm"), os.path.dirname(here), "/home"):
+        if folder and os.path.isdir(folder) and folder not in sys.path:
+            sys.path.insert(0, folder)
+        for name in ("comm.switch_list_guard", "switch_list_guard"):
+            try:
+                return importlib.import_module(name)
+            except ImportError as exc:
+                last_error = exc
+    raise last_error or ImportError("switch_list_guard")
+
+
+def _live_switch_meps(*, local=False, logger=None, host=None, username=None, password=None, timeout=30):
+    try:
+        guard = _import_switch_list_guard()
+    except Exception:
+        return []
+    if local:
+        try:
+            return list(guard.live_switch_mep_bdfs() or [])
+        except Exception:
+            return []
+    if not host:
+        return []
+    try:
+        from stress.reboottest.utils import remote_capture_output
+        rc, out, err = remote_capture_output(
+            logger, host, username, password,
+            "python3 /home/switch_list_guard.py --live-meps",
+            timeout=max(15, int(timeout or 30)),
+        )
+    except Exception:
+        return []
+    if int(rc or 0) != 0:
+        return []
+    return guard.parse_live_mep_text((out or "") + "\n" + (err or ""))
+
+
+def _list_rows(text: str):
+    try:
+        from comm.resolve_uart_map import parse_diagnostics_list_rows
+        return parse_diagnostics_list_rows(text)
+    except Exception:
+        return [{"index": idx} for idx in _switch_indices_from_list(text)]
+
+
+def _covered_switch_indices(
+    logger, diag_bin, *, local=False, host=None, username=None, password=None, timeout=120,
+):
+    """``--list`` indices, or 0..7 when the list misses a live switch MEP."""
+    def capture(args):
+        if local:
+            return _local_diag_capture(diag_bin, args, timeout)
+        return _diag_capture(logger, host, username, password, diag_bin, args, timeout)
+
+    live = _live_switch_meps(
+        local=local, logger=logger, host=host, username=username,
+        password=password, timeout=min(30, int(timeout or 30)),
+    )
+    guard = None
+    try:
+        guard = _import_switch_list_guard()
+    except Exception:
+        guard = None
+    last_indices: List[int] = []
+    last_gap = ""
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        rc, text = capture(["--list"])
+        last_indices = _switch_indices_from_list(text)
+        rows = _list_rows(text)
+        last_gap = ""
+        if guard is not None and live:
+            last_gap = guard.switch_list_gap(rows, live)
+        if last_indices and not last_gap:
+            return last_indices, live, rc
+        if logger and last_gap:
+            logger.warning(
+                "[crosslink] diagnostics --list attempt %s/%s incomplete: %s",
+                attempt, attempts, last_gap,
+            )
+        if attempt < attempts:
+            time_mod = __import__("time")
+            time_mod.sleep(2)
+    if live and last_gap:
+        if logger:
+            logger.warning(
+                "[crosslink] diagnostics --list misses live switch MEP, probe port all: %s",
+                last_gap,
+            )
+        return list(range(8)), live, 0
+    if not last_indices:
+        if logger:
+            logger.warning("[crosslink] diagnostics --list 没有 Switch 行，改为探测 port all")
+        return list(range(8)), live, 0
+    return last_indices, live, 0
+
+
 def _switch_indices_from_list(text: str) -> List[int]:
     found: List[int] = []
     for line in strip_ansi(text).splitlines():
@@ -507,12 +615,10 @@ def fabric_is_set(
             return _local_diag_capture(diag, args, timeout)
         return _diag_capture(logger, host, username, password, diag, args, timeout)
 
-    rc, text = capture(["--list"])
-    indices = _switch_indices_from_list(text)
-    if not indices:
-        if logger:
-            logger.warning("[fabric] diagnostics --list 没有 Switch 行，改为探测 port all")
-        indices = list(range(8))
+    indices, _live, rc = _covered_switch_indices(
+        logger, diag, local=local, host=host, username=username,
+        password=password, timeout=timeout,
+    )
     saw_switch = False
     for idx in indices:
         prc, ptext = capture(["-i", str(idx), "port", "all"])
@@ -590,13 +696,17 @@ def _lane_margin_switch_count(
     logger, diag_bin, *, local=False, host=None, username=None, password=None, timeout=120,
 ) -> int:
     diag = str(diag_bin or "").strip() or "diagnostics"
-    if local:
-        _rc, text = _local_diag_capture(diag, ["--list"], timeout)
-    else:
-        _rc, text = _diag_capture(
-            logger, host, username, password, diag, ["--list"], timeout,
-        )
-    return len(_switch_indices_from_list(text))
+    indices, live, _rc = _covered_switch_indices(
+        logger, diag, local=local, host=host, username=username,
+        password=password, timeout=timeout,
+    )
+    # range(8) means --list was empty or stayed short. Count live MEPs then,
+    # so one listed row is not treated as a single-switch machine.
+    if indices == list(range(8)):
+        return len(live)
+    if live:
+        return max(len(indices), len(live))
+    return len(indices)
 
 
 _CS_GET_SWITCH_LINE_RE = re.compile(
@@ -855,14 +965,10 @@ def _cs_get(logger, host, username, password, diag_bin, timeout) -> Tuple[List[D
 
 def _fabric_switch_indices(logger, host, username, password, diag_bin, timeout):
     """Switch indices for fabric ``port all``. Same walk as ``fabric_is_set``."""
-    rc, text = _diag_capture(
-        logger, host, username, password, diag_bin, ["--list"], timeout,
+    indices, _live, rc = _covered_switch_indices(
+        logger, diag_bin, local=False, host=host, username=username,
+        password=password, timeout=timeout,
     )
-    indices = _switch_indices_from_list(text)
-    if not indices:
-        if logger:
-            logger.warning("[crosslink] diagnostics --list 没有 Switch 行，改为探测 port all")
-        indices = list(range(8))
     if rc != 0 and logger and not indices:
         logger.warning("[crosslink] diagnostics --list rc=%s", rc)
     return indices

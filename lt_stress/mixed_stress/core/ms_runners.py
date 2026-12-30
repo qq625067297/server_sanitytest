@@ -357,21 +357,12 @@ def _extract_diagnostics_tool(zip_path: Path, extract_base_dir: Path, logger: lo
     return root_dir, diagnostics
 
 
-def _list_switches(diagnostics: Path) -> List[Dict[str, str]]:
-    cp = _run(
-        [str(diagnostics), "--list"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(diagnostics.parent),
-        timeout=120,
-    )
-    text = (cp.stdout or "") + "\n" + (cp.stderr or "")
+def _parse_mixed_switch_list(text: str) -> List[Dict[str, str]]:
     rows: List[Dict[str, str]] = []
     pat = re.compile(
         r"^(\d+)\)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(\S+)"
     )
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         m = pat.match(line.strip())
         if not m:
             continue
@@ -388,6 +379,27 @@ def _list_switches(diagnostics: Path) -> List[Dict[str, str]]:
             }
         )
     return rows
+
+
+def _list_switches(diagnostics: Path) -> List[Dict[str, str]]:
+    def _run_list():
+        cp = _run(
+            [str(diagnostics), "--list"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(diagnostics.parent),
+            timeout=120,
+        )
+        return (cp.stdout or "") + "\n" + (cp.stderr or "")
+
+    try:
+        from comm.switch_list_guard import collect_complete_switch_list
+    except ImportError:
+        collect_complete_switch_list = None
+    if collect_complete_switch_list is not None:
+        return collect_complete_switch_list(_run_list, _parse_mixed_switch_list)
+    return _parse_mixed_switch_list(_run_list())
 
 
 def _collect_and_log_switch_info(cfg: RuntimeConfig, log_dir: Path, logger: logging.Logger) -> List[Dict[str, str]]:

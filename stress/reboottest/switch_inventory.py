@@ -12,6 +12,10 @@ import time
 from .remote_checks import get_log_dir_path, resolve_diag_bin
 from .utils import remote_capture_output
 
+_comm_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _comm_dir not in __import__("sys").path:
+    __import__("sys").path.insert(0, _comm_dir)
+
 
 def parse_diagnostics_list(text):
     """Parse `./diagnostics --list` table into dict rows (SN / FwVersion / ...)."""
@@ -77,6 +81,40 @@ def _persist_inventory(logger, host, diag_tool_name, rows):
     return saved
 
 
+def live_switch_meps_on_host(logger, host, username, password, timeout=30):
+    """Live switch MEP BDFs on the DUT. Empty when the scan cannot run."""
+    try:
+        from comm.switch_list_guard import parse_live_mep_text
+    except Exception as e:
+        if logger:
+            logger.warning("[switch] live MEP scan helper missing: %s", e)
+        return []
+    cmd = "python3 /home/switch_list_guard.py --live-meps"
+    try:
+        rc, out, err = remote_capture_output(
+            logger, host, username, password, cmd, timeout=max(15, int(timeout or 30)),
+        )
+    except Exception as e:
+        if logger:
+            logger.warning("[switch] live MEP scan failed: %s", e)
+        return []
+    if int(rc or 0) != 0:
+        if logger:
+            logger.warning(
+                "[switch] live MEP scan rc=%s; keep diagnostics --list as parsed",
+                rc,
+            )
+        return []
+    return parse_live_mep_text((out or "") + "\n" + (err or ""))
+
+
+def _inventory_gap(rows, live_meps):
+    if not live_meps:
+        return ""
+    from comm.switch_list_guard import switch_list_gap
+    return switch_list_gap(rows, live_meps)
+
+
 def collect_switch_inventory(
     logger, host, username, password, diag_tool_name, cmd_timeout=120,
     retries=3, retry_delay=10, require_rows=False, prefer_snapshot=True,
@@ -120,13 +158,23 @@ def collect_switch_inventory(
                 payload = load_inventory(snap)
                 rows = rows_from_inventory(payload)
                 if rows:
-                    install_inventory(snap, log_dir, logger=logger)
-                    logger.info(
-                        "[switch] reuse inventory snapshot %s (switches=%s)",
-                        snap, len(rows),
+                    live = live_switch_meps_on_host(
+                        logger, host, username, password, timeout=min(30, int(cmd_timeout or 30)),
                     )
-                    log_switch_inventory(logger, rows)
-                    return rows
+                    gap = _inventory_gap(rows, live)
+                    if gap:
+                        logger.warning(
+                            "[switch] inventory snapshot misses live MEP, --list live: %s (%s)",
+                            snap, gap,
+                        )
+                    else:
+                        install_inventory(snap, log_dir, logger=logger)
+                        logger.info(
+                            "[switch] reuse inventory snapshot %s (switches=%s)",
+                            snap, len(rows),
+                        )
+                        log_switch_inventory(logger, rows)
+                        return rows
         except Exception as e:
             logger.warning("[switch] inventory snapshot reuse failed (%s); --list live", e)
 
@@ -145,21 +193,26 @@ def collect_switch_inventory(
         rc, out, err = remote_capture_output(logger, host, username, password, cmd, timeout=cmd_timeout)
         text = (out or "") + (("\n" + err) if err else "")
         rows = parse_diagnostics_list(text)
+        live = live_switch_meps_on_host(
+            logger, host, username, password, timeout=min(30, int(cmd_timeout or 30)),
+        )
+        gap = _inventory_gap(rows, live)
         if require_rows:
             # flashfw: need actual switch rows (rc alone is not enough when not-in-link)
-            if rows:
+            if rows and not gap:
                 break
             logger.warning(
                 f"[switch] diagnostics --list attempt {attempt}/{attempts} "
-                f"rc={rc}, rows=0, err={(err or text or '').strip().splitlines()[:1]}"
+                f"rc={rc}, rows={len(rows)}, gap={gap or '-'}, "
+                f"err={(err or text or '').strip().splitlines()[:1]}"
             )
         else:
-            # reboot: original logic — success on rc==0
-            if rc == 0:
+            # reboot: original logic — success on rc==0, unless live MEPs are missing
+            if rc == 0 and not gap:
                 break
             logger.warning(
                 f"[switch] diagnostics --list failed attempt {attempt}/{attempts} "
-                f"rc={rc}, err={err}"
+                f"rc={rc}, gap={gap or '-'}, err={err}"
             )
         if attempt < attempts and delay > 0:
             logger.info(f"[switch] wait {delay:.0f}s then retry diagnostics --list "
@@ -167,14 +220,24 @@ def collect_switch_inventory(
             time.sleep(delay)
 
     rows = parse_diagnostics_list(text)
+    live = live_switch_meps_on_host(
+        logger, host, username, password, timeout=min(30, int(cmd_timeout or 30)),
+    )
+    gap = _inventory_gap(rows, live)
     if require_rows:
-        if not rows:
+        if not rows or gap:
             raise RuntimeError(
-                "diagnostics --list failed after %s attempts (need switch inventory). last=%s"
-                % (attempts, (text.strip()[:200] or "<empty>"))
+                "diagnostics --list failed after %s attempts (need switch inventory). gap=%s last=%s"
+                % (attempts, gap or "-", (text.strip()[:200] or "<empty>"))
             )
     elif rc != 0:
         logger.warning(f"[switch] diagnostics --list failed after {attempts} attempts, skip inventory")
+        return None
+    elif gap:
+        logger.warning(
+            "[switch] diagnostics --list does not cover live MEP after %s attempts, skip inventory: %s",
+            attempts, gap,
+        )
         return None
     log_switch_inventory(logger, rows)
     _persist_inventory(logger, host, diag_tool_name, rows)

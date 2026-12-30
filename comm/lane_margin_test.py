@@ -472,6 +472,27 @@ def _probe_switches_by_port_all(diag: str, probe_max: int = 8) -> List[Dict[str,
     return found
 
 
+def _import_switch_list_guard():
+    import importlib
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    last_error = None
+    for name in ("comm.switch_list_guard", "switch_list_guard"):
+        try:
+            return importlib.import_module(name)
+        except ImportError as exc:
+            last_error = exc
+    for folder in (here, os.path.join(here, "comm"), os.path.dirname(here), "/home"):
+        if folder and os.path.isdir(folder) and folder not in sys.path:
+            sys.path.insert(0, folder)
+        for name in ("comm.switch_list_guard", "switch_list_guard"):
+            try:
+                return importlib.import_module(name)
+            except ImportError as exc:
+                last_error = exc
+    raise last_error or ImportError("switch_list_guard")
+
+
 def list_switches(
     diag: str,
     logger: Optional[logging.Logger] = None,
@@ -481,7 +502,28 @@ def list_switches(
     """列 Switch；``--list`` 瞬时失败（被其它 diagnostics 占用 / not-in-link）时重试并探测。"""
     last_text = ""
     rows: List[Dict[str, str]] = []
+    guard = None
+    try:
+        guard = _import_switch_list_guard()
+    except ImportError:
+        guard = None
+    if guard is not None:
+        def _run_list():
+            rc, out, err = run_local([diag, "--list"], timeout=60, cwd=os.path.dirname(diag))
+            return ((out or "") + "\n" + (err or "")).strip()
+
+        rows = guard.collect_complete_switch_list(
+            _run_list,
+            parse_diagnostics_list,
+            retries=retries,
+            retry_delay=retry_delay,
+            log=(lambda msg: logger.warning("%s", msg)) if logger else None,
+        )
+        if rows:
+            return rows
     for attempt in range(1, max(1, int(retries)) + 1):
+        if guard is not None:
+            break
         rc, out, err = run_local([diag, "--list"], timeout=60, cwd=os.path.dirname(diag))
         last_text = ((out or "") + "\n" + (err or "")).strip()
         rows = parse_diagnostics_list(last_text)
@@ -1804,7 +1846,7 @@ def run_remote(args: argparse.Namespace, logger: logging.Logger) -> int:
     )
     for name in (
         "serial_check.py", "resolve_uart_map.py", "ensure_deps.py", "serial_open.py", "uart_map_snapshot.py",
-        "port_bdf_snapshot.py",
+        "port_bdf_snapshot.py", "switch_list_guard.py",
         "lane_margin_test.py",
         "lane_margin_parse.py", "lane_margin_report.py", "lane_margin_ports.py",
         "crosslink_fun.py",

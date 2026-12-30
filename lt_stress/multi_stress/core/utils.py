@@ -302,24 +302,38 @@ def list_switches(
     logger: Optional[logging.Logger] = None,
 ) -> List[Dict[str, str]]:
     """Parse `diagnostics --list` rows (Index/Name SwitchID SN FwVersion NvmeName PCIAddr Type)."""
-    cp = run(
-        [str(diagnostics), "--list"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(diagnostics.parent),
-        timeout=120,
-    )
-    text = (cp.stdout or "") + "\n" + (cp.stderr or "")
-    if cp.returncode != 0 and logger:
-        logger.warning("diagnostics --list rc=%s", cp.returncode)
+    def _run_list():
+        cp = run(
+            [str(diagnostics), "--list"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(diagnostics.parent),
+            timeout=120,
+        )
+        if cp.returncode != 0 and logger:
+            logger.warning("diagnostics --list rc=%s", cp.returncode)
+        return (cp.stdout or "") + "\n" + (cp.stderr or "")
 
+    try:
+        from comm.switch_list_guard import collect_complete_switch_list
+    except ImportError:
+        collect_complete_switch_list = None
+    if collect_complete_switch_list is not None:
+        return collect_complete_switch_list(
+            _run_list,
+            _parse_multi_switch_list,
+            log=(lambda msg: logger.warning("%s", msg)) if logger else None,
+        )
+    return _parse_multi_switch_list(_run_list())
+
+
+def _parse_multi_switch_list(text: str) -> List[Dict[str, str]]:
     switches: List[Dict[str, str]] = []
-    # Prefer PCIAddr-anchored pattern (matches lt_loop_test)
     pat = re.compile(
         r"^(\d+)\)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(0000:[0-9a-fA-F:.]+)\s+(\S+)"
     )
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         m = pat.match(line.strip())
         if not m:
             continue
@@ -332,6 +346,7 @@ def list_switches(
                 "fw": m.group(5),
                 "nvme": m.group(6),
                 "pci": m.group(7).lower(),
+                "mep_bdf": m.group(7).lower(),
                 "type": m.group(8),
                 "raw": line.strip(),
             }

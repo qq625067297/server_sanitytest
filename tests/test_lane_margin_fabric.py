@@ -43,6 +43,11 @@ _CS_GET_PORT25_ONLY = """
 
 
 class LaneMarginFabricTest(unittest.TestCase):
+    def setUp(self):
+        self._live = mock.patch("comm.crosslink_fun._live_switch_meps", return_value=[])
+        self._live.start()
+        self.addCleanup(self._live.stop)
+
     def test_parser_accepts_crosslink(self):
         args = build_parser().parse_args(["--local", "--crosslink", "auto"])
         self.assertEqual(args.crosslink, "auto")

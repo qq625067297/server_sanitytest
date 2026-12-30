@@ -93,15 +93,15 @@ def find_diagnostics(explicit=""):
     raise FileNotFoundError("diagnostics not found; pass --diagnostics /path/to/diagnostics")
 
 
-def list_switches(diag):
-    """Parse diagnostics --list (same column layout as reboottest inventory)."""
-    out = _run([str(diag), "--list"], cwd=diag.parent)
+def _parse_switch_list_text(out):
     rows = []
-    for raw in out.splitlines():
+    for raw in (out or "").splitlines():
         line = raw.strip()
         if not line:
             continue
         if line.startswith("Index/") or ("FwVersion" in line and "SwitchID" in line):
+            continue
+        if line.startswith("[ERROR]") or line.startswith("[WARN]"):
             continue
         parts = line.split()
         if len(parts) < 8 or not parts[0].endswith(")"):
@@ -120,6 +120,38 @@ def list_switches(diag):
             "type": parts[7],
         })
     return rows
+
+
+def _switch_list_guard():
+    """Repo ``comm`` package, or the flat copy uploaded beside this script."""
+    import importlib
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    last_error = None
+    for name in ("comm.switch_list_guard", "switch_list_guard"):
+        try:
+            return importlib.import_module(name)
+        except ImportError as exc:
+            last_error = exc
+    for folder in (here, os.path.join(os.path.dirname(here), "comm"), os.path.dirname(here), "/home"):
+        if folder and os.path.isdir(folder) and folder not in sys.path:
+            sys.path.insert(0, folder)
+        for name in ("comm.switch_list_guard", "switch_list_guard"):
+            try:
+                return importlib.import_module(name)
+            except ImportError as exc:
+                last_error = exc
+    raise last_error or ImportError("switch_list_guard")
+
+
+def list_switches(diag):
+    """Parse diagnostics --list. Retry while live switch MEPs are missing."""
+    guard = _switch_list_guard()
+
+    def _run_list():
+        return _run([str(diag), "--list"], cwd=diag.parent)
+
+    return guard.collect_complete_switch_list(_run_list, _parse_switch_list_text)
 
 
 def discover_switch_indices(diag, listed=None, probe_max=8):
@@ -436,24 +468,37 @@ def map_switch(diag, index, bridges=None, workers=1, pci=None):
 
 def build_port_bdf_map(diagnostics="", indices=None, workers=1, probe_max=8):
     diag = find_diagnostics(diagnostics)
-    switches = list_switches(diag)
-    if indices is None:
-        indices = discover_switch_indices(diag, listed=switches, probe_max=probe_max)
-    else:
-        indices = [int(i) for i in indices]
-    # setpci bridge scan can stay parallel; diagnostics mapping is serial.
-    bridges = list_pci_bridges(workers=max(1, int(workers or 1)))
-    pci = PciSnapshot()
-    maps = []
-    errors = []
-    for idx in indices:
-        try:
-            maps.append(map_switch(diag, int(idx), bridges=bridges, workers=1, pci=pci))
-        except Exception as e:
-            errors.append({"switch_index": int(idx), "error": str(e)})
-            print("ERROR mapping switch %s: %s" % (idx, e), file=sys.stderr)
-    if not maps and errors:
-        raise RuntimeError("port↔bdf map failed for all switches: %s" % errors)
+    guard = _switch_list_guard()
+
+    def _build_once():
+        switches = list_switches(diag)
+        if indices is None:
+            use_indices = discover_switch_indices(diag, listed=switches, probe_max=probe_max)
+        else:
+            use_indices = [int(i) for i in indices]
+        # setpci bridge scan can stay parallel; diagnostics mapping is serial.
+        bridges = list_pci_bridges(workers=max(1, int(workers or 1)))
+        pci = PciSnapshot()
+        maps = []
+        errors = []
+        for idx in use_indices:
+            try:
+                maps.append(map_switch(diag, int(idx), bridges=bridges, workers=1, pci=pci))
+            except Exception as e:
+                errors.append({"switch_index": int(idx), "error": str(e)})
+                print("ERROR mapping switch %s: %s" % (idx, e), file=sys.stderr)
+        if not maps and errors:
+            raise RuntimeError("port↔bdf map failed for all switches: %s" % errors)
+        return switches, use_indices, maps, errors
+
+    switches, indices, maps, errors = _build_once()
+    reason = guard.maps_mismatch_reason(switches, maps)
+    if reason:
+        print("Port map does not match --list, rebuild once: %s" % reason, file=sys.stderr)
+        switches, indices, maps, errors = _build_once()
+        reason = guard.maps_mismatch_reason(switches, maps)
+        if reason:
+            raise RuntimeError("port map does not match diagnostics --list: %s" % reason)
     return {
         "diagnostics": str(diag),
         "switches": switches,

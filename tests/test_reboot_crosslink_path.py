@@ -109,6 +109,8 @@ class RebootCrosslinkPathTest(unittest.TestCase):
         ), mock.patch(
             "comm.crosslink_fun._diag_capture", side_effect=fake_capture,
         ), mock.patch(
+            "comm.crosslink_fun._live_switch_meps", return_value=[],
+        ), mock.patch(
             "stress.reboottest.remote_checks.is_dut_diag_bin", return_value=False,
         ), mock.patch(
             "stress.reboottest.runner.run_switchinfo_check", return_value=(0, True, [], True),
@@ -155,6 +157,8 @@ class RebootCrosslinkPathTest(unittest.TestCase):
         ), mock.patch(
             "comm.crosslink_fun._diag_capture", side_effect=fake_capture,
         ), mock.patch(
+            "comm.crosslink_fun._live_switch_meps", return_value=[],
+        ), mock.patch(
             "stress.reboottest.remote_checks.is_dut_diag_bin", return_value=False,
         ), mock.patch(
             "stress.reboottest.runner.run_switchinfo_check", return_value=(0, True, [], True),
@@ -192,6 +196,8 @@ class RebootCrosslinkPathTest(unittest.TestCase):
             "stress.reboottest.cli.resolve_crosslink_arg", side_effect=fake_resolve,
         ), mock.patch(
             "comm.crosslink_fun._diag_capture", side_effect=fake_capture,
+        ), mock.patch(
+            "comm.crosslink_fun._live_switch_meps", return_value=[],
         ), mock.patch(
             "stress.reboottest.remote_checks.is_dut_diag_bin", return_value=False,
         ), mock.patch(

@@ -507,7 +507,8 @@ def collect_diag_inventory(diag, timeout=60):
     diag = os.path.abspath(str(diag))
     if not os.path.isfile(diag):
         return []
-    try:
+
+    def _run_list():
         p = subprocess.run(
             [diag, "--list"],
             cwd=os.path.dirname(diag) or None,
@@ -516,10 +517,48 @@ def collect_diag_inventory(diag, timeout=60):
             timeout=float(timeout),
             check=False,
         )
+        return (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+
+    try:
+        import importlib
+        here = os.path.dirname(os.path.abspath(__file__))
+        guard = None
+        last_error = None
+        for name in ("comm.switch_list_guard", "switch_list_guard"):
+            try:
+                guard = importlib.import_module(name)
+                break
+            except ImportError as exc:
+                last_error = exc
+        if guard is None:
+            for folder in (here, os.path.join(os.path.dirname(here), "comm"), os.path.dirname(here), "/home"):
+                if folder and os.path.isdir(folder) and folder not in sys.path:
+                    sys.path.insert(0, folder)
+                for name in ("comm.switch_list_guard", "switch_list_guard"):
+                    try:
+                        guard = importlib.import_module(name)
+                        break
+                    except ImportError as exc:
+                        last_error = exc
+                if guard is not None:
+                    break
+        if guard is None:
+            raise last_error or ImportError("switch_list_guard")
+        IncompleteSwitchList = guard.IncompleteSwitchList
+        collect_complete_switch_list = guard.collect_complete_switch_list
+    except Exception:
+        IncompleteSwitchList = None
+        collect_complete_switch_list = None
+    if collect_complete_switch_list is not None:
+        try:
+            return collect_complete_switch_list(_run_list, parse_diagnostics_list_rows)
+        except Exception as exc:
+            if IncompleteSwitchList is not None and isinstance(exc, IncompleteSwitchList):
+                raise
+    try:
+        return parse_diagnostics_list_rows(_run_list())
     except Exception:
         return []
-    text = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
-    return parse_diagnostics_list_rows(text)
 
 
 def active_uart_boards(payload, inventory_rows=None):

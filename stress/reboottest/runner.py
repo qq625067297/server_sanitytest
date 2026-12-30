@@ -843,6 +843,7 @@ def prepare_host_support_files(logger, host, username, password, diag_tool_name,
         ("comm/serial_open.py", "/home/serial_open.py"),
         *switch_scripts,
         ("comm/map_port_bdf.py", "/home/map_port_bdf.py"),
+        ("comm/switch_list_guard.py", "/home/switch_list_guard.py"),
     ]
 
     def _upload_pairs(pairs):
