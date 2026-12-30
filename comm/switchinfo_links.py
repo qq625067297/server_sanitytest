@@ -31,6 +31,7 @@ __all__ = [
     "unusable_snapshot_reasons",
     "snapshot_file_health_reasons",
     "live_config_unusable",
+    "live_config_unread",
     "liveness_probe_bdfs",
     "_pick_link_report_end",
     "_audit_link_pair",
@@ -540,13 +541,34 @@ def _type_unknown(rec) -> bool:
     return typ is None or str(typ).strip() == ""
 
 
+def _id_blank(value) -> bool:
+    return not str(value or "").strip()
+
+
+def live_config_unread(cfg_vendor_id, cfg_device_id, header_type) -> bool:
+    """True when the live config read did not return vendor, device, or header.
+
+    A timeout or short read leaves these fields empty. That is a failed read,
+    not a config header of ffff.
+    """
+    return (
+        _id_blank(cfg_vendor_id)
+        or _id_blank(cfg_device_id)
+        or _id_blank(header_type)
+    )
+
+
 def live_config_unusable(cfg_vendor_id, cfg_device_id, header_type) -> bool:
-    """True when a live config read shows a dead or unreadable header."""
+    """True when a live config read shows a dead or unreadable header.
+
+    Empty fields are unread, and are reported separately from ffff / header 7f.
+    Callers that must fail closed should treat unread as a failure too.
+    """
+    if live_config_unread(cfg_vendor_id, cfg_device_id, header_type):
+        return True
     if _id_unusable(cfg_vendor_id) or _id_unusable(cfg_device_id):
         return True
     text = str(header_type or "").strip().lower().replace("0x", "")
-    if not text:
-        return True
     try:
         header = int(text, 16)
     except ValueError:
@@ -557,13 +579,22 @@ def live_config_unusable(cfg_vendor_id, cfg_device_id, header_type) -> bool:
 _LIVE_CONFIG_KEYS = ("cfg_vendor_id", "cfg_device_id", "header_type")
 
 
+def _record_config_unread(rec) -> bool:
+    """Missing keys or empty live fields mean the config read did not finish."""
+    if any(key not in rec for key in _LIVE_CONFIG_KEYS):
+        return True
+    return live_config_unread(
+        rec.get("cfg_vendor_id"), rec.get("cfg_device_id"), rec.get("header_type"),
+    )
+
+
 def _record_config_unusable(rec) -> bool:
     """Health uses live config fields only. Missing keys are unusable.
 
     Cached sysfs vendor/device IDs are not a fallback: a dead endpoint can
     still show the old IDs after enumeration.
     """
-    if any(key not in rec for key in _LIVE_CONFIG_KEYS):
+    if _record_config_unread(rec):
         return True
     return live_config_unusable(
         rec.get("cfg_vendor_id"), rec.get("cfg_device_id"), rec.get("header_type"),
@@ -638,6 +669,17 @@ def unusable_snapshot_reasons(records) -> list:
         if not bdf:
             continue
         typ = str(rec.get("type") or "?")
+        if _record_config_unread(rec):
+            reasons.append(
+                "%s:%s 在设备树上，但配置空间未读到 (cfg_vendor=%s cfg_device=%s header=%s)"
+                % (
+                    typ, bdf,
+                    rec.get("cfg_vendor_id") or "-",
+                    rec.get("cfg_device_id") or "-",
+                    rec.get("header_type") or "-",
+                )
+            )
+            continue
         if _record_config_unusable(rec):
             reasons.append(
                 "%s:%s 在设备树上，但配置空间不可用 (cfg_vendor=%s cfg_device=%s header=%s)"

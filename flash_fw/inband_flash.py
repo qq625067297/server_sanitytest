@@ -872,11 +872,9 @@ def flashfw_inband_main(
             _round(new_fw, new_ver_s, "final-new", by_index=new_by_index)
     except Exception as e:
         logger.error("[inband] failed: %s", e)
-        try:
-            logger.warning("[inband] attempt recover to new=%s", new_ver_s)
-            _round(new_fw, new_ver_s, "recover-new", by_index=new_by_index)
-        except Exception as e2:
-            logger.error("[inband] recover to new failed: %s", e2)
+        # A recover flash rewrites version and UART state, so the failed
+        # round can no longer be inspected. Leave the DUT as the failure left it.
+        logger.error("[inband] keep DUT state after failure; skip recover flash")
         return False
     logger.info("[inband] done; DUT left on %s", new_ver_s)
     return True

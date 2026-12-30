@@ -10,6 +10,7 @@ from unittest import mock
 
 from flash_fw.inband_flash import (
     find_fw_image_bin,
+    flashfw_inband_main,
     parse_fw_version,
     parse_release_stamp,
     pick_latest_svn_rel,
@@ -229,6 +230,64 @@ class InbandFwImageTest(unittest.TestCase):
             self.assertTrue(na.endswith(".bin"))
             self.assertNotEqual(na, nb)  # same basename, different content
             self.assertEqual(remote_fw_upload_name(a), na)  # stable
+
+
+class InbandFailureKeepsSceneTest(unittest.TestCase):
+    def test_failed_round_does_not_flash_recover_new(self):
+        rounds = []
+
+        def fail_round(*args, **kwargs):
+            rounds.append(kwargs.get("expect_ver"))
+            raise RuntimeError("version check failed index=0 expect~=01.00.53.71")
+
+        log = logging.getLogger("inband-keep-scene")
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("flash_fw.flashfw_main.load_config"), \
+                mock.patch("flash_fw.flashfw_main._fw_local_run_dir", return_value=("id", tmp)), \
+                mock.patch(
+                    "comm.config_loader.resolve_diagnostics_zip",
+                    return_value=("diagnostics", os.path.join(tmp, "diag.zip")),
+                ), \
+                mock.patch(
+                    "stress.reboottest.runner.prepare_host_support_files",
+                    return_value="diagnostics",
+                ), \
+                mock.patch(
+                    "stress.reboottest.remote_checks.resolve_diag_bin",
+                    return_value="/home/diagnostics/diagnostics",
+                ), \
+                mock.patch(
+                    "flash_fw.inband_flash.resolve_new_archive",
+                    return_value=os.path.join(tmp, "new.tar.gz"),
+                ), \
+                mock.patch(
+                    "flash_fw.inband_flash.prepare_inband_package",
+                    return_value=(
+                        os.path.join(tmp, "fw_image.bin"),
+                        "01.00.53.71",
+                        (1, 0, 53, 71),
+                    ),
+                ), \
+                mock.patch(
+                    "flash_fw.inband_flash._resolve_per_switch_bins",
+                    return_value=(
+                        os.path.join(tmp, "fw_image.bin"),
+                        "01.00.53.71",
+                        (1, 0, 53, 71),
+                        {},
+                    ),
+                ), \
+                mock.patch("flash_fw.inband_flash._switch_indices", return_value=[0]), \
+                mock.patch(
+                    "flash_fw.inband_flash.flash_inband_round",
+                    side_effect=fail_round,
+                ):
+            ok = flashfw_inband_main(
+                log, "192.168.10.220", "root", "x",
+                mode="once", fw_tar=os.path.join(tmp, "new.tar.gz"),
+            )
+        self.assertFalse(ok)
+        self.assertEqual(rounds, ["01.00.53.71"])
 
 
 class SelectFwImagesTest(unittest.TestCase):

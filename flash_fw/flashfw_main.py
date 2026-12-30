@@ -1045,6 +1045,14 @@ def _build_auto_uart_pairs(
                 by_id.setdefault(str(i), port)
                 payload.setdefault("by_switch_id", {})[str(i)] = port
 
+    # 带内清单缺失时，用串口实测 SID 判断能不能唯一命名。两片都报同一个 SID 时不能都叫 sw-0。
+    if not rows:
+        sid_counts = Counter(
+            str(int(p.get("switch_id")))
+            for p in ok_probes
+            if p.get("switch_id") is not None
+        )
+
     # 只统计串口 devinfo 真正应答的口。快照或映射残留不能把带外数量抬高。
     live_ports = _live_serial_ports(map_detail)
     uart_ok_count = len(live_ports)
@@ -1157,11 +1165,14 @@ def _build_auto_uart_pairs(
                 if c not in used_ports:
                     port = c
                     break
+        img_sid = sid
+        probe_sid = None
         if port is None:
             for p in sorted(ok_probes, key=lambda x: (int(x["switch_id"]), str(x["port"]))):
                 if p["port"] not in used_ports:
                     port = p["port"]
-                    sid = p.get("switch_id")
+                    probe_sid = p.get("switch_id")
+                    sid = probe_sid
                     logger.warning(
                         "[flash] image %s has no swN match; fallback uart %s (sid=%s)",
                         img, port, sid,
@@ -1170,12 +1181,36 @@ def _build_auto_uart_pairs(
         if not port:
             raise RuntimeError("no free UART left for image: %s" % img)
         used_ports.add(port)
+        # 烧录前 SID 被多口共用时，这个 SID 不能当烧录后的期望值。
+        # 文件名 swN 才是这份分片镜像要落到的 Switch ID。SID 唯一时仍用烧录前读到的值。
+        sid_shared = False
+        if probe_sid is not None:
+            try:
+                sid_shared = sid_counts.get(str(int(probe_sid)), 0) > 1
+            except (TypeError, ValueError):
+                sid_shared = False
+        if (
+            img_sid is not None
+            and sid_shared
+            and (sid is None or int(sid) != int(img_sid))
+        ):
+            logger.warning(
+                "[flash] pre-flash sid=%s is shared; expect image sw%s after flash on %s",
+                sid, img_sid, port,
+            )
+            sid = img_sid
         # No inventory: filename swN is Switch ID, not diagnostics Index.
-        board = _board_tag(sid, fallback_index=len(pairs), sid_counts=sid_counts)
-        pairs.append(_uart_pair(port, img, sid, len(pairs), board=board))
+        if sid_counts.get(str(sid), 0) > 1 or (
+            probe_sid is not None and sid_counts.get(str(int(probe_sid)), 0) > 1
+        ):
+            board = "sw-i%s" % len(pairs)
+        else:
+            board = _board_tag(sid, fallback_index=len(pairs), sid_counts=sid_counts)
+        # 没有带内 Index 时不按配对顺序猜 -i。烧录后按 Switch ID 判定。
+        pairs.append(_uart_pair(port, img, sid, None, board=board))
         logger.info(
-            "[flash] pair board=%s uart=%s <-> image=%s",
-            board, port, img,
+            "[flash] pair board=%s uart=%s <-> image=%s expect_sid=%s idx=none",
+            board, port, img, sid,
         )
 
     unique_imgs = list(dict.fromkeys(images))
@@ -1188,13 +1223,16 @@ def _build_auto_uart_pairs(
                 continue
             sid = p.get("switch_id")
             used_ports.add(p["port"])
-            board = _board_tag(
-                sid, fallback_index=len(pairs), sid_counts=sid_counts,
-                mep_bdf=p.get("mep_bdf") or "",
-            )
-            pairs.append(_uart_pair(p["port"], shared, sid, len(pairs), board=board))
+            if sid is not None and sid_counts.get(str(int(sid)), 0) > 1:
+                board = "sw-i%s" % len(pairs)
+            else:
+                board = _board_tag(
+                    sid, fallback_index=len(pairs), sid_counts=sid_counts,
+                    mep_bdf=p.get("mep_bdf") or "",
+                )
+            pairs.append(_uart_pair(p["port"], shared, sid, None, board=board))
             logger.info(
-                "[flash] pair board=%s uart=%s <-> shared image=%s",
+                "[flash] pair board=%s uart=%s <-> shared image=%s idx=none",
                 board, p["port"], shared,
             )
     return pairs
@@ -1692,19 +1730,36 @@ def _check_fw_version_via_uart(
     )
     probes = _live_serial_probes(detail)
     port = None
-    # Keep the flashed UART when it still answers. A changed Switch ID is a
-    # failed check, not a reason to read the other chip that now reports the old ID.
-    # Dual-die boards can share a SID, so a unique-SID remap would check the other die.
-    for probe in probes:
-        if probe.get("port") != uart:
-            continue
-        if probe.get("ok"):
-            port = uart
-        break
-    if not port and sid is not None:
+    # 没有 Index 时按 Switch ID 判定。SID 唯一就可以跟到重启后的新串口。
+    # 同 SID 多口时 Switch ID 判不了，只留在烧录时的那个口上，避免读到另一片。
+    hits = []
+    if sid is not None:
         hits = [p for p in probes if str(p.get("switch_id")) == str(sid)]
-        if len(hits) == 1:
-            port = hits[0].get("port")
+    if len(hits) == 1:
+        port = hits[0].get("port")
+        if uart and port != uart:
+            logger.info(
+                "[flash] no index; switch id %s moved from %s to %s",
+                sid, uart, port,
+            )
+    elif len(hits) > 1:
+        for probe in probes:
+            if probe.get("port") == uart and probe.get("ok"):
+                port = uart
+                break
+        if not port:
+            logger.error(
+                "[flash] switch id %s is shared and flashed uart %s is gone",
+                sid, uart,
+            )
+            return False
+    else:
+        for probe in probes:
+            if probe.get("port") != uart:
+                continue
+            if probe.get("ok"):
+                port = uart
+            break
     if not port:
         logger.error(
             "[flash] standalone uart version check: no unique port for uart=%s sid=%s",
@@ -1765,8 +1820,8 @@ def _verify_flashed_versions(
                 logger.error("[flash] workflow pair has no diagnostics Index: %s", pair)
                 return False
             logger.warning(
-                "[flash] no diagnostics Index for uart=%s; standalone check uses UART",
-                uart,
+                "[flash] no diagnostics Index for uart=%s; standalone check uses switch id %s",
+                uart, sid,
             )
             ok = _check_fw_version_via_uart(
                 logger, ip, username, password, image, uart, sid, release, diag_bin,

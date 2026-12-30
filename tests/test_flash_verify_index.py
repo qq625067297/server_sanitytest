@@ -198,7 +198,83 @@ class FlashVerifyIndexTest(unittest.TestCase):
             inventory_rows=[],
             workflow=True,
         )
-        self.assertEqual(sorted(_pair_diag_index(pair, -1) for pair in pairs), [0, 1])
+        self.assertEqual(sorted(_pair_diag_index(pair, -1) for pair in pairs), [-1, -1])
+        self.assertEqual({str(pair[2]) for pair in pairs}, {"0"})
+        self.assertEqual(sorted(pair[4] for pair in pairs), ["sw-i0", "sw-i1"])
+
+    def test_no_inventory_shared_sid_expects_image_switch_id(self):
+        detail = {
+            "payload": {
+                "probes": [
+                    {
+                        "port": "/dev/ttyUSB0", "ok": True, "switch_id": 0,
+                        "sn": "0000000000000000000000000000", "fw": "01.00.6e.01",
+                    },
+                    {
+                        "port": "/dev/ttyUSB3", "ok": True, "switch_id": 0,
+                        "sn": "0000000000000000000000000000", "fw": "01.00.6e.01",
+                    },
+                ],
+                "by_switch_id": {"0": "/dev/ttyUSB0"},
+            }
+        }
+        pairs = _build_auto_uart_pairs(
+            self.log,
+            [
+                "/tmp/sw0_usp_s4_fabric_s3__all_image_sw0_usp_s4_fabric_s3.bin",
+                "/tmp/sw1_usp_s0_fabric_s1__all_image_sw1_usp_s0_fabric_s1.bin",
+            ],
+            ("/dev/ttyUSB0", "/dev/ttyUSB3", None, None),
+            detail,
+            0,
+            inventory_rows=[],
+            workflow=False,
+        )
+        by_image = {pair[1]: pair for pair in pairs}
+        sw0 = by_image["/tmp/sw0_usp_s4_fabric_s3__all_image_sw0_usp_s4_fabric_s3.bin"]
+        sw1 = by_image["/tmp/sw1_usp_s0_fabric_s1__all_image_sw1_usp_s0_fabric_s1.bin"]
+        self.assertEqual(sw0[0], "/dev/ttyUSB0")
+        self.assertEqual(str(sw0[2]), "0")
+        self.assertEqual(sw1[0], "/dev/ttyUSB3")
+        self.assertEqual(str(sw1[2]), "1")
+        self.assertEqual(sorted(_pair_diag_index(pair, -1) for pair in pairs), [-1, -1])
+        self.assertEqual(sorted(pair[4] for pair in pairs), ["sw-i0", "sw-i1"])
+
+    def test_no_inventory_unique_sid_keeps_preflash_switch_id(self):
+        detail = {
+            "payload": {
+                "probes": [
+                    {
+                        "port": "/dev/ttyUSB0", "ok": True, "switch_id": 0,
+                        "sn": "SN0", "fw": "01.00",
+                    },
+                    {
+                        "port": "/dev/ttyUSB3", "ok": True, "switch_id": 1,
+                        "sn": "SN1", "fw": "01.00",
+                    },
+                ],
+                "by_switch_id": {"0": "/dev/ttyUSB0", "1": "/dev/ttyUSB3"},
+            }
+        }
+        pairs = _build_auto_uart_pairs(
+            self.log,
+            [
+                "/tmp/all_image_sw0.bin",
+                "/tmp/all_image_sw1.bin",
+            ],
+            ("/dev/ttyUSB0", "/dev/ttyUSB3", None, None),
+            detail,
+            0,
+            inventory_rows=[],
+            workflow=False,
+        )
+        self.assertEqual(
+            [(pair[0], str(pair[2]), pair[4]) for pair in pairs],
+            [
+                ("/dev/ttyUSB0", "0", "sw-0"),
+                ("/dev/ttyUSB3", "1", "sw-1"),
+            ],
+        )
 
     def test_inband_inventory_does_not_reuse_snapshot(self):
         seen = {}
@@ -353,7 +429,7 @@ class FlashVerifyIndexTest(unittest.TestCase):
             )
         self.assertFalse(ok)
 
-    def test_uart_verify_does_not_follow_swapped_switch_id(self):
+    def test_uart_verify_follows_unique_switch_id_after_uart_swap(self):
         detail = {
             "payload": {
                 "probes": [
@@ -383,8 +459,30 @@ class FlashVerifyIndexTest(unittest.TestCase):
                 self.log, "host", "user", "pass", "/tmp/all_image.bin",
                 "/dev/ttyUSB2", 0, "release", "/tmp/diagnostics",
             )
+        self.assertTrue(ok)
+        self.assertEqual(seen, ["/dev/ttyUSB3"])
+
+    def test_uart_verify_shared_sid_does_not_jump_when_flashed_port_gone(self):
+        detail = {
+            "payload": {
+                "probes": [
+                    {"port": "/dev/ttyUSB0", "ok": True, "switch_id": 0, "sn": "SN-A"},
+                    {"port": "/dev/ttyUSB1", "ok": True, "switch_id": 0, "sn": "SN-B"},
+                ],
+            }
+        }
+        with mock.patch(
+            "stress.reboottest.remote_checks.resolve_uart_map",
+            return_value=(None, None, None, None, detail),
+        ), mock.patch(
+            "flash_fw.flashfw_main._uart_devinfo_version",
+        ) as read:
+            ok = _check_fw_version_via_uart(
+                self.log, "host", "user", "pass", "/tmp/all_image.bin",
+                "/dev/ttyUSB2", 0, "release", "/tmp/diagnostics",
+            )
         self.assertFalse(ok)
-        self.assertEqual(seen, ["/dev/ttyUSB2"])
+        read.assert_not_called()
 
     def test_inband_read_requires_switch_id_and_retries(self):
         import tempfile

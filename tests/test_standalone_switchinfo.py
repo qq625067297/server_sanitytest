@@ -70,7 +70,8 @@ class UnusableSnapshotTest(unittest.TestCase):
         }]
         reasons = unusable_snapshot_reasons(rows)
         self.assertEqual(len(reasons), 1)
-        self.assertIn("配置空间不可用", reasons[0])
+        self.assertIn("配置空间未读到", reasons[0])
+        self.assertNotIn("配置空间不可用", reasons[0])
         self.assertIn("cfg_vendor_id", COMPARE_KEYS)
         self.assertIn("cfg_device_id", COMPARE_KEYS)
         self.assertIn("header_type", COMPARE_KEYS)
@@ -81,6 +82,22 @@ class UnusableSnapshotTest(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("[]\n")
             self.assertTrue(snapshot_file_health_reasons(path))
+
+    def test_empty_live_config_is_unread_not_dead(self):
+        rows = [{
+            "type": "DSP",
+            "device_bdf": "0000:17:02.0",
+            "vendor_id": "205e",
+            "device_id": "5144",
+            "cfg_vendor_id": "",
+            "cfg_device_id": "",
+            "header_type": "",
+            "current_width": "x16",
+        }]
+        reasons = unusable_snapshot_reasons(rows)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("配置空间未读到", reasons[0])
+        self.assertNotIn("配置空间不可用", reasons[0])
 
     def test_live_config_ffff_wins_over_cached_sysfs_id(self):
         rows = [{

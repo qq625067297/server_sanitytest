@@ -1132,6 +1132,12 @@ def local_liveness_probe(logger, std_path="/home/switchinfo_std.json"):
             reasons.append("%s 已不在设备树上" % bdf)
             continue
         cfg_vendor, cfg_device, header = sw.read_live_config(bdf)
+        if live_config_unread(cfg_vendor, cfg_device, header):
+            reasons.append(
+                "%s 配置空间未读到 (cfg_vendor=%s cfg_device=%s header=%s)"
+                % (bdf, cfg_vendor or "-", cfg_device or "-", header or "-")
+            )
+            continue
         if live_config_unusable(cfg_vendor, cfg_device, header):
             reasons.append(
                 "%s 配置空间不可用 (cfg_vendor=%s cfg_device=%s header=%s)"

@@ -343,6 +343,21 @@ class HangTimeoutTest(unittest.TestCase):
             _read_config_bytes_timed(fifo, 16, timeout_s=1.0)
         self.assertLess(time.time() - started, 5.0)
 
+    def test_live_config_timeout_still_returns_empty(self):
+        from unittest.mock import patch
+        from comm.switchinfo import PCIEUtils
+
+        class Log:
+            def error(self, *args, **kwargs):
+                pass
+
+        sw = PCIEUtils(Log(), mode="local")
+        with patch(
+            "comm.switchinfo._read_config_bytes_timed",
+            side_effect=TimeoutError("read config timeout: fake"),
+        ):
+            self.assertEqual(sw.read_live_config("0000:17:02.0"), ("", "", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
