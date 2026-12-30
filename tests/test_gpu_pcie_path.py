@@ -26,21 +26,54 @@ class GpuPciePathTest(unittest.TestCase):
         self.assertEqual(pcie_path.parse_replay_counter(text), 7)
         self.assertIsNone(pcie_path.parse_replay_counter("no counter"))
 
-    def test_link_below_capability_fails(self):
+    def test_post_load_gen3_below_path_cap_fails(self):
         pre = [{
             "index": 0, "bdf": "0000:01:00.0",
-            "cur_gen": 5, "max_gen": 5, "cur_width": 16, "max_width": 16,
+            "cur_gen": 4, "max_gen": 4, "path_max_gen": 4,
+            "cur_width": 16, "max_width": 16, "path_max_width": 16,
             "replay": 1,
         }]
-        post = [{
-            "index": 0, "bdf": "0000:01:00.0",
-            "cur_gen": 4, "max_gen": 5, "cur_width": 16, "max_width": 16,
-            "replay": 1,
-        }]
+        post = [dict(pre[0], cur_gen=3)]
         checks = pcie_path.evaluate_link(pre, post, replay_max=10)
         failed = [text for ok, text in checks if not ok]
-        self.assertTrue(any("能力" in text for text in failed))
+        self.assertTrue(any("链路最小能力" in text for text in failed))
         self.assertTrue(any("负载前后" in text for text in failed))
+        self.assertFalse(any("空闲降速" in text for _ok, text in checks))
+
+    def test_speed_drop_to_gen1_is_idle(self):
+        pre = [{
+            "index": 6, "bdf": "0000:ac:00.0",
+            "cur_gen": 4, "max_gen": 4, "path_max_gen": 4,
+            "cur_width": 16, "max_width": 16, "path_max_width": 16,
+            "replay": 1,
+        }]
+        post = [dict(pre[0], cur_gen=1)]
+        checks = pcie_path.evaluate_link(pre, post, replay_max=10)
+        self.assertTrue(all(ok for ok, _text in checks))
+        self.assertTrue(any("空闲降速" in text for _ok, text in checks))
+
+    def test_idle_speed_below_path_cap_does_not_fail(self):
+        pre = [{
+            "index": 6, "bdf": "0000:ac:00.0",
+            "cur_gen": 1, "max_gen": 4, "path_max_gen": 4,
+            "cur_width": 16, "max_width": 16, "path_max_width": 16,
+            "replay": 1,
+        }]
+        post = [dict(pre[0])]
+        checks = pcie_path.evaluate_link(pre, post, replay_max=10)
+        self.assertTrue(all(ok for ok, _text in checks))
+        self.assertTrue(any("空闲降速" in text for _ok, text in checks))
+
+    def test_width_below_path_cap_fails(self):
+        row = {
+            "index": 0, "bdf": "0000:01:00.0",
+            "cur_gen": 4, "max_gen": 4, "path_max_gen": 4,
+            "cur_width": 8, "max_width": 16, "path_max_width": 16,
+            "replay": 1,
+        }
+        checks = pcie_path.evaluate_link([row], [row], replay_max=10)
+        failed = [text for ok, text in checks if not ok]
+        self.assertTrue(any("链路最小能力" in text for text in failed))
 
     def test_idle_gen1_training_up_is_not_a_drop(self):
         pre = [{
@@ -94,12 +127,18 @@ class GpuPciePathTest(unittest.TestCase):
         self.assertTrue(any("跳过" in text for _ok, text in checks))
 
     def test_card_floor_follows_link_theory(self):
-        row = {"cur_gen": 5, "cur_width": 16, "mps": 256}
+        row = {"cur_gen": 5, "max_gen": 5, "path_max_gen": 5, "cur_width": 16, "mps": 256}
         need, theo, source = pcie_path.card_floor(row, 256, 0.65, 40.0)
         self.assertEqual(source, "theory")
         self.assertAlmostEqual(need, theo * 0.65, places=3)
-        gen4 = pcie_path.card_floor({"cur_gen": 4, "cur_width": 16, "mps": 256}, 256, 0.65, 40.0)
-        gen5 = pcie_path.card_floor({"cur_gen": 5, "cur_width": 16, "mps": 256}, 256, 0.65, 40.0)
+        gen4 = pcie_path.card_floor(
+            {"cur_gen": 4, "max_gen": 4, "path_max_gen": 4, "cur_width": 16, "mps": 256},
+            256, 0.65, 40.0,
+        )
+        gen5 = pcie_path.card_floor(
+            {"cur_gen": 5, "max_gen": 5, "path_max_gen": 5, "cur_width": 16, "mps": 256},
+            256, 0.65, 40.0,
+        )
         self.assertEqual(gen4[2], "theory")
         self.assertEqual(gen5[2], "theory")
         self.assertLess(gen4[0], gen5[0])
@@ -107,6 +146,25 @@ class GpuPciePathTest(unittest.TestCase):
         self.assertEqual(missing, (40.0, None, "fallback"))
         zero = pcie_path.card_floor(row, 256, 0, 40.0)
         self.assertEqual(zero, (40.0, None, "fallback"))
+
+    def test_idle_gen1_floor_uses_path_speed_cap(self):
+        idle = {
+            "cur_gen": 1, "max_gen": 4, "path_max_gen": 4,
+            "cur_width": 16, "max_width": 16, "mps": 256,
+        }
+        need, theo, source = pcie_path.card_floor(idle, 256, 0.65, 40.0)
+        gen4 = pcie_path.payload_gbps(4, 16, 256)
+        gen1 = pcie_path.payload_gbps(1, 16, 256)
+        self.assertEqual(source, "theory")
+        self.assertAlmostEqual(theo, gen4, places=3)
+        self.assertGreater(theo, gen1)
+        self.assertAlmostEqual(need, gen4 * 0.65, places=3)
+        self.assertGreater(26.73, need)
+        self.assertLess(10.0, need)
+        slower_hop = dict(idle, path_max_gen=3)
+        hop_need, hop_theo, _source = pcie_path.card_floor(slower_hop, 256, 0.65, 40.0)
+        self.assertAlmostEqual(hop_theo, pcie_path.payload_gbps(3, 16, 256), places=3)
+        self.assertLess(hop_need, need)
 
     def test_host_pairs_align_memcpy_matrix(self):
         self.assertEqual(
@@ -137,8 +195,8 @@ class GpuPciePathTest(unittest.TestCase):
                 "gpus": [0, 1],
                 "h2d": {"samples": [50.0, 20.0], "matrix": [[50.0], [20.0]]},
                 "pcie_path": {"post": [
-                    {"index": 0, "cur_gen": 5, "cur_width": 16, "mps": 256},
-                    {"index": 1, "cur_gen": 4, "cur_width": 16, "mps": 256},
+                    {"index": 0, "cur_gen": 5, "max_gen": 5, "path_max_gen": 5, "cur_width": 16, "mps": 256},
+                    {"index": 1, "cur_gen": 4, "max_gen": 4, "path_max_gen": 4, "cur_width": 16, "mps": 256},
                 ]},
             },
         }
@@ -155,8 +213,8 @@ class GpuPciePathTest(unittest.TestCase):
         self.assertAlmostEqual(pcie_path.resolve_theory_ratio(70, None), 0.70)
         self.assertAlmostEqual(pcie_path.resolve_theory_ratio(65, 0.80), 0.80)
         post = [
-            {"index": 0, "cur_gen": 4, "cur_width": 16, "mps": 256},
-            {"index": 1, "cur_gen": 4, "cur_width": 16, "mps": 256},
+            {"index": 0, "cur_gen": 1, "max_gen": 4, "path_max_gen": 4, "cur_width": 16, "mps": 256},
+            {"index": 1, "cur_gen": 4, "max_gen": 4, "path_max_gen": 4, "cur_width": 16, "mps": 256},
         ]
         need, theo, source = pcie_path.min_card_floor(post, [0, 1], 256, 0.65, 40.0)
         self.assertEqual(source, "theory")
@@ -170,7 +228,7 @@ class GpuPciePathTest(unittest.TestCase):
     def test_efficiency_uses_negotiated_link(self):
         post = [{
             "index": 0, "bdf": "0000:01:00.0",
-            "cur_gen": 5, "cur_width": 16, "mps": 256,
+            "cur_gen": 1, "max_gen": 5, "path_max_gen": 5, "cur_width": 16, "mps": 256,
         }]
         theo = pcie_path.payload_gbps(5, 16, 256)
         good = pcie_path.evaluate_efficiency(post, [theo * 0.80], [0], 256, 0.65, "H2D")
@@ -247,6 +305,28 @@ class GpuPciePathTest(unittest.TestCase):
             self.assertEqual(rec["max_width"], 16)
             self.assertEqual(rec["replay"], 4)
             self.assertEqual(rec["mps"], 256)
+
+    def test_path_speed_cap_is_the_slowest_hop(self):
+        with tempfile.TemporaryDirectory() as td:
+            hops = (
+                ("0000:a7:01.0", "16.0 GT/s PCIe\n", "16\n"),
+                ("0000:a8:00.0", "8.0 GT/s PCIe\n", "16\n"),
+                ("0000:ac:00.0", "16.0 GT/s PCIe\n", "16\n"),
+            )
+            parent = td
+            for bdf, speed, width in hops:
+                parent = os.path.join(parent, bdf)
+                os.makedirs(parent)
+                with open(os.path.join(parent, "max_link_speed"), "w", encoding="utf-8") as fh:
+                    fh.write(speed)
+                with open(os.path.join(parent, "max_link_width"), "w", encoding="utf-8") as fh:
+                    fh.write(width)
+            bus = os.path.join(td, "bus")
+            os.makedirs(bus)
+            os.symlink(parent, os.path.join(bus, "0000:ac:00.0"))
+            gen, width = pcie_path.path_link_caps("0000:ac:00.0", sysfs_root=bus)
+            self.assertEqual(gen, 3)
+            self.assertEqual(width, 16)
 
 
 if __name__ == "__main__":

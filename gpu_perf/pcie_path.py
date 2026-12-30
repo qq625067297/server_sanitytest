@@ -3,9 +3,12 @@
 
 Reads sysfs link state after the link is awake, plus nvidia-smi replay
 counters when the driver exposes them. Verdicts stay rule-based:
-post-load current Gen/Width must meet capability, pre/post must stay
-stable, and replay growth above the limit fails. H2D/D2H floors use
-each card's negotiated-link payload times the efficiency ratio.
+post-load width must meet the path capability, Gen1 below the path speed
+cap is idle and does not fail, Gen2 or higher below that cap fails, and
+replay growth above the limit fails. H2D/D2H floors use the minimum speed
+cap on the GPU path, times the trained width and the efficiency ratio.
+Current Gen is not the speed basis, because idle GPUs fall back to Gen1
+after traffic stops.
 """
 from __future__ import annotations
 
@@ -201,6 +204,77 @@ def read_nvidia_link(index):
     return cur_gen, max_gen, cur_width, max_width
 
 
+_PCI_DIR = re.compile(
+    r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$"
+)
+
+
+def path_link_caps(bdf, sysfs_root="/sys/bus/pci/devices"):
+    """Minimum max Gen and max width from the GPU up to the root port.
+
+    Idle current speed is ignored. Each hop's max_link_speed / max_link_width
+    is the capability of that segment. Missing hops are skipped.
+    """
+    short = norm_bdf(bdf)
+    if not short:
+        return None, None
+    start = os.path.join(sysfs_root, short)
+    if not os.path.exists(start) and short.startswith("0000:"):
+        alt = os.path.join(sysfs_root, short.split(":", 1)[1])
+        if os.path.exists(alt):
+            start = alt
+    if not os.path.exists(start):
+        return None, None
+    cur = os.path.realpath(start)
+    gens = []
+    widths = []
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        base = os.path.basename(cur)
+        if _PCI_DIR.match(base):
+            _gt, gen = parse_link_speed(read_text(os.path.join(cur, "max_link_speed")))
+            width = parse_width(read_text(os.path.join(cur, "max_link_width")))
+            if gen:
+                gens.append(gen)
+            if width and width > 0:
+                widths.append(width)
+        parent = os.path.dirname(cur)
+        parent_base = os.path.basename(parent)
+        if parent == cur or parent_base.startswith("pci") or not _PCI_DIR.match(parent_base):
+            break
+        cur = parent
+    return (min(gens) if gens else None, min(widths) if widths else None)
+
+
+def link_speed_basis(row):
+    """Gen used for bandwidth theory: path min speed cap, then GPU cap.
+
+    Current Gen is only a fallback when neither cap was read. Idle Gen1
+    must not lower the floor.
+    """
+    row = row or {}
+    for key in ("path_max_gen", "max_gen", "cur_gen"):
+        try:
+            gen = int(row.get(key))
+        except (TypeError, ValueError):
+            continue
+        if gen > 0:
+            break
+    else:
+        gen = None
+    width = row.get("cur_width")
+    if width is None:
+        width = row.get("path_max_width") or row.get("max_width")
+    try:
+        width = int(width)
+    except (TypeError, ValueError):
+        width = None
+    if width is not None and width <= 0:
+        width = None
+    return gen, width
+
+
 def snapshot_one(index, sysfs_root="/sys/bus/pci/devices"):
     bdf = gpu_bdf(index)
     rec = {
@@ -212,6 +286,8 @@ def snapshot_one(index, sysfs_root="/sys/bus/pci/devices"):
         "max_gen": None,
         "cur_width": None,
         "max_width": None,
+        "path_max_gen": None,
+        "path_max_width": None,
         "replay": None,
         "mps": None,
     }
@@ -235,6 +311,11 @@ def snapshot_one(index, sysfs_root="/sys/bus/pci/devices"):
             rec["max_width"] = max_width
             rec["cur_speed"] = "%s GT/s PCIe" % _GEN_TO_GTS.get(cur_gen, cur_gen)
             rec["max_speed"] = "%s GT/s PCIe" % _GEN_TO_GTS.get(max_gen, max_gen)
+    path_gen, path_width = path_link_caps(bdf, sysfs_root=sysfs_root)
+    caps = [item for item in (path_gen, rec.get("max_gen")) if item]
+    rec["path_max_gen"] = min(caps) if caps else None
+    width_caps = [item for item in (path_width, rec.get("max_width")) if item]
+    rec["path_max_width"] = min(width_caps) if width_caps else None
     rec["replay"] = read_replay(index)
     rec["mps"] = read_mps_bytes(bdf)
     return rec
@@ -269,23 +350,26 @@ def evaluate_link(pre_rows, post_rows, replay_max=10):
         bdf = after.get("bdf") or before.get("bdf") or ""
         label = "GPU %s %s" % (idx, bdf or "")
         cur_gen = after.get("cur_gen")
-        max_gen = after.get("max_gen")
+        max_gen = after.get("path_max_gen") or after.get("max_gen")
         cur_width = after.get("cur_width")
-        max_width = after.get("max_width")
+        max_width = after.get("path_max_width") or after.get("max_width")
         if cur_gen is None or max_gen is None or cur_width is None or max_width is None:
             checks.append((False, "%s 负载后读不到 Gen/Width 能力" % label.strip()))
         else:
-            ok = cur_gen >= max_gen and cur_width >= max_width
+            # Only Gen1 is treated as idle fallback. Gen2+ below the path cap stays a failure.
+            idle_gen1 = cur_gen == 1 and cur_gen < max_gen
+            ok = cur_width >= max_width and (cur_gen >= max_gen or idle_gen1)
+            speed_note = "，当前 Gen1 低于链路最小 speed cap，按空闲降速" if idle_gen1 else ""
             checks.append((
                 ok,
-                "%s 负载后 Gen%s x%s，能力 Gen%s x%s"
-                % (label.strip(), cur_gen, cur_width, max_gen, max_width),
+                "%s 负载后 Gen%s x%s，链路最小能力 Gen%s x%s%s"
+                % (label.strip(), cur_gen, cur_width, max_gen, max_width, speed_note),
             ))
         pre_gen = before.get("cur_gen")
         pre_width = before.get("cur_width")
         if None not in (pre_gen, pre_width, cur_gen, cur_width):
-            # Idle links drop to Gen1 and train back up under load. Only a drop fails.
-            stable = cur_gen >= pre_gen and cur_width >= pre_width
+            # A drop back to Gen1 after traffic stops is idle. Other speed or width drops fail.
+            stable = cur_width >= pre_width and (cur_gen >= pre_gen or cur_gen == 1)
             checks.append((
                 stable,
                 "%s 负载前后 Gen%s x%s -> Gen%s x%s"
@@ -396,7 +480,8 @@ def card_floor(row, mps, eff_min, fallback):
         mps_ok = False
     theo = None
     if mps_ok:
-        theo = payload_gbps((row or {}).get("cur_gen"), (row or {}).get("cur_width"), card_mps)
+        gen, width = link_speed_basis(row)
+        theo = payload_gbps(gen, width, card_mps)
     if theo is None or theo <= 0:
         return fallback_v, theo, "fallback"
     return theo * ratio, theo, "theory"
@@ -425,15 +510,16 @@ def evaluate_efficiency(post_rows, samples, gpus, mps, eff_min, metric):
         if not mps_ok:
             checks.append((True, "GPU %s %s MPS 未知，效率门限跳过" % (gpu, metric)))
             continue
-        theo = payload_gbps(row.get("cur_gen"), row.get("cur_width"), card_mps)
+        gen, width = link_speed_basis(row)
+        theo = payload_gbps(gen, width, card_mps)
         if theo is None or theo <= 0:
-            checks.append((False, "GPU %s %s 无法计算协商链路理论带宽" % (gpu, metric)))
+            checks.append((False, "GPU %s %s 无法按链路最小 speed cap 计算理论带宽" % (gpu, metric)))
             continue
         need = theo * ratio
         ok = float(sample) + 1e-9 >= need
         checks.append((
             ok,
-            "GPU %s %s %.2f GB/s >= 协商链路 %.2f GB/s x %.0f%%"
+            "GPU %s %s %.2f GB/s >= 链路最小 speed cap %.2f GB/s x %.0f%%"
             % (gpu, metric, float(sample), theo, ratio * 100.0),
         ))
     return checks

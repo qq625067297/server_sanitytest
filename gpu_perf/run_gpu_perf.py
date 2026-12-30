@@ -1381,7 +1381,7 @@ class Runner(object):
         self.results[scenario].setdefault("pcie_path", {})[phase] = rows
         for row in rows:
             self.logger.info(
-                "[%s] pcie %s GPU %s %s Gen%s x%s / cap Gen%s x%s replay=%s",
+                "[%s] pcie %s GPU %s %s Gen%s x%s / cap Gen%s x%s / path Gen%s x%s replay=%s",
                 scenario,
                 phase,
                 row.get("index"),
@@ -1390,6 +1390,8 @@ class Runner(object):
                 row.get("cur_width"),
                 row.get("max_gen"),
                 row.get("max_width"),
+                row.get("path_max_gen"),
+                row.get("path_max_width"),
                 row.get("replay"),
             )
 
@@ -1500,7 +1502,7 @@ class Runner(object):
             self.check(ok, "%s %s" % (title, text))
 
     def judge_host_bw(self, key, title, label, samples, abs_floor):
-        # 显式 --h2d-min/--d2h-min 仍按绝对 GB/s。默认按该卡协商链路理论带宽动态判定。
+        # 显式 --h2d-min/--d2h-min 仍按绝对 GB/s。默认按该卡链路最小 speed cap 的理论带宽判定。
         rec = self.results.get(key) or {}
         gpus = rec.get("gpus") or []
         post = (rec.get("pcie_path") or {}).get("post") or []
@@ -1539,7 +1541,7 @@ class Runner(object):
             )
             ok = float(sample) + 1e-9 >= need
             if source == "theory":
-                text = "%s %s GPU %s %.2f GB/s >= 协商链路理论 %.2f x %.0f%% = %.2f" % (
+                text = "%s %s GPU %s %.2f GB/s >= 链路最小 speed cap 理论 %.2f x %.0f%% = %.2f" % (
                     title, label, gpu, float(sample), theo, ratio * 100.0, need,
                 )
             else:
@@ -1577,7 +1579,7 @@ class Runner(object):
         need, theo, source, ratio = self.scenario_floor(key, abs_floor, 40.0)
         low = [v for v in samples if float(v) + 1e-9 < need]
         if source == "theory":
-            text = "%s %s 同 Switch >= 协商链路理论 %.2f x %.0f%% = %.2f，最低 %.2f" % (
+            text = "%s %s 同 Switch >= 链路最小 speed cap 理论 %.2f x %.0f%% = %.2f，最低 %.2f" % (
                 title, label, theo, ratio * 100.0, need, min(samples),
             )
         else:
@@ -1588,7 +1590,7 @@ class Runner(object):
         need, theo, source, ratio = self.scenario_floor(key, self.args.p2p_min, 40.0)
         ok = uni is not None and float(uni) + 1e-9 >= need
         if source == "theory":
-            text = "%s %s 单向 %.2f GB/s >= 协商链路理论 %.2f x %.0f%% = %.2f" % (
+            text = "%s %s 单向 %.2f GB/s >= 链路最小 speed cap 理论 %.2f x %.0f%% = %.2f" % (
                 title, place, uni or 0, theo, ratio * 100.0, need,
             )
         else:
@@ -1916,15 +1918,15 @@ def build_parser():
     parser.add_argument("--baseline", default="", help="上一轮 summary.json，用于持平或更优")
     parser.add_argument(
         "--h2d-min", type=float, default=None,
-        help="H2D 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-theory-pct，算不出时回退 40",
+        help="H2D 绝对下限 GB/s；不设则按该卡链路最小 speed cap 理论带宽 x --pcie-theory-pct，算不出时回退 40",
     )
     parser.add_argument(
         "--d2h-min", type=float, default=None,
-        help="D2H 绝对下限 GB/s；不设则按该卡协商链路理论带宽 x --pcie-theory-pct，算不出时回退 40",
+        help="D2H 绝对下限 GB/s；不设则按该卡链路最小 speed cap 理论带宽 x --pcie-theory-pct，算不出时回退 40",
     )
     parser.add_argument(
         "--pcie-theory-pct", type=float, default=65.0,
-        help="合格线占该卡协商链路理论带宽的百分比，默认 65；用于 H2D/D2H/D2D 读/同Switch P2P。D2D 写只记录",
+        help="合格线占该卡链路最小 speed cap 理论带宽的百分比，默认 65；用于 H2D/D2H/D2D 读/同Switch P2P。D2D 写只记录",
     )
     parser.add_argument(
         "--pcie-eff-min", type=float, default=None,

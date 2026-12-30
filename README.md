@@ -345,7 +345,7 @@ bash scripts/run_job.sh /path/job.yaml --entry lane_margin_main
 
 ### 5. `gpu_perf_main`（GPU 性能测试）
 
-工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。开测前先用 `port all` 检查 fabric。已有 F-USP/F-DSP 则不再 `cs set`。未设置且未写 `--crosslink` 时与 lane margin 相同，默认 `auto`：按当次 `cs get` 选空闲口再 `cs set`，不用 diagnostics 目录里的固定 `crosslink.json`。`nofabric` 场景仍会关掉 fabric，测完再按开测前状态恢复。完整跑约 1–2 小时，调试加 `--quick`。NVIDIA 在 warmup 之后、H2D/D2H 前后采 PCIe 快照：负载后 Gen/Width 须达到能力值，前后链路不能跳变，replay 增量默认不超过 10；H2D/D2H、同 Switch D2D 读和同 Switch P2P 默认按负载后协商链路理论带宽 × `--pcie-theory-pct`（默认 65）判定。D2D 写会降频，只记录带宽，不按这个比例失败；读不到链路或 MPS 时回退 `40 GB/s`。显式 `--h2d-min` / `--d2h-min` / `--d2d-min` / `--p2p-min` 仍按绝对 GB/s。`--skip-pcie-path` 可关掉链路检查，带宽回退 40 GB/s。
+工程内副本：`gpu_perf/`（外置 `/autotest/gpu_perf` 不动）。`--tool` 写入 `diag_home`，与 reboot 共用 diagnostics。开测前先用 `port all` 检查 fabric。已有 F-USP/F-DSP 则不再 `cs set`。未设置且未写 `--crosslink` 时与 lane margin 相同，默认 `auto`：按当次 `cs get` 选空闲口再 `cs set`，不用 diagnostics 目录里的固定 `crosslink.json`。`nofabric` 场景仍会关掉 fabric，测完再按开测前状态恢复。完整跑约 1–2 小时，调试加 `--quick`。NVIDIA 在 warmup 之后、H2D/D2H 前后采 PCIe 快照：负载后 Width 须达到链路最小能力；当前 Gen 为 Gen1 且低于链路最小 speed cap 时按空闲降速，不单独失败；Gen2 及以上仍低于该 cap 则失败。Width 前后不能下降，掉到 Gen1 以外的 speed 下降也失败，replay 增量默认不超过 10。H2D/D2H、同 Switch D2D 读和同 Switch P2P 默认按该卡到根端口路径上的最小 speed cap 理论带宽 × `--pcie-theory-pct`（默认 65）判定，不用空闲后的 current Gen。D2D 写会降频，只记录带宽，不按这个比例失败；读不到链路或 MPS 时回退 `40 GB/s`。显式 `--h2d-min` / `--d2h-min` / `--d2d-min` / `--p2p-min` 仍按绝对 GB/s。`--skip-pcie-path` 可关掉链路检查，带宽回退 40 GB/s。
 
 ```bash
 python3 sanitytest.py gpu_perf_main 192.168.10.175 root 1 --quick
